@@ -1,0 +1,44 @@
+name: build-release
+
+# 打 tag（v1.5.9）或手动触发：构建 Windows 整包 zip 并挂到 Release。
+# 注意：程序内更新默认走 Gitee；这个 workflow 是给 GitHub 镜像/存档用的，
+#       产出的 zip 也能直接手动传到 Gitee 发行版。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Build
+        run: python tools/make_release.py --build --notes "CI build ${{ github.ref_name }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaoji-win64
+          path: |
+            release/out/*.zip
+            release/out/version.json
+          retention-days: 7
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/out/*.zip
+          generate_release_notes: true

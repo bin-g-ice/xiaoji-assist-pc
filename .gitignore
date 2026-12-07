@@ -30,6 +30,8 @@ data/
 调试/
 installed.txt
 *.log
+_update/
+_update_log.txt
 
 # ---- 备份与临时 ----
 _backup/

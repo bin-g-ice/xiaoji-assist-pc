@@ -127,3 +127,45 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 - **截图失败**：部分模拟器 `exec-out screencap` 不支持时会自动回退 pull 方式。
 - **识别不到界面**：先把游戏留在主界面；任务会自主导航（点「点击继续/关闭 X/返回」）。
 - **多开卡顿**：每实例独立线程截图识别，建议 CPU 8 核以上再开 3 个以上实例。
+
+## 版本与在线更新（MAA 式）
+
+版本号唯一真源：`app/version.py` 的 `APP_VERSION`（面板标题与「设置 → 当前版本」都会显示）。
+
+更新机制和 MAA 一样是「整包替换」而不是补丁：
+
+1. 启动 15 秒后（或设置里点「检查更新」）查一次发行版最新版本；
+2. 有新版 → 弹窗说明版本号/包大小/更新内容，确认后下载到 `_update/dl/`；
+3. 校验 sha256 → 解压到 `_update/stage`（包里没有 `小鸡辅助.exe` 直接丢弃）；
+4. 主程序**退出后**由 `%TEMP%` 里的批处理 `robocopy /E` 覆盖安装目录，再拉起
+   新的 `小鸡辅助.exe`；覆盖日志写在安装目录 `_update_log.txt`；
+5. 下次启动自动清 `_update` 残留。
+
+更新源在 `res/update.json`，默认 `provider=gitee`：
+
+```json
+{ "provider": "gitee", "owner": "你的用户名", "repo": "xiaoji-assist-pc",
+  "asset_pattern": "小鸡辅助_v*_win64.zip", "auto_check": true, "mirrors": [] }
+```
+
+- `provider` 可选 `gitee` / `github` / `http`（自建：`base_url` 指向一个含
+  `version.json` 的目录，字段 `version/url/sha256/size`）。
+- `mirrors` 是下载镜像前缀，原地址失败才用（国内加速用）。
+- `auto_check=false` 关掉启动静默检查（设置页也有开关）。
+
+### 发版（三步）
+
+```powershell
+# 1) 改 app/version.py 的 APP_VERSION，然后打整包（会写 release/out/version.json）
+.venv\Scripts\python.exe tools\make_release.py --build
+
+# 2) 上传到 Gitee 发行版（需要私人令牌，勾 projects 权限）
+set GITEE_TOKEN=<你的令牌>
+.venv\Scripts\python.exe tools\make_release.py --dist "release\out\build\小鸡辅助" --upload
+
+# 3) 打 tag 推上去
+git tag v1.5.9; git push origin v1.5.9
+```
+
+也可以在网页手动建「发行版」，标签填 `v1.5.9`，把 `release/out/*_win64.zip` 传成附件；
+更新器只认 Release 里 `asset_pattern` 匹配的那个 zip，文件名别改。

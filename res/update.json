@@ -1,0 +1,12 @@
+{
+  "provider": "gitee",
+  "owner": "",
+  "repo": "xiaoji-assist-pc",
+  "asset_pattern": "xiaoji_v*_win64.zip*",
+  "base_url": "",
+  "homepage": "",
+  "mirrors": [],
+  "auto_check": true,
+  "access_token": "",
+  "timeout": 15
+}

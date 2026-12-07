@@ -24,10 +24,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import TASK_ORDER, load_config, save_config
-from ..core import applog, gamecfg, license, mumusdk, mumuwindow, paths, settings
+from ..core import applog, gamecfg, license, mumusdk, mumuwindow, paths, settings, updater
 from ..core.runner import AUTO_CD_TASKS, DEFAULT_INTERVAL_MIN, TASK_INTERVAL_MIN, InstanceRunner
 from ..tasks import REGISTRY
+from ..version import APP_VERSION
 from .emulator_dialog import EmulatorDialog
+from .update_ui import UpdateFlow
 
 APP_NAME = "小鸡辅助"
 APP_SUB = "冲呀！饼干人王国 · 自动日常"
@@ -591,11 +593,34 @@ class SettingsDialog(QDialog):
         hint.setObjectName("sub")
         form.addRow(hint)
 
+        # ---- 在线更新（MAA 式：检查 Release → 下载整包 → 退出覆盖 → 自动重启）----
+        self.want_update = False
+        ver_row = QHBoxLayout()
+        lb_ver = QLabel("v%s" % APP_VERSION)
+        lb_ver.setObjectName("sub")
+        btn_upd = QPushButton("检查更新")
+        btn_upd.clicked.connect(self._ask_update)
+        ver_row.addWidget(lb_ver, 1)
+        ver_row.addWidget(btn_upd)
+        form.addRow("当前版本", ver_row)
+        try:
+            _ucfg = updater.load_config()
+        except Exception:
+            _ucfg = {}
+        self.cb_autoupd = QCheckBox("启动时自动检查更新")
+        self.cb_autoupd.setChecked(bool(_ucfg.get("auto_check", True)))
+        form.addRow("自动更新", self.cb_autoupd)
+
         from PySide6.QtWidgets import QDialogButtonBox
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         form.addRow(buttons)
+
+    def _ask_update(self):
+        """点「检查更新」：先关掉本对话框（避免模态叠模态），由主窗口发起检查。"""
+        self.want_update = True
+        self.accept()
 
     def _browse(self):
         path, _ = QFileDialog.getOpenFileName(self, "选择 adb.exe",
@@ -621,7 +646,8 @@ class SettingsDialog(QDialog):
         return self._wallpaper
 
     def values(self):
-        return {"wallpaper": self._wallpaper, "dev_mode": self.cb_dev.isChecked()}
+        return {"wallpaper": self._wallpaper, "dev_mode": self.cb_dev.isChecked(),
+                "auto_check_update": self.cb_autoupd.isChecked()}
 
 
 # ---------------------------------------------------------------- 主窗口
@@ -653,12 +679,16 @@ class MainWindow(QMainWindow):
         self._stop_all_busy = False          # 「全部停止」收尾中，防连点
         self.solo_stop_sig.connect(self._on_solo_stopped)
         self.stopped_sig.connect(self._on_stopped)
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle("%s v%s" % (APP_NAME, APP_VERSION))
         self.setWindowIcon(make_icon())
         self.setStyleSheet(STYLE)
         self.resize(1280, 800)
         self._build()
         self._build_tray()
+        # ★ 在线更新：MAA 式「Release 检查 → 整包替换 → 自动重启」
+        self.upd_flow = UpdateFlow(self)
+        if updater.load_config().get("auto_check", True):
+            QTimer.singleShot(15000, lambda: self.upd_flow.start(manual=False))
         for inst in self.cfg["instances"]:
             self.add_card(inst)
         if self.cards:
@@ -2831,6 +2861,16 @@ class MainWindow(QMainWindow):
             self.lb_wp_name.setText("默认壁纸" if _wallpaper_label() == "默认"
                                     else os.path.basename(_wallpaper_path()))
             self._refresh_wp_preview()
+            # 自动检查更新开关落到 res/update.json（更新器读它）
+            try:
+                _u = updater.load_config()
+                _u["auto_check"] = bool(merged.get("auto_check_update", True))
+                updater.save_config(_u)
+            except Exception:
+                pass
+            # 用户在设置里点了「检查更新」→ 对话框关掉后再发起，避免模态叠模态
+            if getattr(dlg, "want_update", False):
+                QTimer.singleShot(200, lambda: self.upd_flow.start(manual=True))
 
     # ---------------- 状态/日志 ----------------
     def _save(self):
