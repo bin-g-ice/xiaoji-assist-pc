@@ -1,10 +1,10 @@
 {
-  "provider": "gitee",
-  "owner": "",
+  "provider": "github",
+  "owner": "bin-g-ice",
   "repo": "xiaoji-assist-pc",
   "asset_pattern": "xiaoji_v*_win64.zip*",
   "base_url": "",
-  "homepage": "",
+  "homepage": "https://github.com/bin-g-ice/xiaoji-assist-pc",
   "mirrors": [],
   "auto_check": true,
   "access_token": "",

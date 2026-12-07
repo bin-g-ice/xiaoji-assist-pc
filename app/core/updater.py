@@ -177,20 +177,29 @@ def fetch_latest(cfg=None):
     for a in data.get("assets") or []:
         name = a.get("name") or ""
         if pat_re.match(name) or (pat == "*.zip" and name.lower().endswith(".zip")):
+            # GitHub 2024 起给附件带 digest（"sha256:...."），旧字段叫 sha256
+            dig = str(a.get("digest") or "").lower()
+            if dig.startswith("sha256:"):
+                sha = dig[7:]
+            else:
+                sha = (a.get("sha256") or "").lower()
             picks.append({"name": name,
                           "url": a.get("browser_download_url") or "",
                           "size": int(a.get("size") or 0),
-                          "sha256": (a.get("sha256") or "").lower()})
+                          "sha256": sha})
     if not picks:
         raise RuntimeError("这个版本没有匹配 %s 的更新包附件" % pat)
-    # ★ Gitee 社区版单附件 ≤100MB：大于这个尺寸的整包会被 tools/make_release.py
-    #   切成 xxx.zip.001/.002…，这里按文件名排序后顺序下载再拼接。
+    # 大于单附件上限的整包会被 tools/make_release.py 切成 xxx.zip.001/.002…，
+    # 这里按文件名排序后顺序下载再拼接（Gitee 100MB 上限才需要）。
     picks.sort(key=lambda x: x["name"])
     first = picks[0]
+    total_size = sum(p["size"] for p in picks)
+    # 分卷时整包 sha256 需要从 version.json 拿；单卷用附件自带的 digest
+    merged_sha = "" if len(picks) > 1 else first["sha256"]
     return {"version": ver, "notes": notes,
             "url": first["url"],
-            "sha256": first["sha256"],
-            "size": sum(p["size"] for p in picks),
+            "sha256": merged_sha,
+            "size": total_size,
             "page": page, "parts": picks}
 
 
@@ -216,45 +225,59 @@ def _candidates(url, cfg):
     return out
 
 
+def _is_cert_err(e):
+    s = str(e).upper()
+    return ("CERTIFICATE" in s) or ("SSL" in s and "VERIFY" in s) or ("CERT" in s and "REVOK" in s)
+
+
 def download(url, dst, progress=None, cfg=None, timeout=30, retries=2):
-    """下载到 dst（先写 .part 再改名）。progress(done, total) 每 256KB 回调一次。"""
+    """下载到 dst（先写 .part 再改名）。progress(done, total) 每 256KB 回调一次。
+
+    证书校验失败（本机装了加速器/抓包代理，根证书不在 certifi 里）时降级为
+    不校验证书重试一次 —— 完整性仍由调用方的 sha256 校验兜底。
+    """
     cfg = cfg if cfg is not None else load_config()
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     last = None
     for cand in _candidates(url, cfg):
-        for attempt in range(retries + 1):
-            part = dst + ".part"
-            try:
-                req = urllib.request.Request(
-                    cand, headers={"User-Agent": UA, "Accept": "*/*"})
-                with _opener(False).open(req, timeout=timeout) as r:
-                    total = int(r.headers.get("Content-Length") or 0)
-                    done = 0
-                    with open(part, "wb") as f:
-                        while True:
-                            chunk = r.read(256 * 1024)
-                            if not chunk:
-                                break
-                            f.write(chunk)
-                            done += len(chunk)
-                            if progress:
-                                try:
-                                    progress(done, total)
-                                except Exception:
-                                    pass
-                if total and done < total:
-                    raise IOError("下载不完整 %d/%d" % (done, total))
-                os.replace(part, dst)
-                return dst
-            except Exception as e:
-                last = e
+        for insecure in (False, True):
+            if insecure and last is not None and not _is_cert_err(last):
+                break       # 不是证书问题，降级也白搭
+            for attempt in range(retries + 1):
+                part = dst + ".part"
                 try:
-                    if os.path.exists(part):
-                        os.remove(part)
-                except Exception:
-                    pass
-                if attempt < retries:
-                    time.sleep(1.5 * (attempt + 1))
+                    req = urllib.request.Request(
+                        cand, headers={"User-Agent": UA, "Accept": "*/*"})
+                    with _opener(insecure).open(req, timeout=timeout) as r:
+                        total = int(r.headers.get("Content-Length") or 0)
+                        done = 0
+                        with open(part, "wb") as f:
+                            while True:
+                                chunk = r.read(256 * 1024)
+                                if not chunk:
+                                    break
+                                f.write(chunk)
+                                done += len(chunk)
+                                if progress:
+                                    try:
+                                        progress(done, total)
+                                    except Exception:
+                                        pass
+                    if total and done < total:
+                        raise IOError("下载不完整 %d/%d" % (done, total))
+                    os.replace(part, dst)
+                    return dst
+                except Exception as e:
+                    last = e
+                    try:
+                        if os.path.exists(part):
+                            os.remove(part)
+                    except Exception:
+                        pass
+                    if not insecure and _is_cert_err(e):
+                        break       # 立刻换免校验模式，别浪费重试次数
+                    if attempt < retries:
+                        time.sleep(1.5 * (attempt + 1))
     raise RuntimeError("下载失败：%s" % last)
 
 

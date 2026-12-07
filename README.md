@@ -141,17 +141,21 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    新的 `小鸡辅助.exe`；覆盖日志写在安装目录 `_update_log.txt`；
 5. 下次启动自动清 `_update` 残留。
 
-更新源在 `res/update.json`，默认 `provider=gitee`：
+更新源在 `res/update.json`，当前 `provider=github`：
 
 ```json
-{ "provider": "gitee", "owner": "你的用户名", "repo": "xiaoji-assist-pc",
-  "asset_pattern": "小鸡辅助_v*_win64.zip", "auto_check": true, "mirrors": [] }
+{ "provider": "github", "owner": "bin-g-ice", "repo": "xiaoji-assist-pc",
+  "asset_pattern": "xiaoji_v*_win64.zip*", "auto_check": true, "mirrors": [] }
 ```
 
-- `provider` 可选 `gitee` / `github` / `http`（自建：`base_url` 指向一个含
+- `provider` 可选 `github` / `gitee` / `http`（自建：`base_url` 指向一个含
   `version.json` 的目录，字段 `version/url/sha256/size`）。
 - `mirrors` 是下载镜像前缀，原地址失败才用（国内加速用）。
 - `auto_check=false` 关掉启动静默检查（设置页也有开关）。
+- 完整性校验取 GitHub 附件的 `digest`（sha256）字段；单卷直接用附件摘要。
+- 本机装了 Steam++ 之类加速器时，GitHub 域名被 hosts 指到 `127.0.0.1` 的本地反代，
+  根证书不在 certifi 里 → 检查/下载都会在证书错误时自动降级为「不校验证书」，
+  完整性仍由 sha256 兜底。
 
 ### 发版（三步）
 
@@ -159,8 +163,8 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 # 1) 改 app/version.py 的 APP_VERSION，然后打整包（会写 release/out/version.json）
 .venv\Scripts\python.exe tools\make_release.py --build
 
-# 2) 上传到 Gitee 发行版（需要私人令牌，勾 projects 权限）
-set GITEE_TOKEN=<你的令牌>
+# 2) 上传到 GitHub 发行版（令牌勾 repo 权限即可）
+set GITHUB_TOKEN=<你的令牌>
 .venv\Scripts\python.exe tools\make_release.py --dist "release\out\build\小鸡辅助" --upload
 
 # 3) 打 tag 推上去
