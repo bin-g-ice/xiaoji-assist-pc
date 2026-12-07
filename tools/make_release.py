@@ -111,6 +111,111 @@ def sha256(path):
     return h.hexdigest()
 
 
+# ---------------------------------------------------------------- 增量（delta）
+def scan_tree(root):
+    """目录 → {相对路径(posix): {size, sha256}}"""
+    out = {}
+    for base, dirs, files in os.walk(root):
+        for fn in files:
+            p = os.path.join(base, fn)
+            rel = os.path.relpath(p, root).replace("\\", "/")
+            out[rel] = {"size": os.path.getsize(p), "sha256": sha256(p)}
+    return out
+
+
+def make_delta(dist_dir, base_dir, version, base_version, out_dir):
+    """相对 base_dir 生成三件套：changed.zip / exe.bsdiff / manifest.json。
+
+    返回 (files_to_upload, manifest)。base 不存在时返回 ([], None)。
+    """
+    if not base_dir or not os.path.isdir(base_dir):
+        print("[delta] 没给 --base，跳过增量（只能全量更新）")
+        return [], None
+    new = scan_tree(dist_dir)
+    old = scan_tree(base_dir)
+    exe_rel = EXE
+    if exe_rel not in new or exe_rel not in old:
+        print("[delta] 新旧目录里都缺 %s，跳过增量" % EXE)
+        return [], None
+
+    changed = []
+    for rel, info in new.items():
+        if rel == exe_rel:
+            continue
+        if old.get(rel, {}).get("sha256") != info["sha256"]:
+            changed.append(rel)
+    dropped = [rel for rel in old if rel not in new]
+
+    # 1) 变化的非 exe 文件打成一个 delta zip（路径保持相对）
+    delta_name = "delta_v%s_from_v%s.zip" % (version, base_version)
+    delta_path = os.path.join(out_dir, delta_name)
+    if os.path.exists(delta_path):
+        os.remove(delta_path)
+    with zipfile.ZipFile(delta_path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        for rel in changed:
+            z.write(os.path.join(dist_dir, rel.replace("/", os.sep)), rel)
+    print("[delta] 变化文件 %d 个 → %s（%.2f MB）"
+          % (len(changed), delta_name, os.path.getsize(delta_path) / 1048576.0))
+
+    # 2) exe 二进制差分（bsdiff4 只在发布端用；客户端是纯 Python bspatch）
+    patch_name = "patch_v%s_from_v%s_exe.bsdiff" % (version, base_version)
+    patch_path = os.path.join(out_dir, patch_name)
+    if os.path.exists(patch_path):
+        os.remove(patch_path)
+    try:
+        import bsdiff4
+    except ImportError:
+        print("[delta] 没装 bsdiff4，跳过 exe 补丁（只能全量）：pip install bsdiff4")
+        patch_name = ""
+        patch_path = ""
+    else:
+        op = os.path.join(base_dir, EXE)
+        np_ = os.path.join(dist_dir, EXE)
+        print("[delta] 生成 exe 补丁（%.1f MB → %.1f MB）…"
+              % (os.path.getsize(op) / 1048576.0, os.path.getsize(np_) / 1048576.0))
+        with open(op, "rb") as f:
+            oldb = f.read()
+        with open(np_, "rb") as f:
+            newb = f.read()
+        patch = bsdiff4.diff(oldb, newb)
+        with open(patch_path, "wb") as f:
+            f.write(patch)
+        print("[delta] exe 补丁 %.2f MB" % (len(patch) / 1048576.0))
+
+    manifest = {
+        "version": "v" + version,
+        "from_version": "v" + base_version,
+        "exe": {
+            "path": exe_rel,
+            "size": new[exe_rel]["size"],
+            "sha256": new[exe_rel]["sha256"],
+            "base_sha256": old[exe_rel]["sha256"],
+            "patch": patch_name,
+            "patch_size": os.path.getsize(patch_path) if patch_path else 0,
+            "patch_sha256": sha256(patch_path) if patch_path else "",
+            "delta": delta_name,
+            "delta_size": os.path.getsize(delta_path),
+            "delta_sha256": sha256(delta_path),
+            "changed": changed,
+            "dropped": dropped,
+        },
+        "total_files": len(new),
+    }
+    man_name = "manifest_v%s.json" % version
+    man_path = os.path.join(out_dir, man_name)
+    with open(man_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, separators=(",", ":"))
+
+    total = (os.path.getsize(patch_path) if patch_path else 0) + \
+        os.path.getsize(delta_path) + os.path.getsize(man_path)
+    print("[delta] 增量总下载约 %.2f MB（含 manifest %.0f KB）"
+          % (total / 1048576.0, os.path.getsize(man_path) / 1024.0))
+    ups = [(delta_name, delta_path), (man_name, man_path)]
+    if patch_name:
+        ups.append((patch_name, patch_path))
+    return ups, manifest
+
+
 _UA = "xiaoji-release/1.0"
 
 
@@ -289,6 +394,10 @@ def main():
     ap.add_argument("--notes", default="")
     ap.add_argument("--split", type=float, default=0,
                     help="单文件上限 MB；0=按更新源自动（GitHub 1900 / Gitee 95）")
+    ap.add_argument("--base", default="",
+                    help="上一版本的打包目录（生成增量补丁用，如 D:/.../dist_1260/小鸡辅助）")
+    ap.add_argument("--base-version", default="",
+                    help="上一版本号（如 1.5.9）；不填则读 res/update.json 的 base_version")
     a = ap.parse_args()
 
     with open(os.path.join(ROOT, "res", "update.json"), "r", encoding="utf-8") as f:
@@ -319,13 +428,21 @@ def main():
     }
     with open(os.path.join(out_dir, "version.json"), "w", encoding="utf-8") as f:
         json.dump(info, f, ensure_ascii=False, indent=2)
-    print("\n[ok] %s (%.1f MB)\n     sha256=%s" % (name, size / 1048576.0, digest))
-    for p in parts:
-        print("     分卷 %s  %.1f MB" % (p[0], p[2] / 1048576.0))
-    print("     version.json 已写入 %s" % out_dir)
+    print("\n[ok] 全量 %s (%.1f MB)\n     sha256=%s" % (name, size / 1048576.0, digest))
 
+    # 增量三件套（manifest / delta.zip / exe.bsdiff）
+    base_ver = a.base_version or str(_cfg.get("base_version") or "").lstrip("vV")
+    delta_files, manifest = ([], None)
+    if a.base:
+        if not base_ver:
+            raise SystemExit("用了 --base 就必须给 --base-version（上一版本号）")
+        delta_files, manifest = make_delta(dist, a.base, ver, base_ver, out_dir)
+    elif base_ver and _cfg.get("base_dir"):
+        delta_files, manifest = make_delta(dist, _cfg["base_dir"], ver, base_ver, out_dir)
+
+    uploads = [(p[0], p[1]) for p in parts] + delta_files
     if a.upload:
-        cmd_upload([(p[0], p[1]) for p in parts], ver, info["notes"])
+        cmd_upload(uploads, ver, info["notes"])
     else:
         print("""
 下一步（二选一）：
@@ -333,11 +450,16 @@ def main():
      把上面列出的附件逐个传上去（%s）
   B. 命令行：
        set GITHUB_TOKEN=<你的令牌>
-       .venv\\Scripts\\python.exe tools\\make_release.py --dist "%s" --upload
+       .venv\\Scripts\\python.exe tools\\make_release.py --dist "%s" --base "%s" --base-version %s --upload
   然后：git tag v%s && git push origin v%s
+
+提示：下次发版记得带 --base（上一个已发布版本的 dist 目录），
+      否则老用户只能下 %.0f MB 全量包。
 """ % (_cfg.get("homepage") or "https://github.com/%s/%s"
        % (_cfg.get("owner"), _cfg.get("repo")),
-       ver, "、".join(p[0] for p in parts), dist, ver, ver))
+       ver, "、".join(u[0] for u in uploads), dist,
+       a.base or "<上一版dist>", base_ver or "<上一版号>",
+       ver, ver, size / 1048576.0))
 
 
 if __name__ == "__main__":

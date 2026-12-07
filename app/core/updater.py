@@ -129,8 +129,41 @@ def _release_api(cfg):
     return "https://gitee.com/api/v5/repos/%s/%s/releases/latest" % (owner, repo)
 
 
+def _asset_sha(a):
+    """GitHub 2024 起给附件带 digest（"sha256:...."），旧字段叫 sha256。"""
+    dig = str(a.get("digest") or "").lower()
+    if dig.startswith("sha256:"):
+        return dig[7:]
+    return (a.get("sha256") or "").lower()
+
+
+def _pick_assets(data, cfg):
+    """把 Release 附件按用途分类：全量包 / manifest / delta / exe 补丁。"""
+    full_pat = cfg.get("asset_pattern") or "*.zip"
+    try:
+        full_re = re.compile(re.escape(full_pat).replace(r"\*", ".*"), re.I)
+    except Exception:
+        full_re = re.compile(r".*\.zip$", re.I)
+    full, manifest, delta, patch = [], None, None, None
+    for a in data.get("assets") or []:
+        name = (a.get("name") or "")
+        low = name.lower()
+        item = {"name": name, "url": a.get("browser_download_url") or "",
+                "size": int(a.get("size") or 0), "sha256": _asset_sha(a)}
+        if low.startswith("manifest_") and low.endswith(".json"):
+            manifest = item
+        elif low.startswith("delta_") and low.endswith(".zip"):
+            delta = item
+        elif low.startswith("patch_") and low.endswith(".bsdiff"):
+            patch = item
+        elif full_re.match(name) or (full_pat == "*.zip" and low.endswith(".zip")):
+            full.append(item)
+    full.sort(key=lambda x: x["name"])
+    return full, manifest, delta, patch
+
+
 def fetch_latest(cfg=None):
-    """查最新版本 → dict(version, notes, url, sha256, size, page)。
+    """查最新版本 → dict(version, notes, url, sha256, size, page, parts, delta…)。
 
     任何异常都抛给调用方（UI 里统一显示「检查失败」）。
     """
@@ -160,47 +193,33 @@ def fetch_latest(cfg=None):
             parts = [{"name": os.path.basename(url), "url": url,
                       "size": int(data.get("size") or 0),
                       "sha256": (data.get("sha256") or "").lower()}]
-        return {"version": ver, "notes": data.get("notes") or "",
-                "url": url, "sha256": (data.get("sha256") or "").lower(),
-                "size": int(data.get("size") or 0),
-                "page": cfg.get("homepage") or api, "parts": parts}
+        out = {"version": ver, "notes": data.get("notes") or "",
+               "url": url, "sha256": (data.get("sha256") or "").lower(),
+               "size": int(data.get("size") or 0),
+               "page": cfg.get("homepage") or api, "parts": parts,
+               "manifest": None, "delta": None, "patch": None}
+        for key in ("manifest", "delta", "patch"):
+            d = data.get(key)
+            if isinstance(d, dict) and d.get("name"):
+                out[key] = {"name": d["name"], "url": base + "/" + d["name"],
+                            "size": int(d.get("size") or 0),
+                            "sha256": (d.get("sha256") or "").lower()}
+        return out
 
     ver = data.get("tag_name") or data.get("name") or ""
     notes = data.get("body") or ""
     page = data.get("html_url") or ""
-    pat = cfg.get("asset_pattern") or "*.zip"
-    try:
-        pat_re = re.compile(re.escape(pat).replace(r"\*", ".*"), re.I)
-    except Exception:
-        pat_re = re.compile(r".*\.zip$", re.I)
-    picks = []
-    for a in data.get("assets") or []:
-        name = a.get("name") or ""
-        if pat_re.match(name) or (pat == "*.zip" and name.lower().endswith(".zip")):
-            # GitHub 2024 起给附件带 digest（"sha256:...."），旧字段叫 sha256
-            dig = str(a.get("digest") or "").lower()
-            if dig.startswith("sha256:"):
-                sha = dig[7:]
-            else:
-                sha = (a.get("sha256") or "").lower()
-            picks.append({"name": name,
-                          "url": a.get("browser_download_url") or "",
-                          "size": int(a.get("size") or 0),
-                          "sha256": sha})
-    if not picks:
-        raise RuntimeError("这个版本没有匹配 %s 的更新包附件" % pat)
-    # 大于单附件上限的整包会被 tools/make_release.py 切成 xxx.zip.001/.002…，
-    # 这里按文件名排序后顺序下载再拼接（Gitee 100MB 上限才需要）。
-    picks.sort(key=lambda x: x["name"])
-    first = picks[0]
-    total_size = sum(p["size"] for p in picks)
-    # 分卷时整包 sha256 需要从 version.json 拿；单卷用附件自带的 digest
-    merged_sha = "" if len(picks) > 1 else first["sha256"]
+    full, manifest, delta, patch = _pick_assets(data, cfg)
+    if not full:
+        raise RuntimeError("这个版本没有匹配 %s 的更新包附件"
+                           % (cfg.get("asset_pattern") or "*.zip"))
+    first = full[0]
     return {"version": ver, "notes": notes,
             "url": first["url"],
-            "sha256": merged_sha,
-            "size": total_size,
-            "page": page, "parts": picks}
+            "sha256": "" if len(full) > 1 else first["sha256"],
+            "size": sum(p["size"] for p in full),
+            "page": page, "parts": full,
+            "manifest": manifest, "delta": delta, "patch": patch}
 
 
 # ---------------------------------------------------------------- 下载
@@ -343,24 +362,12 @@ def stage_zip(zip_path, base_dir=None):
     raise RuntimeError("更新包里没有 %s，已丢弃（names=%d）" % (EXE_NAME, len(names)))
 
 
-def apply_update(zip_path, base_dir=None, expect_sha=None, pid=None):
-    """覆盖安装目录并在主程序退出后自动重启。调用方负责随后退出应用。
-
-    返回 (ok, msg)。ok=True 表示批处理已启动、接下来必须退出主程序。
-    """
-    if expect_sha:
-        got = sha256_file(zip_path)
-        if got.lower() != expect_sha.lower():
-            return False, "更新包校验失败（sha256 不一致）"
+def _start_apply(src_dir, base_dir=None, pid=None):
+    """把 src_dir 覆盖到安装目录并在主进程退出后重启。返回 (ok, msg)。"""
     base = os.path.abspath(base_dir or paths.BASE_DIR)
     exe = os.path.join(base, EXE_NAME)
     if not os.path.exists(exe):
         return False, "找不到 %s，当前不是安装版目录，放弃覆盖" % EXE_NAME
-    try:
-        stage = stage_zip(zip_path, base)
-    except Exception as e:
-        return False, str(e)
-
     bat = os.path.join(tempfile.gettempdir(), "xj_apply_update_%d.bat" % os.getpid())
     try:
         with open(bat, "w", encoding="gbk", errors="ignore") as f:
@@ -372,7 +379,7 @@ def apply_update(zip_path, base_dir=None, expect_sha=None, pid=None):
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | \
         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     try:
-        subprocess.Popen(["cmd", "/c", bat, str(pid), stage, base, exe],
+        subprocess.Popen(["cmd", "/c", bat, str(pid), src_dir, base, exe],
                          creationflags=flags, close_fds=True,
                          stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL,
@@ -380,6 +387,121 @@ def apply_update(zip_path, base_dir=None, expect_sha=None, pid=None):
     except Exception as e:
         return False, "启动更新脚本失败：%s" % e
     return True, "已启动更新，程序将自动重启"
+
+
+def apply_update(zip_path, base_dir=None, expect_sha=None, pid=None):
+    """全量：解压 zip 到 stage 后覆盖安装目录，主程序退出后自动重启。
+
+    返回 (ok, msg)。ok=True 表示批处理已启动、接下来必须退出主程序。
+    """
+    if expect_sha:
+        got = sha256_file(zip_path)
+        if got.lower() != expect_sha.lower():
+            return False, "更新包校验失败（sha256 不一致）"
+    base = os.path.abspath(base_dir or paths.BASE_DIR)
+    try:
+        stage = stage_zip(zip_path, base)
+    except Exception as e:
+        return False, str(e)
+    return _start_apply(stage, base, pid)
+
+
+def apply_delta_from_dir(src_dir, base_dir=None, pid=None):
+    """增量：src_dir 里只有这次变化的文件（含新 exe），覆盖过去即可。"""
+    return _start_apply(src_dir, base_dir, pid)
+
+
+# ---------------------------------------------------------------- 增量计划
+def prepare_delta(info, base_dir=None):
+    """判断能否走增量。返回 {"mode": "delta"|"full", "size": 下载字节, ...}。
+
+    条件：Release 里有 manifest/delta/patch 三件套；manifest 声明的
+    from_version 等于当前版本；本地 exe 的 sha256 等于 manifest 的 base_sha256
+    （本地被手工换过 exe 就退回全量，避免打出坏包）。
+    """
+    base = os.path.abspath(base_dir or paths.BASE_DIR)
+    man_a, delta_a, patch_a = info.get("manifest"), info.get("delta"), info.get("patch")
+    if not (man_a and delta_a and patch_a):
+        return {"mode": "full", "reason": "这个版本没提供增量包"}
+    try:
+        raw = http_get(man_a["url"], timeout=20)
+        man = json.loads(raw.decode("utf-8", "replace"))
+    except Exception as e:
+        return {"mode": "full", "reason": "清单读取失败：%s" % e}
+    ex = man.get("exe") or {}
+    if str(man.get("version") or "") != str(info.get("version") or ""):
+        return {"mode": "full", "reason": "清单版本与发行版不一致"}
+    frm = str(man.get("from_version") or "").lstrip("vV")
+    if frm != str(APP_VERSION).lstrip("vV"):
+        return {"mode": "full", "reason": "需要从 v%s 升（当前 v%s）" % (frm, APP_VERSION)}
+    exe = os.path.join(base, EXE_NAME)
+    if not os.path.exists(exe):
+        return {"mode": "full", "reason": "本地没有 %s" % EXE_NAME}
+    if sha256_file(exe).lower() != str(ex.get("base_sha256") or "").lower():
+        return {"mode": "full", "reason": "本地程序被改过（exe 校验不符）"}
+    size = int(ex.get("patch_size") or 0) + int(ex.get("delta_size") or 0) + len(raw)
+    return {"mode": "delta", "size": size, "man": man,
+            "manifest": man_a, "delta": delta_a, "patch": patch_a,
+            "changed": len(ex.get("changed") or [])}
+
+
+def download_delta(plan, progress=None):
+    """下载 exe 补丁 + 变化文件包，返回 (patch_path, delta_path)。"""
+    base = os.path.abspath(paths.BASE_DIR)
+    d = os.path.join(base, "_update", "delta")
+    os.makedirs(d, exist_ok=True)
+    ex = (plan.get("man") or {}).get("exe") or {}
+    patch_sz = int(ex.get("patch_size") or 0)
+    total = patch_sz + int(ex.get("delta_size") or 0)
+
+    def _rep(off):
+        def cb(done, tot):
+            if progress:
+                try:
+                    progress(off + done, total or (off + int(tot or 0)))
+                except Exception:
+                    pass
+        return cb
+
+    patch_path = os.path.join(d, "exe.bsdiff")
+    download(plan["patch"]["url"], patch_path, progress=_rep(0), timeout=60, retries=3)
+    want = str(ex.get("patch_sha256") or "").lower()
+    if want and sha256_file(patch_path).lower() != want:
+        raise RuntimeError("exe 补丁校验失败")
+    delta_path = os.path.join(d, "changed.zip")
+    download(plan["delta"]["url"], delta_path, progress=_rep(patch_sz),
+             timeout=60, retries=3)
+    want = str(ex.get("delta_sha256") or "").lower()
+    if want and sha256_file(delta_path).lower() != want:
+        raise RuntimeError("增量包校验失败")
+    return patch_path, delta_path
+
+
+def build_delta_stage(plan, patch_path, delta_path, base_dir=None):
+    """本地 exe + 补丁 → 新 exe，连同 delta 包解到 stage，返回 stage 目录。"""
+    from . import bspatch
+    base = os.path.abspath(base_dir or paths.BASE_DIR)
+    ex = (plan.get("man") or {}).get("exe") or {}
+    old_path = os.path.join(base, EXE_NAME)
+    with open(old_path, "rb") as f:
+        old = f.read()
+    with open(patch_path, "rb") as f:
+        patch = f.read()
+    new = bspatch.bspatch(old, patch)
+    want = str(ex.get("sha256") or "").lower()
+    if want and hashlib.sha256(new).hexdigest() != want:
+        raise RuntimeError("打完补丁的 exe 校验失败")
+    if len(new) != int(ex.get("size") or len(new)):
+        raise RuntimeError("打完补丁的 exe 大小不符")
+
+    stage = os.path.join(base, "_update", "stage")
+    shutil.rmtree(stage, ignore_errors=True)
+    os.makedirs(stage, exist_ok=True)
+    with open(os.path.join(stage, EXE_NAME), "wb") as f:
+        f.write(new)
+    with zipfile.ZipFile(delta_path) as z:
+        z.extractall(stage)
+    return stage
 
 
 def cleanup(base_dir=None):
@@ -413,7 +535,9 @@ def check():
         return res
     res.update(ok=True, latest=info["version"], notes=info["notes"],
                url=info["url"], sha256=info["sha256"], size=info["size"],
-               page=info["page"], parts=info.get("parts") or [])
+               page=info["page"], parts=info.get("parts") or [],
+               manifest=info.get("manifest"), delta=info.get("delta"),
+               patch=info.get("patch"))
     res["has_new"] = is_newer(info["version"], cur)
     if not res["has_new"]:
         res["msg"] = "已是最新版本（%s）" % cur

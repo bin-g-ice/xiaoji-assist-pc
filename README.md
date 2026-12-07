@@ -159,16 +159,22 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ### 发版（三步）
 
+发版时会同时产出**增量包**，老用户只下改动的部分（通常 0.5~3 MB），
+只有跨版本太多或本地文件被动过才退回全量（165 MB）。
+
 ```powershell
+# 0) 发布端需要 bsdiff4（只在生成补丁时用；客户端是纯 Python bspatch，零依赖）
+pip install bsdiff4
+
 # 1) 改 app/version.py 的 APP_VERSION，然后打整包（会写 release/out/version.json）
 .venv\Scripts\python.exe tools\make_release.py --build
 
-# 2) 上传到 GitHub 发行版（令牌勾 repo 权限即可）
+# 2) 上传到 GitHub 发行版：全量 zip + manifest + 增量 zip + exe 补丁
 set GITHUB_TOKEN=<你的令牌>
-.venv\Scripts\python.exe tools\make_release.py --dist "release\out\build\小鸡辅助" --upload
+python tools\make_release.py --dist "dist_1261\小鸡辅助" --base "dist_1260\小鸡辅助" --base-version 1.5.9 --upload
 
 # 3) 打 tag 推上去
-git tag v1.5.9; git push origin v1.5.9
+git tag v1.5.10; git push origin v1.5.10
 ```
 
 也可以在网页手动建「发行版」，标签填 `v1.5.9`，把 `release/out/*_win64.zip` 传成附件；

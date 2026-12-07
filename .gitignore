@@ -67,3 +67,6 @@ scratch/
 *.swp
 .DS_Store
 Thumbs.db
+
+# ---- 本地构建/增量测试产物 ----
+/release/delta_test/

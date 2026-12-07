@@ -24,7 +24,14 @@ class _CheckWorker(QThread):
 
     def run(self):
         try:
-            self.result = updater.check()
+            r = updater.check()
+            # 顺便判断能不能走增量（只读几 KB 的清单），UI 里直接显示「增量 X MB」
+            if r.get("ok") and r.get("has_new"):
+                try:
+                    r["plan"] = updater.prepare_delta(r)
+                except Exception as e:
+                    r["plan"] = {"mode": "full", "reason": str(e)}
+            self.result = r
         except Exception as e:                       # 兜底，绝不把线程炸掉
             self.result = {"ok": False, "has_new": False, "current": APP_VERSION,
                            "msg": "检查更新失败：%s" % e}
@@ -47,6 +54,25 @@ class _DownloadWorker(QThread):
             path = updater.download_to_temp(
                 self.info, progress=lambda d, t: self.progress.emit(int(d), int(t or 0)))
             self.done.emit(True, path)
+        except Exception as e:
+            self.done.emit(False, str(e))
+
+
+class _DeltaWorker(QThread):
+    """增量下载：exe 补丁 + 变化文件包 → 在本地拼出 stage 目录。"""
+    done = Signal(bool, str)
+    progress = Signal(int, int)
+
+    def __init__(self, plan, parent=None):
+        super().__init__(parent)
+        self.plan = plan
+
+    def run(self):
+        try:
+            patch, delta = updater.download_delta(
+                self.plan, progress=lambda d, t: self.progress.emit(int(d), int(t or 0)))
+            stage = updater.build_delta_stage(self.plan, patch, delta)
+            self.done.emit(True, stage)
         except Exception as e:
             self.done.emit(False, str(e))
 
@@ -104,20 +130,28 @@ class UpdateFlow(QObject):
         notes = (r.get("notes") or "").strip()
         if len(notes) > 900:
             notes = notes[:900] + "\n……"
+        plan = r.get("plan") or {"mode": "full"}
         size = r.get("size") or 0
+        if plan.get("mode") == "delta":
+            size_txt = ("增量更新：约 %.1f MB（只下载改动的部分，%d 个文件）"
+                        % (plan.get("size", 0) / 1048576.0, plan.get("changed") or 0))
+        else:
+            size_txt = "全量更新：%.1f MB%s" % (
+                size / 1048576.0,
+                ("（%s）" % plan["reason"]) if plan.get("reason") else "")
         txt = ("发现新版本 v%s（当前 v%s）\n%s\n\n%s"
-               % (r.get("latest"), r.get("current") or APP_VERSION,
-                  ("更新包 %.1f MB" % (size / 1048576.0)) if size else "",
+               % (r.get("latest"), r.get("current") or APP_VERSION, size_txt,
                   ("更新内容：\n" + notes) if notes else ""))
         ret = QMessageBox.question(
             self.win, APP_TITLE, txt + "\n\n现在下载并更新？（更新完成后程序会自动重启）",
             QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
         if ret == QMessageBox.Yes:
-            self._start_download(r)
+            self._start_download(r, plan)
 
     # ---------------- 下载
-    def _start_download(self, info):
+    def _start_download(self, info, plan=None):
         self._downloading = True
+        mode = (plan or {}).get("mode", "full")
         dlg = QProgressDialog("正在下载更新包…", "取消", 0, 100, self.win)
         dlg.setWindowTitle(APP_TITLE + " 更新")
         dlg.setMinimumDuration(0)
@@ -125,9 +159,12 @@ class UpdateFlow(QObject):
         dlg.setAutoReset(False)
         dlg.setValue(0)
         self._dlg = dlg
-        self._w2 = _DownloadWorker(info, self)
+        if mode == "delta":
+            self._w2 = _DeltaWorker(plan, self)
+        else:
+            self._w2 = _DownloadWorker(info, self)
         self._w2.progress.connect(self._on_progress)
-        self._w2.done.connect(lambda ok, msg: self._on_downloaded(ok, msg, info))
+        self._w2.done.connect(lambda ok, msg: self._on_downloaded(ok, msg, info, mode))
         self._w2.start()
 
     def _on_progress(self, done, total):
@@ -141,7 +178,7 @@ class UpdateFlow(QObject):
         else:
             self._dlg.setLabelText("正在下载更新包… %.1f MB" % (done / 1048576.0))
 
-    def _on_downloaded(self, ok, msg, info):
+    def _on_downloaded(self, ok, msg, info, mode="full"):
         self._downloading = False
         if self._dlg:
             self._dlg.close()
@@ -159,7 +196,10 @@ class UpdateFlow(QObject):
                 "仍然现在更新？", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if ret != QMessageBox.Yes:
                 return
-        ok2, msg2 = updater.apply_update(msg, expect_sha=info.get("sha256") or None)
+        if mode == "delta":
+            ok2, msg2 = updater.apply_delta_from_dir(msg)
+        else:
+            ok2, msg2 = updater.apply_update(msg, expect_sha=info.get("sha256") or None)
         if not ok2:
             QMessageBox.warning(self.win, APP_TITLE, "更新失败：\n%s" % msg2)
             return
