@@ -1,0 +1,49 @@
+# -*- coding: utf-8 -*-
+"""任务注册表：新移植的任务在这里登记，key 与配置/APK 主.js 对齐。"""
+from .arena import ArenaTask
+from .balloon import BalloonTask
+from .bounty import BountyTask
+from .chaos import ChaosTask
+from .daily_hook import DailyHookTask
+from .farm import FarmTask
+from .free_reward import FreeRewardTask
+from .friend_gift import FriendGiftTask
+from .guide import GuideTask
+from .lab import LabTask
+from .mine import MineTask
+from .pass_task import PassTask
+from .pavilion import PavilionTask
+from .plaza import PlazaTask
+from .production import ProductionTask
+from .push import PushTask
+from .soda import SodaTask
+from .star import StarTask
+from .trade import TradeTask
+from .train import TrainTask
+from .wish import WishTask
+
+TASK_CLASSES = [
+    FreeRewardTask,
+    ProductionTask,
+    LabTask,
+    FriendGiftTask,
+    GuideTask,
+    TradeTask,
+    ChaosTask,
+    DailyHookTask,
+    PavilionTask,
+    BalloonTask,
+    TrainTask,
+    WishTask,
+    BountyTask,
+    ArenaTask,
+    MineTask,
+    PushTask,
+    FarmTask,
+    SodaTask,
+    StarTask,
+    PassTask,
+    PlazaTask,
+]
+
+REGISTRY = {cls.key: cls for cls in TASK_CLASSES}

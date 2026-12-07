@@ -1,0 +1,110 @@
+# -*- coding: utf-8 -*-
+"""配置与每日状态存储（data/config.json / data/state_<serial>.json）。"""
+import json
+import os
+import threading
+
+from .core.paths import DATA_DIR
+
+CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
+
+# 任务顺序与 APK 版主.js TASKS 对齐
+TASK_ORDER = [
+    ("production", "生产"),
+    ("gift", "赠送好友礼物"),
+    ("freereward", "领取免费奖励"),
+    ("wish", "许愿树"),
+    ("balloon", "热气球"),
+    ("train", "熊熊果冻列车"),
+    ("trade", "海上贸易中心"),
+    ("arena", "王国竞技场"),
+    ("chaos", "怪物大骚动"),
+    ("lab", "糖糖地精研究室"),
+    ("pavilion", "相约之亭"),
+    ("bounty", "每日悬赏"),
+    ("mine", "矿山"),
+    ("daily_hook", "绿钩日常"),
+    ("soda", "收泉池"),
+    ("guide", "王国向导"),
+    ("star", "梦幻繁星岛"),
+    ("farm", "刷图·世界探险"),
+    ("pass", "王国通行证"),
+    ("plaza", "广场挂机"),
+]
+
+# 单项功能（不在日常任务列表里，只能从账号页「单项」按钮单独运行）
+SOLO_KEYS = ["push"]
+
+DEFAULT_CONFIG = {
+    "adb_path": r"C:\Android\Sdk\platform-tools\adb.exe",
+    "cycle_interval": 600,
+    "instances": [
+        {
+            "name": "MuMu-1",
+            "serial": "127.0.0.1:16448",
+            "enabled": True,
+            "tasks": [k for k, _ in TASK_ORDER],
+        }
+    ],
+}
+
+_lock = threading.Lock()
+
+
+def load_config():
+    os.makedirs(DATA_DIR, exist_ok=True)
+    if not os.path.exists(CONFIG_PATH):
+        save_config(DEFAULT_CONFIG)
+        return json.loads(json.dumps(DEFAULT_CONFIG))
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    cfg.setdefault("adb_path", DEFAULT_CONFIG["adb_path"])
+    cfg.setdefault("cycle_interval", 600)
+    cfg.setdefault("instances", [])
+    return cfg
+
+
+def save_config(cfg):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = CONFIG_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, CONFIG_PATH)
+
+
+class DailyState:
+    """每设备每日完成标记（王国通行证等 daily 任务）。"""
+
+    def __init__(self, serial):
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in serial)
+        self.path = os.path.join(DATA_DIR, "state_%s.json" % safe)
+        self._data = {}
+        try:
+            with open(self.path, "r", encoding="utf-8") as f:
+                self._data = json.load(f)
+        except Exception:
+            self._data = {}
+
+    @staticmethod
+    def _day_key(offset_hours=0):
+        import datetime
+        d = datetime.datetime.now() - datetime.timedelta(hours=offset_hours or 0)
+        return d.strftime("%Y%m%d")
+
+    def is_done_today(self, key, offset_hours=0):
+        return str(self._data.get(key, "")) == self._day_key(offset_hours)
+
+    def mark_today(self, key, offset_hours=0):
+        self._data[key] = self._day_key(offset_hours)
+        self.save()
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        try:
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump(self._data, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass

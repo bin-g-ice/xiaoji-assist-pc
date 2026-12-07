@@ -1,0 +1,1421 @@
+{
+ "screens": {
+  "main": {
+   "buttons": {
+    "avatar": [
+     0.06,
+     0.05
+    ],
+    "stamina": [
+     0.35,
+     0.055
+    ],
+    "gold": [
+     0.56,
+     0.055
+    ],
+    "diamond": [
+     0.74,
+     0.055
+    ],
+    "mail": [
+     0.87,
+     0.05
+    ],
+    "menu": [
+     0.955,
+     0.055
+    ],
+    "shop": [
+     0.04,
+     0.255
+    ],
+    "event": [
+     0.042,
+     0.395
+    ],
+    "guide": [
+     0.033,
+     0.525
+    ],
+    "buff": [
+     0.12,
+     0.52
+    ],
+    "cookie_event": [
+     0.046,
+     0.69
+    ],
+    "edit": [
+     0.041,
+     0.815
+    ],
+    "pass": [
+     0.89,
+     0.28
+    ],
+    "chaos": [
+     0.89,
+     0.38
+    ],
+    "crusade": [
+     0.955,
+     0.42
+    ],
+    "voyage": [
+     0.955,
+     0.6
+    ],
+    "kingdom_shop": [
+     0.9,
+     0.8
+    ],
+    "build": [
+     0.065,
+     0.94
+    ],
+    "kingdom_event": [
+     0.147,
+     0.94
+    ],
+    "handbook": [
+     0.266,
+     0.94
+    ],
+    "plaza": [
+     0.372,
+     0.94
+    ],
+    "guild": [
+     0.45,
+     0.94
+    ],
+    "gacha": [
+     0.523,
+     0.94
+    ],
+    "warehouse": [
+     0.596,
+     0.94
+    ],
+    "my_cookies": [
+     0.672,
+     0.94
+    ],
+    "biscuit": [
+     0.747,
+     0.94
+    ],
+    "adventure": [
+     0.896,
+     0.92
+    ]
+   }
+  },
+  "kingdom_activity": {
+   "buttons": {
+    "close": [
+     0.967,
+     0.053
+    ],
+    "wish_tree": [
+     0.219,
+     0.415
+    ],
+    "balloon": [
+     0.371,
+     0.415
+    ],
+    "lab": [
+     0.506,
+     0.415
+    ],
+    "temple": [
+     0.641,
+     0.415
+    ],
+    "star_isle": [
+     0.771,
+     0.415
+    ],
+    "trade_center": [
+     0.239,
+     0.65
+    ],
+    "parrot_shop": [
+     0.369,
+     0.65
+    ],
+    "train": [
+     0.499,
+     0.65
+    ],
+    "pavilion": [
+     0.631,
+     0.65
+    ],
+    "mine": [
+     0.761,
+     0.65
+    ],
+    "production": [
+     0.5,
+     0.56
+    ]
+   }
+  },
+  "production": {
+   "buttons": {
+    "close": [
+     0.968,
+     0.053
+    ],
+    "fill_all": [
+     0.894,
+     0.849
+    ],
+    "dlg_fill": [
+     0.583,
+     0.795
+    ],
+    "dlg_max_hold": [
+     0.407,
+     0.795
+    ],
+    "dlg_close": [
+     0.701,
+     0.153
+    ],
+    "dlg_title_bar": [
+     0.5,
+     0.181
+    ],
+    "tab_assistant": [
+     0.182,
+     0.942
+    ],
+    "tab_overview": [
+     0.454,
+     0.942
+    ],
+    "tab_activity": [
+     0.724,
+     0.942
+    ]
+   },
+   "anchors": [
+    {
+     "name": "prod_title",
+     "box": [
+      0.015,
+      0.02,
+      0.285,
+      0.095
+     ],
+     "tpl": "prod_title.png",
+     "thr": 0.9,
+     "required": true
+    }
+   ]
+  },
+  "wish": {
+   "buttons": {
+    "close": [
+     0.968,
+     0.054
+    ],
+    "daily": [
+     0.088,
+     0.74
+    ],
+    "short_close": [
+     0.681,
+     0.271
+    ],
+    "buy": [
+     0.508,
+     0.673
+    ],
+    "tap_continue": [
+     0.5,
+     0.88
+    ]
+   },
+   "cards": [
+    0.278,
+    0.459,
+    0.634,
+    0.811
+   ],
+   "card_y": 0.42,
+   "btn_y": 0.789,
+   "refresh_y": 0.215,
+   "stage_x": [
+    0.044,
+    0.092,
+    0.14
+   ],
+   "stage_y": 0.914,
+   "got_box": [
+    0.02,
+    0.77,
+    0.17,
+    0.84
+   ],
+   "got_tpl": "wish_got.png",
+   "keep_stock": 50
+  },
+  "balloon": {
+   "buttons": {
+    "close": [
+     0.968,
+     0.055
+    ],
+    "auto_select": [
+     0.386,
+     0.922
+    ],
+    "start": [
+     0.815,
+     0.922
+    ],
+    "confirm": [
+     0.596,
+     0.706
+    ],
+    "cancel_dlg_x": [
+     0.718,
+     0.243
+    ],
+    "tap_settle": [
+     0.5,
+     0.5
+    ]
+   },
+   "anchors": [
+    {
+     "name": "bal_title",
+     "box": [
+      0.005,
+      0.01,
+      0.255,
+      0.085
+     ],
+     "tpl": "bal_title.png",
+     "thr": 0.85,
+     "required": true
+    },
+    {
+     "name": "bal_exploring",
+     "box": [
+      0.35,
+      0.035,
+      0.65,
+      0.195
+     ],
+     "tpl": "bal_exploring.png",
+     "thr": 0.85,
+     "required": false
+    },
+    {
+     "name": "bal_settle",
+     "box": [
+      0.35,
+      0.02,
+      0.65,
+      0.15
+     ],
+     "tpl": "bal_settle.png",
+     "thr": 0.8,
+     "required": false
+    }
+   ],
+   "confirm_center_bright": 190
+  },
+  "train": {
+   "buttons": {
+    "close": [
+     0.968,
+     0.055
+    ],
+    "tap_safe": [
+     0.5,
+     0.5
+    ]
+   },
+   "anchors": [
+    {
+     "name": "train_title",
+     "box": [
+      0.012,
+      0.015,
+      0.205,
+      0.1
+     ],
+     "tpl": "train_title.png",
+     "thr": 0.85,
+     "required": true
+    }
+   ],
+   "rows": [
+    [
+     0.787,
+     0.296
+    ],
+    [
+     0.787,
+     0.57
+    ],
+    [
+     0.68,
+     0.847
+    ]
+   ],
+   "btn_green": 25
+  },
+  "trade_center": {
+   "buttons": {
+    "close": [
+     0.968,
+     0.054
+    ],
+    "dock1": [
+     0.095,
+     0.237
+    ],
+    "dock2": [
+     0.095,
+     0.347
+    ],
+    "dock3": [
+     0.095,
+     0.45
+    ],
+    "auto_load": [
+     0.708,
+     0.739
+    ],
+    "max_load": [
+     0.573,
+     0.556
+    ],
+    "max_load2": [
+     0.647,
+     0.921
+    ],
+    "confirm_load": [
+     0.5,
+     0.677
+    ],
+    "dlg_close": [
+     0.604,
+     0.152
+    ],
+    "reward_info": [
+     0.895,
+     0.737
+    ]
+   },
+   "anchors": [
+    {
+     "name": "trade_title",
+     "box": [
+      0.005,
+      0.01,
+      0.325,
+      0.105
+     ],
+     "tpl": "trade_title.png",
+     "thr": 0.85,
+     "required": true
+    }
+   ],
+   "docks": [
+    "dock1",
+    "dock2",
+    "dock3"
+   ],
+   "bar_right": [
+    0.62,
+    0.572,
+    0.655,
+    0.6
+   ],
+   "bar_full_gb": 250,
+   "btn_chroma": 20,
+   "tpl": {
+    "dlg": "trade_dlg_title.png",
+    "confirm": "trade_confirm.png",
+    "max": "trade_maxload.png",
+    "autoload": "trade_autoload.png",
+    "dock1": "trade_dock1.png",
+    "dock2": "trade_dock2.png"
+   },
+   "tpl_thr": 0.82
+  },
+  "parrot_shop": {
+   "buttons": {
+    "trade_entry": [
+     0.155,
+     0.688
+    ],
+    "close": [
+     0.967,
+     0.054
+    ],
+    "tab_item": [
+     0.384,
+     0.941
+    ],
+    "tab_coin": [
+     0.617,
+     0.941
+    ],
+    "free_refresh": [
+     0.855,
+     0.56
+    ],
+    "multi_btn": [
+     0.667,
+     0.518
+    ],
+    "select_all": [
+     0.184,
+     0.86
+    ],
+    "buy_selected": [
+     0.76,
+     0.86
+    ],
+    "detail_x": [
+     0.721,
+     0.243
+    ],
+    "buy": [
+     0.5,
+     0.7
+    ],
+    "tap_outside": [
+     0.05,
+     0.3
+    ]
+   },
+   "anchors": [
+    {
+     "name": "parrot_title",
+     "box": [
+      0.27,
+      0.07,
+      0.73,
+      0.195
+     ],
+     "tpl": "parrot_title.png",
+     "thr": 0.85,
+     "required": true
+    }
+   ],
+   "slots": [
+    0.131,
+    0.278,
+    0.421,
+    0.565,
+    0.713,
+    0.861
+   ],
+   "slot_y": 0.694,
+   "slot_rw": 0.06,
+   "slot_y0": 0.585,
+   "slot_y1": 0.805,
+   "soldout_red_ratio": 0.05,
+   "swipe_from": 0.82,
+   "swipe_to": 0.14,
+   "swipe_y": 0.694,
+   "slide_max": 8,
+   "slide_stop": 3.0,
+   "tpl": {
+    "free_refresh": "parrot_free_refresh.png",
+    "buy": "parrot_buy.png",
+    "multi_title": "parrot_multi_title.png"
+   },
+   "tpl_thr": 0.82,
+   "base_items": [
+    "木材",
+    "果冻",
+    "方糖",
+    "金币",
+    "饼干粉",
+    "牛奶",
+    "树莓",
+    "海图",
+    "望远镜",
+    "极光碎片",
+    "光柱",
+    "光方",
+    "指南针",
+    "超越碎片",
+    "沙滩饼干碎片",
+    "沙滩力量砂糖",
+    "沙滩快速砂糖",
+    "沙滩白色砂糖",
+    "沙滩魔力砂糖",
+    "红梅碎片",
+    "海滩饼干碎片"
+   ],
+   "extra_items": []
+  },
+  "lab": {
+   "buttons": {
+    "close": [
+     0.967,
+     0.054
+    ],
+    "quick_btn": [
+     0.1,
+     0.945
+    ],
+    "auto_pick": [
+     0.758,
+     0.828
+    ],
+    "research": [
+     0.7,
+     0.855
+    ],
+    "quick_x": [
+     0.948,
+     0.077
+    ],
+    "confirm_x": [
+     0.77,
+     0.082
+    ],
+    "tap_safe": [
+     0.5,
+     0.5
+    ]
+   },
+   "anchors": [
+    {
+     "name": "lab_title",
+     "box": [
+      0.005,
+      0.01,
+      0.32,
+      0.105
+     ],
+     "tpl": "lab_title.png",
+     "thr": 0.85,
+     "required": true
+    }
+   ],
+   "tpl": {
+    "quick": "lab_auto_pick.png",
+    "confirm": "lab_research_btn.png"
+   },
+   "tpl_thr": 0.82,
+   "btn_green": 25,
+   "research_type": "全部",
+   "filter_mode": "高级研究优先"
+  },
+  "pavilion": {
+   "buttons": {
+    "close": [
+     0.968,
+     0.055
+    ],
+    "arrow_left": [
+     0.037,
+     0.5
+    ],
+    "arrow_right": [
+     0.958,
+     0.5
+    ],
+    "continuous": [
+     0.87,
+     0.729
+    ],
+    "call": [
+     0.677,
+     0.886
+    ],
+    "egg_center": [
+     0.5,
+     0.5
+    ],
+    "loud_call": [
+     0.887,
+     0.886
+    ],
+    "pause_hatch": [
+     0.5,
+     0.9
+    ]
+   },
+   "anchors": [
+    {
+     "name": "pv_title",
+     "box": [
+      0.005,
+      0.01,
+      0.15,
+      0.095
+     ],
+     "tpl": "pv_title.png",
+     "thr": 0.85,
+     "required": true
+    }
+   ],
+   "go_y": 0.77,
+   "cookies": [
+    "棉花糖兔饼干",
+    "鲜奶油貂饼干",
+    "冰霜雪怪饼干",
+    "花小龙饼干"
+   ],
+   "target": "棉花糖兔饼干",
+   "call_cost": 5,
+   "max_pages": 3,
+   "egg_wait_s": 2.0,
+   "hatch_rounds": 12,
+   "tpl": {
+    "title": "pv_title.png",
+    "call": "pv_call.png",
+    "check": "pv_check.png",
+    "prompt": "pv_prompt.png"
+   },
+   "tpl_boxes": {
+    "call": [
+     0.57,
+     0.8,
+     0.79,
+     0.975
+    ],
+    "check": [
+     0.84,
+     0.695,
+     0.905,
+     0.765
+    ],
+    "prompt": [
+     0.35,
+     0.14,
+     0.65,
+     0.235
+    ]
+   },
+   "tpl_thr": 0.8,
+   "drag_fallback": true,
+   "drag_from": [
+    0.5,
+    0.32
+   ],
+   "drag_to": [
+    0.5,
+    0.72
+   ],
+   "drag_ms": 1200
+  },
+  "plaza": {
+   "buttons": {
+    "enter": [
+     0.376,
+     0.956
+    ],
+    "map": [
+     0.692,
+     0.057
+    ],
+    "map_close": [
+     0.883,
+     0.075
+    ],
+    "exit_x": [
+     0.968,
+     0.055
+    ],
+    "claim_all": [
+     0.594,
+     0.893
+    ],
+    "leave": [
+     0.405,
+     0.893
+    ],
+    "leave_panel_x": [
+     0.758,
+     0.07
+    ],
+    "settle_tap": [
+     0.5,
+     0.88
+    ]
+   },
+   "anchors": [
+    {
+     "name": "plaza_title",
+     "box": [
+      0.005,
+      0.015,
+      0.165,
+      0.1
+     ],
+     "tpl": "plaza_title.png",
+     "thr": 0.85,
+     "required": true
+    }
+   ],
+   "enter_wait_s": 32,
+   "leave_wait_s": 20,
+   "claim_green": 25,
+   "tpl": {
+    "title": "plaza_title.png",
+    "leave": "plaza_leave.png",
+    "got": "plaza_got.png",
+    "claim": "plaza_claim.png",
+    "dog_mail": "plaza_dog_mail.png",
+    "box": "mail_box.png",
+    "claim_btn": "mail_claim_btn.png",
+    "mint_stall": "mint_stall.png",
+    "mint_title": "mint_shop_title.png"
+   },
+   "tpl_boxes": {
+    "leave": [
+     0.38,
+     0.05,
+     0.62,
+     0.17
+    ],
+    "got": [
+     0.15,
+     0.18,
+     0.42,
+     0.38
+    ],
+    "claim": [
+     0.1,
+     0.82,
+     0.9,
+     0.97
+    ]
+   },
+   "tpl_thr": 0.8,
+   "map_roi": [
+    0.08,
+    0.08,
+    0.92,
+    0.95
+   ],
+   "map_icon_max": 14,
+   "mail_words": [
+    "邮箱",
+    "小狗",
+    "邮筒",
+    "礼包",
+    "礼物",
+    "邮局"
+   ],
+   "dog_mail": {
+    "box_thr": 0.75,
+    "npc_word": "邮筒小狗",
+    "arrow_roi": [
+     0.28,
+     0.38,
+     0.78,
+     0.6
+    ],
+    "arrive_wait_s": 7.0,
+    "claim_box": [
+     0.6,
+     0.46,
+     0.99,
+     0.68
+    ],
+    "claim_thr": 0.72,
+    "cards_x": [
+     0.275,
+     0.5,
+     0.725
+    ],
+    "cards_y": 0.494,
+    "name_y0": 0.295,
+    "name_y1": 0.4,
+    "name_box": [
+     -0.095,
+     0.275,
+     0.095,
+     0.385
+    ],
+    "icon_box": [
+     -0.068,
+     0.364,
+     0.068,
+     0.604
+    ],
+    "check_y": 0.65,
+    "choose": [
+     0.5,
+     0.72
+    ],
+    "cont": [
+     0.5,
+     0.87
+    ],
+    "close_x": [
+     0.933,
+     0.062
+    ],
+    "check_green": 40,
+    "gift_prefs": [],
+    "gift_skip": [
+     "持有",
+     "数量",
+     "概率",
+     "说明",
+     "不管与",
+     "请选择"
+    ],
+    "gift_log": "logs/dog_mail_gifts.json"
+   },
+   "mint_shop": {
+    "stall_thr": 0.72,
+    "arrow_roi": [
+     0.28,
+     0.32,
+     0.78,
+     0.55
+    ],
+    "arrive_wait_s": 9.0,
+    "trade_wait_s": 30,
+    "trade_roi": [
+     0.78,
+     0.48,
+     1.0,
+     0.66
+    ],
+    "trade_word": "交易",
+    "card_x": [
+     0.31,
+     0.494,
+     0.685,
+     0.855
+    ],
+    "card_y": 0.386,
+    "card_y0": 0.2,
+    "card_y1": 0.47,
+    "stock_y": 0.739,
+    "buy_word": "购买",
+    "buy_x": 0.507,
+    "buy_y": 0.712,
+    "buy_y0": 0.62,
+    "buy_y1": 0.78,
+    "target_index": 1,
+    "target_name": "魔法饼干模具",
+    "max_buys": 8,
+    "soldout_red": 0.03,
+    "soldout_roi": [
+     0.44,
+     0.4,
+     0.56,
+     0.52
+    ],
+    "shop_close": [
+     0.951,
+     0.153
+    ],
+    "state_log": "logs/mint_shop.json"
+   }
+  },
+  "soda": {
+   "buttons": {
+    "entry": [
+     0.113,
+     0.8
+    ],
+    "fast": [
+     0.331,
+     0.925
+    ],
+    "minus": [
+     0.417,
+     0.647
+    ],
+    "plus": [
+     0.581,
+     0.647
+    ],
+    "max": [
+     0.646,
+     0.647
+    ],
+    "go": [
+     0.505,
+     0.758
+    ],
+    "done": [
+     0.5,
+     0.925
+    ],
+    "claim": [
+     0.515,
+     0.928
+    ],
+    "back_kingdom": [
+     0.915,
+     0.878
+    ],
+    "safe_tap": [
+     0.5,
+     0.8
+    ],
+    "panel_close": [
+     0.694,
+     0.198
+    ]
+   },
+   "anchors": [
+    {
+     "name": "soda_title",
+     "box": [
+      0.004,
+      0.03,
+      0.235,
+      0.15
+     ],
+     "tpl": "qd_title.png",
+     "thr": 0.9,
+     "required": true
+    }
+   ],
+   "tpl": {
+    "title": "qd_title.png",
+    "fast": "qd_fast.png",
+    "claim": "qd_claim.png",
+    "sent": "qd_sent.png",
+    "panel": "qd_panel.png",
+    "max": "qd_max.png",
+    "go": "qd_go.png",
+    "done": "qd_done.png"
+   },
+   "tpl_boxes": {
+    "title": [
+     0.004,
+     0.03,
+     0.235,
+     0.15
+    ],
+    "fast": [
+     0.27,
+     0.83,
+     0.4,
+     1.0
+    ],
+    "claim": [
+     0.42,
+     0.86,
+     0.63,
+     0.98
+    ],
+    "sent": [
+     0.34,
+     0.84,
+     0.62,
+     0.98
+    ],
+    "panel": [
+     0.4,
+     0.27,
+     0.64,
+     0.39
+    ],
+    "max": [
+     0.59,
+     0.59,
+     0.71,
+     0.69
+    ],
+    "go": [
+     0.4,
+     0.68,
+     0.62,
+     0.83
+    ],
+    "done": [
+     0.39,
+     0.06,
+     0.62,
+     0.2
+    ]
+   },
+   "tpl_thr": 0.85,
+   "enter_wait_s": 4.5,
+   "back_wait_s": 9.0,
+   "max_rounds": 2,
+   "min_fast_items": 1
+  }
+ },
+ "policy": {
+  "action_interval": 0.35,
+  "stuck_timeout": 45,
+  "max_retry": 3,
+  "max_runtime": 0
+ },
+ "plaza_loop": {
+  "enabled": true,
+  "cd_minutes": 30,
+  "even_hour_mail": true,
+  "mail_window_min": 20,
+  "mail_retry_min": 5,
+  "mint_shop_daily": true,
+  "health_check_min": 10,
+  "tick_s": 30,
+  "max_minutes": 0,
+  "max_cycles": 0
+ },
+ "soda_loop": {
+  "enabled": true,
+  "cd_minutes": 30
+ },
+ "guide_loop": {
+  "enabled": true,
+  "cd_minutes": 30
+ },
+ "daily_hook": {
+  "tpl": "daily_hook.png",
+  "box": [
+   0,
+   0,
+   1,
+   1
+  ],
+  "thr": 0.85,
+  "tap": [
+   0.113,
+   0.802
+  ],
+  "enter_wait_s": 5.0,
+  "soda_tpl": "qd_title.png"
+ },
+ "guide": {
+  "entry": {
+   "plaza": [
+    0.044,
+    0.44
+   ],
+   "main": [
+    0.044,
+    0.514
+   ]
+  },
+  "entry_badge": {
+   "plaza": [
+    0.049,
+    0.428,
+    0.075,
+    0.462
+   ],
+   "main": [
+    0.049,
+    0.413,
+    0.075,
+    0.447
+   ]
+  },
+  "entry_red_ratio": 0.15,
+  "badge_min_px": 80,
+  "wait_open_s": 2.2,
+  "wait_tab_s": 1.8,
+  "claim_wait_s": 1.1,
+  "tpl_thr": 0.8,
+  "tpl": {
+   "title": "guide_title.png"
+  },
+  "tpl_boxes": {
+   "title": [
+    0.008,
+    0.025,
+    0.125,
+    0.11
+   ]
+  },
+  "close_candidates": [
+   [
+    0.985,
+    0.045
+   ],
+   [
+    0.958,
+    0.043
+   ]
+  ],
+  "tabs": [
+   {
+    "key": "weekly",
+    "tap": [
+     0.076,
+     0.235
+    ],
+    "badge": [
+     0.105,
+     0.148,
+     0.17,
+     0.268
+    ]
+   },
+   {
+    "key": "calendar",
+    "tap": [
+     0.076,
+     0.39
+    ],
+    "badge": [
+     0.105,
+     0.32,
+     0.17,
+     0.44
+    ]
+   },
+   {
+    "key": "weekend",
+    "tap": [
+     0.076,
+     0.55
+    ],
+    "badge": [
+     0.105,
+     0.476,
+     0.17,
+     0.596
+    ]
+   },
+   {
+    "key": "forward",
+    "tap": [
+     0.076,
+     0.514
+    ],
+    "badge": [
+     0.105,
+     0.629,
+     0.17,
+     0.749
+    ]
+   }
+  ],
+  "weekly": {
+   "claim_y": [
+    0.5,
+    0.99
+   ],
+   "max_claims": 12,
+   "chest_y": 0.176,
+   "chest_xs": [
+    0.495,
+    0.575,
+    0.655,
+    0.735,
+    0.815
+   ],
+   "chest_rw": 0.03,
+   "chest_rh": 0.046,
+   "tap_screen": [
+    0.5,
+    0.5
+   ],
+   "score_box": [
+    0.12,
+    0.17,
+    0.36,
+    0.3
+   ]
+  },
+  "weekend": {
+   "claim_y": [
+    0.5,
+    0.99
+   ],
+   "boxes_y": 0.905,
+   "boxes_xs": [
+    0.328,
+    0.461,
+    0.597,
+    0.731,
+    0.864
+   ],
+   "box_check_y": 0.893,
+   "box_rw": 0.02,
+   "box_rh": 0.018
+  }
+ },
+ "beads_shop": {
+  "label": "璀璨贝艺廊",
+  "title_words": "璀璨贝艺廊",
+  "buttons": {
+   "entry": [
+    0.047,
+    0.683
+   ],
+   "trade_entry": [
+    0.047,
+    0.683
+   ],
+   "close": [
+    0.978,
+    0.047
+   ],
+   "buy": [
+    0.534,
+    0.774
+   ],
+   "detail_x": [
+    0.716,
+    0.206
+   ],
+   "tap_outside": [
+    0.05,
+    0.3
+   ]
+  },
+  "big": [
+   0.186,
+   0.844
+  ],
+  "big_center": [
+   0.186,
+   0.55
+  ],
+  "big_buy": [
+   0.5,
+   0.71
+  ],
+  "cells": [
+   [
+    0.4,
+    0.509
+   ],
+   [
+    0.594,
+    0.509
+   ],
+   [
+    0.784,
+    0.509
+   ],
+   [
+    0.4,
+    0.828
+   ],
+   [
+    0.594,
+    0.828
+   ],
+   [
+    0.784,
+    0.828
+   ]
+  ],
+  "swipe_y": 0.6,
+  "swipe_from": 0.8,
+  "swipe_to": 0.32,
+  "slide_max": 6,
+  "slide_stop": 3.0,
+  "crop_up": 0.265,
+  "crop_down": 0.045,
+  "crop_rw": 0.092,
+  "crop_big": [
+   0.135,
+   0.33,
+   0.3,
+   0.76
+  ]
+ },
+ "pvp": {
+  "mode": "all",
+  "free_refresh": false,
+  "max_battles": 0,
+  "buttons": {
+   "adventure": [
+    0.895,
+    0.912
+   ],
+   "fight": [
+    0.845,
+    0.965
+   ],
+   "settle_tap": [
+    0.5,
+    0.83
+   ],
+   "leave": [
+    0.887,
+    0.903
+   ],
+   "to_kingdom": [
+    0.775,
+    0.903
+   ],
+   "free_refresh": [
+    0.893,
+    0.842
+   ],
+   "close": [
+    0.968,
+    0.049
+   ]
+  },
+  "entry": {
+   "word": "王国竞技场",
+   "card_y": 0.45,
+   "swipe_max": 2
+  },
+  "cards": {
+   "card_y": 0.45,
+   "power_y": 0.553,
+   "trophy_y": 0.598,
+   "win_y": 0.497,
+   "pair_dx": 0.06
+  },
+  "self_trophy": {
+   "value_nx": 0.176,
+   "value_ny": 0.842
+  },
+  "ticket": {
+   "nx": 0.758,
+   "ny": 0.058
+  },
+  "ingredient_warn": {
+   "no_more": [
+    0.547,
+    0.877
+   ],
+   "confirm": [
+    0.586,
+    0.763
+   ],
+   "cancel": [
+    0.402,
+    0.763
+   ]
+  },
+  "rank_popup": {
+   "tap": [
+    0.5,
+    0.8
+   ]
+  },
+  "wait_enter_s": 3.5,
+  "wait_prepare_s": 2.2,
+  "wait_settle_s": 26.0,
+  "wait_between_s": 1.2,
+  "wait_exit_s": 3.2
+ },
+ "guard": {
+  "enabled": true,
+  "game_pkg": "com.tencent.cookie",
+  "check_s": 15,
+  "off_s": 45,
+  "wait_s": 40,
+  "bring_front": true,
+  "safe_tap": true
+ }
+}

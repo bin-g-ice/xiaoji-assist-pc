@@ -1,0 +1,2951 @@
+# -*- coding: utf-8 -*-
+"""PySide6 主面板（新 UI）：
+左侧导航（账号管理 / 任务 / 辅助设置）+ 中间列表 + 右侧详情 + 底部操作栏。
+深色半透明卡片叠加游戏壁纸；账号详情内嵌实时画面预览（adb screencap）。
+关闭窗口 = 最小化到系统托盘后台运行。"""
+import glob
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+import uuid
+
+import cv2
+from PySide6.QtCore import Qt, QTimer, Signal, QObject
+from PySide6.QtGui import QAction, QColor, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtWidgets import (
+    QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
+    QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+    QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+    QSizePolicy, QSpinBox, QStackedWidget, QSystemTrayIcon, QToolBox,
+    QVBoxLayout, QWidget,
+)
+
+from ..config import TASK_ORDER, load_config, save_config
+from ..core import applog, gamecfg, license, mumusdk, mumuwindow, paths, settings
+from ..core.runner import AUTO_CD_TASKS, DEFAULT_INTERVAL_MIN, TASK_INTERVAL_MIN, InstanceRunner
+from ..tasks import REGISTRY
+from .emulator_dialog import EmulatorDialog
+
+APP_NAME = "小鸡辅助"
+APP_SUB = "冲呀！饼干人王国 · 自动日常"
+
+# 物品库三个来源（与手机版面板一致），勾选分开保存到 settings.shop_picks
+SHOP_GROUPS = [
+    ("parrot_item", "① 海滩交易所 · 道具交换所"),
+    ("beads", "② 璀璨贝艺廊"),
+    ("mail_gift", "③ 小狗邮箱礼物"),
+]
+
+# 日常任务 = TASK_ORDER 里已注册的任务；推图是单项功能，不在其中
+DAILY_KEYS = [k for k, _ in TASK_ORDER if k in REGISTRY]
+
+
+def _fmt_left(ms):
+    """剩余时长：X 天 X 小时 / X 小时 X 分钟 / X 分钟。"""
+    if ms <= 0:
+        return "已到期"
+    d = int(ms // 86400000)
+    h = int((ms % 86400000) // 3600000)
+    m = int((ms % 3600000) // 60000)
+    if d > 0:
+        return "%d 天 %d 小时" % (d, h)
+    if h > 0:
+        return "%d 小时 %d 分钟" % (h, m)
+    return "%d 分钟" % max(1, m)
+
+
+def _fmt_ms(ms):
+    try:
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(int(ms) / 1000.0))
+    except Exception:
+        return "—"
+TASK_DESC = {
+    "production": "王国生产总览「一次填满」，所有生产建筑一键排产",
+    "gift": "好友列表「全部」一键送礼，每天一次（早 5 点换日）",
+    "freereward": "扭蛋 → 免费奖励领取，每天一次",
+    "wish": "提交货物委托，领每日箱子奖励（字形识别持有量）",
+    "balloon": "热气球探险，收沿途奖励，到点自动再来",
+    "train": "绿色「全部交货」发车 + 月卡券补货 + 归来列车领奖",
+    "trade": "海上贸易中心：三码头自动装船 + 最高载货量 + 商店自动采集",
+    "arena": "清空竞技场门票，逐个对手打，升段页自动关闭",
+    "chaos": "三个关卡蓝色跳转全刷，紫怪进关快转",
+    "lab": "糖糖地精研究室：自动研究并记录完成时间",
+    "pavilion": "相约之亭：去见指定饼干（每天一次）",
+    "bounty": "每日悬赏：选定关卡循环刷票，买票/入场券自动处理",
+    "mine": "矿山：勘查收菜重发、开采卡牌领奖励、矿车强化",
+    "push": "推图：香脆世界找普通没满星区域，点未通关关卡（第一步）",
+    "pass": "王国通行证：每日签到三选一 + 全部奖励领取（每天一次）",
+    "plaza": "广场挂机：空闲时进广场驻留领挂机奖励，到下一轮自动回主界面跑日常",
+    "daily_hook": "绿钩日常：群岛左侧绿钩入口，逐条领取日常奖励",
+    "soda": "收泉池：群岛「泉池」快转 + 一次领取 + 回收",
+    "guide": "王国向导：四个标签页的任务卡与宝箱奖励，按红点判断该领哪页",
+    "star": "梦幻繁星岛：点饼干对白 / 回忆小岛 / 好友小岛三条日常 + 任务面板领奖（每天一次）",
+    "farm": "刷图·世界探险：香脆世界找目标关卡反复刷，打完「再一次」循环，次数用完「离开」",
+}
+DEFAULT_WALLPAPER = os.path.join(paths.RES_DIR, "wallpaper_default.png")
+
+
+def _wallpaper_path():
+    wp = settings.get("wallpaper", "") or ""
+    if wp and os.path.exists(wp):
+        return wp
+    return DEFAULT_WALLPAPER
+
+
+def _wallpaper_label():
+    p = _wallpaper_path()
+    if os.path.normcase(os.path.abspath(p)) == os.path.normcase(os.path.abspath(DEFAULT_WALLPAPER)):
+        return "默认"
+    return os.path.splitext(os.path.basename(p))[0]
+
+
+def make_icon(size=64):
+    """应用图标：优先使用 res/app.png（用户提供的黄色小鸡），失败时回退绘制。"""
+    icon_png = os.path.join(paths.RES_DIR, "app.png")
+    if os.path.exists(icon_png):
+        ic = QIcon(icon_png)
+        if not ic.isNull():
+            return ic
+    from PySide6.QtCore import QPointF
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    s = size / 64.0
+    p.setPen(Qt.NoPen)
+    # 身体 + 头
+    p.setBrush(QColor("#FFD84D"))
+    p.drawEllipse(int(8 * s), int(14 * s), int(48 * s), int(44 * s))
+    p.drawEllipse(int(18 * s), int(2 * s), int(28 * s), int(24 * s))
+    # 鸡冠
+    p.setBrush(QColor("#FF8A3D"))
+    for dx, dy, r in ((26, -2, 7), (34, -4, 8), (42, -2, 7)):
+        p.drawEllipse(int(dx * s), int(dy * s), int(r * s), int(r * s))
+    # 翅膀
+    p.setBrush(QColor("#F7C33A"))
+    p.drawEllipse(int(10 * s), int(30 * s), int(16 * s), int(20 * s))
+    p.drawEllipse(int(38 * s), int(30 * s), int(16 * s), int(20 * s))
+    # 眼睛
+    p.setBrush(QColor("#2A2118"))
+    p.drawEllipse(int(25 * s), int(10 * s), int(5 * s), int(6 * s))
+    p.drawEllipse(int(36 * s), int(10 * s), int(5 * s), int(6 * s))
+    # 嘴
+    p.setBrush(QColor("#FF9A2E"))
+    p.drawPolygon([QPointF(28 * s, 16 * s), QPointF(38 * s, 16 * s), QPointF(33 * s, 23 * s)])
+    # 脚
+    p.drawEllipse(int(20 * s), int(54 * s), int(10 * s), int(6 * s))
+    p.drawEllipse(int(36 * s), int(54 * s), int(10 * s), int(6 * s))
+    p.end()
+    return QIcon(pm)
+
+
+STYLE = """
+* { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+QMainWindow, QDialog { background: transparent; color: #EAECF5; }
+QWidget#bg { background: transparent; }
+QFrame#panel {
+    background: rgba(17, 19, 30, 0.62);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 16px;
+}
+QFrame#card {
+    background: rgba(26, 29, 43, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px;
+}
+QFrame#card[selected="true"] {
+    background: rgba(86, 80, 178, 0.55);
+    border: 1px solid rgba(150, 140, 255, 0.85);
+}
+QLabel#title { font-size: 20px; font-weight: bold; color: #FFFFFF; }
+QLabel#h1 { font-size: 17px; font-weight: bold; color: #FFFFFF; }
+QLabel#sub { color: #A7ADBF; font-size: 12px; }
+QLabel#chip {
+    background: rgba(80, 200, 140, 0.18);
+    color: #6FE0A8; border: 1px solid rgba(80, 200, 140, 0.5);
+    border-radius: 11px; padding: 3px 12px; font-size: 12px;
+}
+QPushButton { background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.10);
+    border-radius: 9px; padding: 6px 14px; color: #E6E8F2; }
+QPushButton:hover { background: rgba(255,255,255,0.14); }
+QPushButton#primary {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7A6BFF, stop:1 #5B8CFF);
+    border: none; border-radius: 11px; padding: 10px 26px;
+    color: white; font-size: 14px; font-weight: bold;
+}
+QPushButton#primary:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8B7CFF, stop:1 #6C9DFF); }
+QPushButton#danger { background: rgba(200, 70, 90, 0.30); border: 1px solid rgba(230,90,110,0.45); }
+QPushButton#nav {
+    text-align: left; padding: 11px 16px; border-radius: 10px;
+    background: transparent; border: none; color: #B9BECF; font-size: 13px;
+}
+QPushButton#nav:hover { background: rgba(255,255,255,0.06); }
+QPushButton#nav:checked {
+    background: rgba(110, 100, 255, 0.30);
+    color: #FFFFFF; font-weight: bold;
+    border-left: 3px solid #8B7CFF;
+}
+QLineEdit, QSpinBox, QComboBox {
+    background: rgba(10, 12, 20, 0.65);
+    border: 1px solid rgba(255,255,255,0.12);
+    border-radius: 7px; padding: 4px 8px; color: #EAECF5;
+}
+QComboBox QAbstractItemView {
+    background-color: #1B1D2A;
+    color: #EAECF5;
+    selection-background-color: rgba(110, 100, 255, 0.55);
+    border: 1px solid rgba(255,255,255,0.14);
+    outline: none;
+}
+QComboBox::drop-down { border: none; width: 20px; }
+QSpinBox::up-button, QSpinBox::down-button {
+    background: rgba(255,255,255,0.08); border: none; width: 16px;
+}
+QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {
+    color: #EAECF5; background: transparent; border: none; padding: 0;
+}
+QComboBox QLineEdit { color: #EAECF5; background: transparent; }
+QWidget#stepper {
+    background: rgba(10, 12, 20, 0.72);
+    border: 1px solid rgba(255,255,255,0.14);
+    border-radius: 15px;
+}
+QFrame#itemcard {
+    background: rgba(26, 29, 43, 0.72);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 10px;
+}
+QFrame#itemcard:hover {
+    border-color: rgba(150, 140, 255, 0.55);
+    background: rgba(42, 46, 66, 0.85);
+}
+QFrame#itemcard[checked="true"] {
+    background: rgba(86, 80, 178, 0.50);
+    border: 1px solid rgba(150, 140, 255, 0.95);
+}
+QPushButton#mini { padding: 2px 10px; font-size: 11px; border-radius: 6px; }
+QLabel { color: #E6E8F2; }
+QTableWidget {
+    background: rgba(10, 12, 20, 0.85);
+    alternate-background-color: rgba(18, 20, 30, 0.90);
+    color: #DDE0EA;
+    gridline-color: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.10);
+    border-radius: 10px;
+    selection-background-color: rgba(110, 100, 255, 0.40);
+    selection-color: #FFFFFF;
+}
+QHeaderView::section {
+    background: rgba(30, 33, 50, 0.92);
+    color: #C9CEDC;
+    border: none;
+    padding: 6px;
+}
+QTableWidget QTableCornerButton::section { background: rgba(30, 33, 50, 0.92); }
+QFrame#settingsbox {
+    background: rgba(28, 31, 48, 0.55);
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 14px;
+}
+QCheckBox { font-size: 13px; }
+QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; }
+QComboBox { min-height: 26px; font-size: 13px; }
+QPushButton#stepbtn {
+    background: transparent; border: none; border-radius: 11px;
+    color: #C9CEDC; font-size: 16px; font-weight: bold; padding: 0;
+}
+QPushButton#stepbtn:hover { background: rgba(122, 107, 255, 0.38); color: #FFFFFF; }
+QPushButton#stepbtn:pressed { background: rgba(122, 107, 255, 0.60); }
+QComboBox { padding: 5px 10px; border-radius: 8px; min-height: 20px; }
+QComboBox:hover { border-color: rgba(150, 140, 255, 0.55); }
+QComboBox::drop-down { border: none; width: 22px; }
+QCheckBox::indicator { border-radius: 5px; }
+QCheckBox::indicator:hover { border-color: rgba(150, 140, 255, 0.7); }
+QPlainTextEdit {
+    background: rgba(8, 10, 16, 0.70);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 10px; color: #C9CEDC; font-size: 12px;
+}
+QCheckBox { spacing: 8px; color: #D7DAE6; }
+QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px;
+    background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.20); }
+QCheckBox::indicator:checked { background: #7A6BFF; border-color: #9C8FFF; }
+QScrollArea { border: none; background: transparent; }
+QScrollArea > QWidget > QWidget { background: transparent; }
+QScrollArea > QWidget { background: transparent; }
+QScrollBar:vertical { background: transparent; width: 8px; }
+QScrollBar::handle:vertical { background: rgba(255,255,255,0.18); border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
+QLabel#preview { background: rgba(5,6,10,0.85); border-radius: 12px;
+    border: 1px solid rgba(255,255,255,0.08); color: #6B7280; }
+"""
+
+
+# ---------------------------------------------------------------- 背景
+class BackgroundWidget(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._pm = QPixmap()
+        self.setObjectName("bg")
+
+    def set_wallpaper(self, path):
+        if path and os.path.exists(path):
+            self._pm = QPixmap(path)
+        else:
+            self._pm = QPixmap()
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        if not self._pm.isNull():
+            scaled = self._pm.scaled(self.size(), Qt.KeepAspectRatioByExpanding,
+                                     Qt.SmoothTransformation)
+            x = (self.width() - scaled.width()) // 2
+            y = (self.height() - scaled.height()) // 2
+            p.drawPixmap(x, y, scaled)
+        else:
+            p.fillRect(self.rect(), QColor("#141726"))
+        # 暗色蒙层，保证文字可读
+        p.fillRect(self.rect(), QColor(8, 10, 18, 168))
+        p.end()
+
+
+# ---------------------------------------------------------------- 预览线程
+class Stepper(QWidget):
+    """胶囊步进器： − 数字 + （QLabel 显示，避免原生 SpinBox 黑字）。"""
+    changed = Signal(int)
+
+    def __init__(self, value=0, minv=0, maxv=9999, step=1):
+        super().__init__()
+        self.setObjectName("stepper")
+        self.minv = minv
+        self.maxv = maxv
+        self.stepv = step
+        self._v = min(maxv, max(minv, int(value)))
+        h = QHBoxLayout(self)
+        h.setContentsMargins(5, 4, 5, 4)
+        h.setSpacing(2)
+        btn_m = QPushButton("−")
+        btn_m.setObjectName("stepbtn")
+        btn_m.setFixedSize(30, 30)
+        btn_m.clicked.connect(lambda: self._apply(self._v - self.stepv))
+        self.lb = QLabel(str(self._v))
+        self.lb.setAlignment(Qt.AlignCenter)
+        self.lb.setFixedWidth(52)
+        self.lb.setStyleSheet(
+            "color:#F2F3F8; font-weight:bold; font-size:15px; background:transparent;")
+        btn_p = QPushButton("+")
+        btn_p.setObjectName("stepbtn")
+        btn_p.setFixedSize(30, 30)
+        btn_p.clicked.connect(lambda: self._apply(self._v + self.stepv))
+        h.addWidget(btn_m)
+        h.addWidget(self.lb)
+        h.addWidget(btn_p)
+
+    def _apply(self, v):
+        v = min(self.maxv, max(self.minv, int(v)))
+        if v != self._v:
+            self._v = v
+            self.lb.setText(str(v))
+            self.changed.emit(v)
+
+    def value(self):
+        return self._v
+
+    def setValue(self, v):
+        self._apply(v)
+
+
+class ItemCard(QFrame):
+    """物品库卡片：图标 + 名称，点击整卡勾选。"""
+    toggled = Signal()
+
+    def __init__(self, name, icon_path, checked=False, display_name=None):
+        super().__init__()
+        self.name = name
+        self._checked = bool(checked)
+        self.setObjectName("itemcard")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(82, 96)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(6, 8, 6, 6)
+        lay.setSpacing(4)
+        icon = QLabel()
+        icon.setAlignment(Qt.AlignCenter)
+        icon.setStyleSheet("background:transparent;")
+        pm = QPixmap(icon_path) if icon_path else QPixmap()
+        if not pm.isNull():
+            icon.setPixmap(pm.scaled(44, 44, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:
+            icon.setText("?")
+            icon.setStyleSheet("color:#6B7280; font-size:20px; background:transparent;")
+        lay.addWidget(icon)
+        lb = QLabel(display_name or name)
+        lb.setAlignment(Qt.AlignCenter)
+        lb.setWordWrap(True)
+        lb.setStyleSheet("color:#D7DAE6; font-size:10px; background:transparent;")
+        lay.addWidget(lb)
+        self._apply()
+
+    def isChecked(self):
+        return self._checked
+
+    def _apply(self):
+        self.setProperty("checked", "true" if self._checked else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._checked = not self._checked
+            self._apply()
+            self.toggled.emit()
+        super().mousePressEvent(event)
+
+
+class PreviewView(QLabel):
+    """模拟器画面预览 + 直接操控：左键点击=点按，左键拖动=滑动，右键=返回键。"""
+    tapped = Signal(float, float)
+    swiped = Signal(float, float, float, float)
+    backClicked = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("preview")
+        self.setAlignment(Qt.AlignCenter)
+        self.setCursor(Qt.CrossCursor)
+        self._pm = None
+        self._draw_rect = (0, 0, 0, 0)
+        self._press = None
+
+    def set_frame(self, pm):
+        self._pm = pm
+        self._rescale()
+
+    def resizeEvent(self, event):
+        self._rescale()
+        super().resizeEvent(event)
+
+    def _rescale(self):
+        if self._pm is None or self._pm.isNull():
+            return
+        scaled = self._pm.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self.setPixmap(scaled)
+        self._draw_rect = ((self.width() - scaled.width()) // 2,
+                           (self.height() - scaled.height()) // 2,
+                           scaled.width(), scaled.height())
+
+    def _to_norm(self, pos):
+        x, y, w, h = self._draw_rect
+        if w <= 0 or h <= 0:
+            return None
+        if not (x <= pos.x() <= x + w and y <= pos.y() <= y + h):
+            return None
+        return ((pos.x() - x) / float(w), (pos.y() - y) / float(h))
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._press = self._to_norm(event.position().toPoint())
+        elif event.button() == Qt.RightButton:
+            self.backClicked.emit()
+
+    def mouseReleaseEvent(self, event):
+        if event.button() != Qt.LeftButton or self._press is None:
+            return
+        start = self._press
+        self._press = None
+        end = self._to_norm(event.position().toPoint())
+        if start is None or end is None:
+            return
+        if abs(end[0] - start[0]) < 0.006 and abs(end[1] - start[1]) < 0.006:
+            self.tapped.emit(end[0], end[1])
+        else:
+            self.swiped.emit(start[0], start[1], end[0], end[1])
+
+
+class _PreviewSignals(QObject):
+    got = Signal(object)
+
+
+class _PreviewWorker(threading.Thread):
+    """后台截图线程：MuMu SDK（约 25ms）优先、adb 回退；降采样后交给主线程。"""
+
+    def __init__(self, dev, signals, max_side=960):
+        super().__init__(daemon=True)
+        self.dev = dev
+        self.signals = signals
+        self.max_side = max_side
+
+    def run(self):
+        try:
+            img = self.dev.cap()
+        except Exception:
+            img = None
+        if img is None:
+            self.signals.got.emit(None)
+            return
+        try:
+            h, w = img.shape[:2]
+            m = max(w, h)
+            if m > self.max_side:   # 1920→960：主线程缩放/上传开销约降 75%
+                f = self.max_side / float(m)
+                img = cv2.resize(img, (max(1, int(round(w * f))), max(1, int(round(h * f)))),
+                                 interpolation=cv2.INTER_AREA)
+            rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            h, w = rgb.shape[:2]
+            qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy()
+            self.signals.got.emit(qimg)
+        except Exception:
+            self.signals.got.emit(None)
+
+
+# ---------------------------------------------------------------- 账号卡片
+class AccountCard(QFrame):
+    clicked = Signal(object)
+
+    def __init__(self, inst, parent=None):
+        super().__init__(parent)
+        self.inst = inst
+        self.setObjectName("card")
+        self.setCursor(Qt.PointingHandCursor)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 11, 14, 11)
+        lay.setSpacing(10)
+        self.dot = QLabel("●")
+        self.dot.setStyleSheet("color:#9AA0AE; font-size:14px;")
+        lay.addWidget(self.dot)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        self.lb_name = QLabel(inst.get("name", "实例"))
+        self.lb_name.setStyleSheet("font-size:14px; font-weight:bold; color:#F2F3F8;")
+        self.lb_serial = QLabel(inst.get("serial", ""))
+        self.lb_serial.setObjectName("sub")
+        col.addWidget(self.lb_name)
+        col.addWidget(self.lb_serial)
+        lay.addLayout(col, 1)
+        self.lb_state = QLabel("未连接")
+        self.lb_state.setObjectName("sub")
+        lay.addWidget(self.lb_state)
+
+    def set_selected(self, on):
+        self.setProperty("selected", "true" if on else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def update_state(self, st):
+        self.lb_state.setText(st)
+        color = "#6FE0A8" if ("运行" in st or "挂机" in st or "连接" in st and "未" not in st) else "#9AA0AE"
+        if "离线" in st or "异常" in st:
+            color = "#E06B6B"
+        self.dot.setStyleSheet("color:%s; font-size:14px;" % color)
+
+    def mousePressEvent(self, event):
+        self.clicked.emit(self)
+        super().mousePressEvent(event)
+
+
+# ---------------------------------------------------------------- 设置对话框
+class SettingsDialog(QDialog):
+    def __init__(self, parent, cfg):
+        super().__init__(parent)
+        self.setWindowTitle("辅助设置")
+        self.setMinimumWidth(460)
+        self.setStyleSheet(STYLE)
+        cur = settings.load()
+        form = QFormLayout(self)
+
+        wp_row = QHBoxLayout()
+        self.lb_wp = QLabel(os.path.basename(_wallpaper_path()))
+        self.lb_wp.setObjectName("sub")
+        btn_wp = QPushButton("选择壁纸…")
+        btn_wp.clicked.connect(self._browse_wallpaper)
+        btn_wp_reset = QPushButton("恢复默认")
+        btn_wp_reset.clicked.connect(self._reset_wallpaper)
+        wp_row.addWidget(self.lb_wp, 1)
+        wp_row.addWidget(btn_wp)
+        wp_row.addWidget(btn_wp_reset)
+        form.addRow("面板壁纸", wp_row)
+        self._wallpaper = cur.get("wallpaper", "") or ""
+
+        self.cb_dev = QCheckBox("开发者模式（解锁单测任务）")
+        self.cb_dev.setChecked(bool(cur.get("dev_mode", False)))
+        form.addRow("开发者模式", self.cb_dev)
+
+        adb_row = QHBoxLayout()
+        self.ed_adb = QLineEdit(cfg.get("adb_path", ""))
+        self.ed_adb.setStyleSheet(
+            "QLineEdit { color:#EAECF5; background:rgba(10,12,20,0.65);"
+            "border:1px solid rgba(255,255,255,0.12); border-radius:7px; padding:4px 8px; }")
+        btn_browse = QPushButton("浏览…")
+        btn_browse.clicked.connect(self._browse)
+        adb_row.addWidget(self.ed_adb, 1)
+        adb_row.addWidget(btn_browse)
+        form.addRow("adb.exe 路径", adb_row)
+
+        hint = QLabel("各任务参数（许愿树阈值、通行证选项、悬赏关卡等）在「任务配置」页面调整。")
+        hint.setWordWrap(True)
+        hint.setObjectName("sub")
+        form.addRow(hint)
+
+        from PySide6.QtWidgets import QDialogButtonBox
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _browse(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择 adb.exe",
+                                              self.ed_adb.text(), "adb.exe (adb.exe);;所有文件 (*.*)")
+        if path:
+            self.ed_adb.setText(path)
+
+    def _browse_wallpaper(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择壁纸图片", "",
+                                              "图片 (*.png *.jpg *.jpeg *.webp *.bmp)")
+        if path:
+            self._wallpaper = path
+            self.lb_wp.setText(os.path.basename(path))
+
+    def _reset_wallpaper(self):
+        self._wallpaper = ""
+        self.lb_wp.setText(os.path.basename(DEFAULT_WALLPAPER))
+
+    def adb_path(self):
+        return self.ed_adb.text().strip()
+
+    def wallpaper(self):
+        return self._wallpaper
+
+    def values(self):
+        return {"wallpaper": self._wallpaper, "dev_mode": self.cb_dev.isChecked()}
+
+
+# ---------------------------------------------------------------- 主窗口
+class MainWindow(QMainWindow):
+    license_sig = Signal(dict)
+    # ★ 2026-12-06：「停止单项」在后台线程等线程收尾，用信号回主线程改按钮，
+    #   绝不在 UI 线程里 join（连点会累计阻塞 → Windows 判定「未响应」）
+    solo_stop_sig = Signal(bool)
+    stopped_sig = Signal(str, bool)
+
+    def __init__(self):
+        super().__init__()
+        self.cfg = load_config()
+        self._migrate_tasks()
+        self.tick_handlers = []
+        self.cards = []
+        self.runners = {}
+        self._selected = None
+        self._form_task_key = ""
+        self._form_target = None
+        self._really_quit = False
+        self._preview_busy = False
+        self._preview_serial = None
+        self._preview_retry_at = 0.0
+        self._preview_signals = _PreviewSignals()
+        self._preview_signals.got.connect(self._on_preview)
+        self._solo_stopping = False          # 单项停止收尾中，防连点重复 join
+        self._stopping_ids = set()           # 账号「停止」收尾中的实例 id，防连点
+        self._stop_all_busy = False          # 「全部停止」收尾中，防连点
+        self.solo_stop_sig.connect(self._on_solo_stopped)
+        self.stopped_sig.connect(self._on_stopped)
+        self.setWindowTitle(APP_NAME)
+        self.setWindowIcon(make_icon())
+        self.setStyleSheet(STYLE)
+        self.resize(1280, 800)
+        self._build()
+        self._build_tray()
+        for inst in self.cfg["instances"]:
+            self.add_card(inst)
+        if self.cards:
+            self._select_card(self.cards[0])
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._tick)
+        self.timer.start(400)
+        self.preview_timer = QTimer(self)
+        self.preview_timer.timeout.connect(self._tick_preview)
+        # 250ms 轮询（约 4fps）+ _preview_busy 串行门控：够看清操作，CPU 占用更低
+        self.preview_timer.start(250)
+        self._apply_dev_mode()
+        self._apply_ghost()
+        # 授权：启动后自动向服务器同步一次（10 分钟内复用缓存）
+        self._lic_busy = False
+        self.license_sig.connect(self._on_license_result)
+        QTimer.singleShot(800, lambda: self._refresh_license_async(False))
+
+    def _migrate_tasks(self):
+        """老配置迁移：v2 补全任务；v3 补推图；v4 推图移出日常；v5 补广场挂机；v6 补新移植模块。"""
+        ver = int(self.cfg.get("tasks_version", 0))
+        if ver >= 6:
+            return
+        reg = [k for k, _ in TASK_ORDER if k in REGISTRY]
+        # v6 新增的移植模块（与 APK 功能/ 目录对齐）
+        new_keys = [k for k in ("daily_hook", "soda", "guide", "star", "farm") if k in REGISTRY]
+        for inst in self.cfg.get("instances", []):
+            cur = [k for k in (inst.get("tasks") or []) if k in REGISTRY]
+            if ver < 2:
+                cur = list(dict.fromkeys(cur + reg))
+                inst.pop("enabled", None)
+            elif ver < 3 and "push" in REGISTRY and "push" not in cur:
+                cur.append("push")
+            # ★ v4：推图是单项功能，不随日常任务执行
+            cur = [k for k in cur if k != "push"]
+            # ★ v5：新增广场挂机（默认开启，可在任务配置里关掉）
+            if "plaza" in REGISTRY and "plaza" not in cur:
+                cur.append("plaza")
+            # ★ v6：补齐 APK 已移植但配置里还没有的模块
+            for k in new_keys:
+                if k not in cur:
+                    cur.append(k)
+            inst["tasks"] = cur
+        self.cfg["tasks_version"] = 6
+        save_config(self.cfg)
+
+    # ---------------- 构建 ----------------
+    def _build(self):
+        self.bg = BackgroundWidget()
+        self.bg.set_wallpaper(_wallpaper_path())
+        self.setCentralWidget(self.bg)
+        root = QVBoxLayout(self.bg)
+        root.setContentsMargins(18, 14, 18, 12)
+        root.setSpacing(12)
+
+        # 顶栏
+        head = QHBoxLayout()
+        logo = QLabel()
+        logo.setPixmap(make_icon(64).pixmap(44, 44))
+        head.addWidget(logo)
+        tcol = QVBoxLayout()
+        tcol.setSpacing(0)
+        t1 = QLabel(APP_NAME)
+        t1.setObjectName("title")
+        t2 = QLabel(APP_SUB)
+        t2.setObjectName("sub")
+        tcol.addWidget(t1)
+        tcol.addWidget(t2)
+        head.addLayout(tcol)
+        head.addStretch(1)
+        self.lb_conn = QLabel("未连接")
+        self.lb_conn.setObjectName("chip")
+        head.addWidget(self.lb_conn)
+        btn_set_head = QPushButton("设置")
+        btn_set_head.clicked.connect(self._settings)
+        head.addWidget(btn_set_head)
+        root.addLayout(head)
+
+        # 内容：左导航 + 堆叠页
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        side = QFrame()
+        side.setObjectName("panel")
+        side.setFixedWidth(170)
+        sl = QVBoxLayout(side)
+        sl.setContentsMargins(10, 12, 10, 12)
+        sl.setSpacing(6)
+        self.btn_nav_account = QPushButton("  👤  账号管理")
+        self.btn_nav_task = QPushButton("  📋  任务配置")
+        self.btn_nav_lic = QPushButton("  🔑  激活")
+        self.btn_nav_set = QPushButton("  ⚙  辅助设置")
+        for b in (self.btn_nav_account, self.btn_nav_task,
+                  self.btn_nav_lic, self.btn_nav_set):
+            b.setObjectName("nav")
+            b.setCheckable(True)
+            sl.addWidget(b)
+        self.nav_group = QButtonGroup(self)
+        for b in (self.btn_nav_account, self.btn_nav_task,
+                  self.btn_nav_lic, self.btn_nav_set):
+            self.nav_group.addButton(b)
+        self.btn_nav_account.setChecked(True)
+        # 选中账号后才显示其它功能（用户要求）
+        self.btn_nav_task.setVisible(False)
+        self.btn_nav_set.setVisible(False)
+        sl.addStretch(1)
+        self.lb_side_note = QLabel("选中账号后\n解锁任务配置")
+        self.lb_side_note.setObjectName("sub")
+        sl.addWidget(self.lb_side_note)
+        side.setLayout(sl)
+        body.addWidget(side)
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._build_accounts_page())
+        self.stack.addWidget(self._build_tasks_page())
+        self.stack.addWidget(self._build_settings_page())
+        self.stack.addWidget(self._build_license_page())
+        body.addWidget(self.stack, 1)
+        root.addLayout(body, 1)
+
+        # 底栏
+        foot = QHBoxLayout()
+        self.btn_run = QPushButton("▶  开始执行勾选任务")
+        self.btn_run.setObjectName("primary")
+        self.btn_run.clicked.connect(self._start_selected)
+        foot.addWidget(self.btn_run)
+        self.btn_pause = QPushButton("⏸  暂停")
+        self.btn_pause.clicked.connect(self._pause_selected)
+        self.btn_pause.setEnabled(False)
+        foot.addWidget(self.btn_pause)
+        self.btn_stop = QPushButton("⏹  全部停止")
+        self.btn_stop.clicked.connect(lambda: self._stop_all())
+        foot.addWidget(self.btn_stop)
+        foot.addStretch(1)
+        self.lb_wall = QLabel("壁纸: " + _wallpaper_label())
+        self.lb_wall.setObjectName("sub")
+        foot.addWidget(self.lb_wall)
+        self.lb_count = QLabel("已选 0 / 0")
+        self.lb_count.setObjectName("sub")
+        foot.addWidget(self.lb_count)
+        root.addLayout(foot)
+
+        self.btn_nav_account.clicked.connect(lambda: self.stack.setCurrentIndex(0))
+        self.btn_nav_task.clicked.connect(self._goto_task_page)
+        self.btn_nav_lic.clicked.connect(self._goto_license_page)
+        self.btn_nav_set.clicked.connect(lambda: self.stack.setCurrentIndex(2))
+
+    def _build_accounts_page(self):
+        page = QWidget()
+        lay = QHBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+
+        left = QFrame()
+        left.setObjectName("panel")
+        left.setFixedWidth(360)
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(14, 14, 14, 14)
+        top = QHBoxLayout()
+        lb = QLabel("账号管理")
+        lb.setObjectName("h1")
+        top.addWidget(lb)
+        top.addStretch(1)
+        btn_add = QPushButton("＋ 添加实例")
+        btn_add.clicked.connect(self._add_instance)
+        top.addWidget(btn_add)
+        ll.addLayout(top)
+        self.acc_scroll = QScrollArea()
+        self.acc_scroll.setWidgetResizable(True)
+        self.acc_scroll.setFrameShape(QFrame.NoFrame)
+        self.acc_scroll.viewport().setStyleSheet("background: transparent;")
+        holder = QWidget()
+        holder.setStyleSheet("background: transparent;")
+        self.cards_lay = QVBoxLayout(holder)
+        self.cards_lay.setContentsMargins(0, 4, 0, 4)
+        self.cards_lay.setSpacing(8)
+        self.cards_lay.addStretch(1)
+        self.acc_scroll.setWidget(holder)
+        ll.addWidget(self.acc_scroll, 1)
+        lay.addWidget(left)
+
+        right = QFrame()
+        right.setObjectName("panel")
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(16, 14, 16, 14)
+        rl.setSpacing(10)
+        self.lb_detail_title = QLabel("未选择账号")
+        self.lb_detail_title.setObjectName("h1")
+        rl.addWidget(self.lb_detail_title)
+        self.lb_detail_sub = QLabel("在左侧添加实例后，选择账号即可查看实时画面并开始挂机")
+        self.lb_detail_sub.setObjectName("sub")
+        rl.addWidget(self.lb_detail_sub)
+
+        self.preview = PreviewView()
+        self.preview.setText("选择账号后在这里显示模拟器画面\n可直接点击 / 拖动 / 右键返回操控")
+        self.preview.setMinimumHeight(320)
+        self.preview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.preview.tapped.connect(self._preview_tap)
+        self.preview.swiped.connect(self._preview_swipe)
+        self.preview.backClicked.connect(self._preview_back)
+        rl.addWidget(self.preview, 1)
+
+        row = QHBoxLayout()
+        self.lb_run_state = QLabel("状态：未连接")
+        self.lb_run_state.setObjectName("sub")
+        row.addWidget(self.lb_run_state)
+        op_hint = QLabel("画面可直接点击 / 拖动 / 右键返回")
+        op_hint.setObjectName("sub")
+        row.addWidget(op_hint)
+        row.addStretch(1)
+        rl.addLayout(row)
+
+        # 按钮单独一行：状态/提示在上，按钮多也不会被挤出窗口右边缘
+        bar = QHBoxLayout()
+        bar.setSpacing(8)
+        # 开发模式：勾上后每个动作（点击/滑动/返回）前都截一张图，
+        # 存到 桌面「小鸡辅助\调试\每步截图\<serial>\<日期>\」
+        self.cb_dev_bar = QCheckBox("开发模式")
+        self.cb_dev_bar.setChecked(bool(settings.get("dev_step_shots")))
+        self.cb_dev_bar.setToolTip(
+            "勾选后给每一步动作逐步截图，用于排查「为什么没点/点错位置」\n"
+            "保存位置：小鸡辅助\\调试\\每步截图\\<设备>\\<日期>\\（每设备每天最多 3000 张，留 3 天）")
+        self.cb_dev_bar.toggled.connect(self._toggle_step_shots)
+        bar.addWidget(self.cb_dev_bar)
+        btn_conn = QPushButton("连接")
+        btn_conn.clicked.connect(self._connect_selected)
+        bar.addWidget(btn_conn)
+        btn_emu = QPushButton("模拟器实例")
+        btn_emu.clicked.connect(self._start_emulator)
+        bar.addWidget(btn_emu)
+        self.btn_ghost = QPushButton()
+        self.btn_ghost.setCheckable(True)
+        self.btn_ghost.setChecked(bool(settings.get("ghost_window", True)))
+        self.btn_ghost.setToolTip(
+            "隐身窗口：默认全部隐藏（不弹桌面、不占任务栏，画面只在面板内）\n"
+            "关掉它只会显示「当前选中账号」那一个实例窗口，其它实例仍然隐身")
+        self.btn_ghost.setText("隐身窗口 · 开"
+                               if self.btn_ghost.isChecked() else "隐身窗口 · 关")
+        self.btn_ghost.toggled.connect(self._toggle_ghost)
+        bar.addWidget(self.btn_ghost)
+        self.cb_test = QComboBox()
+        self.cb_test.addItem("单测任务…", "")
+        for key, _ in TASK_ORDER:
+            if key in REGISTRY:
+                self.cb_test.addItem(REGISTRY[key].label, key)
+        self.cb_test.currentIndexChanged.connect(self._test_task)
+        self.cb_test.setToolTip("开发者功能：在「辅助设置」打开开发者模式后可用")
+        self.cb_test.setVisible(bool(settings.get("dev_mode")))
+        bar.addWidget(self.cb_test)
+        btn_start = QPushButton("开始")
+        btn_start.setObjectName("primary")
+        btn_start.clicked.connect(self._start_selected)
+        bar.addWidget(btn_start)
+        btn_stop_one = QPushButton("停止")
+        btn_stop_one.clicked.connect(self._stop_selected)
+        bar.addWidget(btn_stop_one)
+        btn_del = QPushButton("删除")
+        btn_del.setObjectName("danger")
+        btn_del.clicked.connect(self._delete_selected)
+        bar.addWidget(btn_del)
+        bar.addStretch(1)
+        rl.addLayout(bar)
+
+        # ---- 单项功能面板：手机版同款两项，直接选实例窗口执行 ----
+        solo_box = QFrame()
+        solo_box.setObjectName("settingsbox")
+        sv = QVBoxLayout(solo_box)
+        sv.setContentsMargins(12, 8, 12, 9)
+        sv.setSpacing(6)
+        sh = QHBoxLayout()
+        lb_solo = QLabel("单项功能")
+        lb_solo.setStyleSheet("font-weight:bold; font-size:13px;")
+        sh.addWidget(lb_solo)
+        self.lb_solo_state = QLabel("就绪")
+        self.lb_solo_state.setObjectName("sub")
+        sh.addWidget(self.lb_solo_state)
+        sh.addStretch(1)
+        sv.addLayout(sh)
+
+        s1 = QHBoxLayout()
+        s1.addWidget(QLabel("实例窗口"))
+        self.cb_solo_inst = QComboBox()
+        self.cb_solo_inst.setToolTip(
+            "单项功能作用在这个实例上，可以和左边选中的账号不同；\n"
+            "切换后局数/打法会自动加载该账号自己的配置")
+        self.cb_solo_inst.currentIndexChanged.connect(self._load_solo_config)
+        s1.addWidget(self.cb_solo_inst, 2)
+        s1.addWidget(QLabel("功能"))
+        self.cb_solo_func = QComboBox()
+        self.cb_solo_func.addItem("竞技场刷场", "arena")
+        self.cb_solo_func.addItem("推图", "push")
+        self.cb_solo_func.currentIndexChanged.connect(self._solo_func_changed)
+        s1.addWidget(self.cb_solo_func, 1)
+        lb_solo_rounds = QLabel("局数")
+        s1.addWidget(lb_solo_rounds)
+        self.sp_solo_rounds = QSpinBox()
+        self.sp_solo_rounds.setRange(0, 999)
+        self.sp_solo_rounds.setValue(int(settings.get("arena_rounds", 20) or 0))
+        self.sp_solo_rounds.setToolTip("0 = 不限，一直打到点「停止」")
+        s1.addWidget(self.sp_solo_rounds)
+        lb_solo_mode = QLabel("打法")
+        s1.addWidget(lb_solo_mode)
+        self.cb_solo_mode = QComboBox()
+        self.cb_solo_mode.addItem("有票就全打", "all")
+        self.cb_solo_mode.addItem("只打高杯", "higher")
+        mode_i = self.cb_solo_mode.findData(settings.get("arena_mode", "all"))
+        self.cb_solo_mode.setCurrentIndex(max(0, mode_i))
+        s1.addWidget(self.cb_solo_mode)
+        sv.addLayout(s1)
+        self._solo_arena_widgets = (
+            lb_solo_rounds, self.sp_solo_rounds, lb_solo_mode, self.cb_solo_mode)
+
+        s2 = QHBoxLayout()
+        btn_solo_start = QPushButton("▶ 开始单项")
+        btn_solo_start.setObjectName("primary")
+        btn_solo_start.clicked.connect(self._start_solo_panel)
+        s2.addWidget(btn_solo_start)
+        btn_solo_stop = QPushButton("■ 停止单项")
+        btn_solo_stop.clicked.connect(self._stop_solo_panel)
+        self.btn_solo_stop = btn_solo_stop
+        s2.addWidget(btn_solo_stop)
+        btn_solo_win = QPushButton("显示该窗口")
+        btn_solo_win.setToolTip("只显示上面选中的实例窗口，其它实例保持隐身")
+        btn_solo_win.clicked.connect(self._show_solo_window)
+        s2.addWidget(btn_solo_win)
+        s2.addStretch(1)
+        sv.addLayout(s2)
+        rl.addWidget(solo_box)
+
+        self.detail_log = QPlainTextEdit()
+        self.detail_log.setReadOnly(True)
+        self.detail_log.setMaximumBlockCount(400)
+        self.detail_log.setFixedHeight(150)
+        rl.addWidget(self.detail_log)
+        lay.addWidget(right, 1)
+        return page
+
+    def _build_tasks_page(self):
+        page = QWidget()
+        lay = QHBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+
+        left = QFrame()
+        left.setObjectName("panel")
+        left.setFixedWidth(400)
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(14, 14, 14, 14)
+        top = QHBoxLayout()
+        lb = QLabel("任务配置")
+        lb.setObjectName("h1")
+        top.addWidget(lb)
+        top.addStretch(1)
+        btn_all = QPushButton("全选")
+        btn_all.clicked.connect(lambda: self._check_all(True))
+        btn_none = QPushButton("全不选")
+        btn_none.clicked.connect(lambda: self._check_all(False))
+        top.addWidget(btn_all)
+        top.addWidget(btn_none)
+        ll.addLayout(top)
+        self.lb_task_owner = QLabel("当前账号：未选择")
+        self.lb_task_owner.setObjectName("sub")
+        ll.addWidget(self.lb_task_owner)
+        self.task_scroll = QScrollArea()
+        self.task_scroll.setWidgetResizable(True)
+        self.task_scroll.setFrameShape(QFrame.NoFrame)
+        self.task_scroll.viewport().setStyleSheet("background: transparent;")
+        holder = QWidget()
+        holder.setStyleSheet("background: transparent;")
+        self.task_lay = QVBoxLayout(holder)
+        self.task_lay.setContentsMargins(0, 4, 0, 4)
+        self.task_lay.setSpacing(6)
+        self.task_boxes = {}
+        self.task_info = {}
+        for key, label in TASK_ORDER:
+            if key not in REGISTRY:
+                continue
+            row = QFrame()
+            row.setObjectName("card")
+            row.setCursor(Qt.PointingHandCursor)
+            row.mousePressEvent = (lambda event, k=key, lb=label:
+                                   self._show_task_desc(k, lb) if event.button() == Qt.LeftButton else None)
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(12, 8, 12, 8)
+            cb = QCheckBox(label)
+            cb.toggled.connect(self._tasks_changed)
+            rl.addWidget(cb)
+            rl.addStretch(1)
+            st = QLabel("")
+            st.setObjectName("sub")
+            rl.addWidget(st)
+            self.task_lay.addWidget(row)
+            self.task_boxes[key] = cb
+            self.task_info[key] = st
+        self.task_lay.addStretch(1)
+        self.task_scroll.setWidget(holder)
+        ll.addWidget(self.task_scroll, 1)
+        lay.addWidget(left)
+
+        right = QFrame()
+        right.setObjectName("panel")
+        rl2 = QVBoxLayout(right)
+        rl2.setContentsMargins(18, 16, 18, 16)
+        self.lb_task_title = QLabel("任务说明")
+        self.lb_task_title.setObjectName("h1")
+        rl2.addWidget(self.lb_task_title)
+        self.lb_task_desc = QLabel("在左侧勾选要执行的任务。\n选中账号后，任务配置会保存到该账号。")
+        self.lb_task_desc.setWordWrap(True)
+        self.lb_task_desc.setObjectName("sub")
+        rl2.addWidget(self.lb_task_desc)
+        self.lb_task_sel = QLabel("")
+        self.lb_task_sel.setObjectName("sub")
+        rl2.addWidget(self.lb_task_sel)
+        # 任务专属配置（动态生成）
+        self.task_form = QWidget()
+        self.task_form_lay = QVBoxLayout(self.task_form)
+        self.task_form_lay.setContentsMargins(0, 10, 0, 0)
+        self.task_form_lay.setSpacing(8)
+        rl2.addWidget(self.task_form)
+        self.lb_task_saved = QLabel("")
+        self.lb_task_saved.setStyleSheet("color:#6FE0A8; font-size:12px;")
+        rl2.addWidget(self.lb_task_saved)
+
+        # 物品库（采集/购买清单，右侧）
+        lib = QFrame()
+        lib.setObjectName("card")
+        lib_lay = QVBoxLayout(lib)
+        lib_lay.setContentsMargins(14, 12, 14, 12)
+        lib_lay.setSpacing(6)
+        lib_top = QHBoxLayout()
+        lib_title = QLabel("物品库")
+        lib_title.setStyleSheet("font-weight:bold; color:#F2F3F8; font-size:13px;")
+        lib_top.addWidget(lib_title)
+        lib_top.addStretch(1)
+        btn_all = QPushButton("全选")
+        btn_all.setObjectName("mini")
+        btn_all.clicked.connect(lambda: self._set_all_shop(True))
+        btn_none = QPushButton("清空")
+        btn_none.setObjectName("mini")
+        btn_none.clicked.connect(lambda: self._set_all_shop(False))
+        lib_top.addWidget(btn_all)
+        lib_top.addWidget(btn_none)
+        lib_lay.addLayout(lib_top)
+        lib_hint = QLabel("按商店分开勾选（没图标的物品不显示）")
+        lib_hint.setObjectName("sub")
+        lib_lay.addWidget(lib_hint)
+        # ★ 2026-12-07 用户要求：金币交换所要有勾选，让玩家自己决定买不买
+        self.ck_coin_buy = QCheckBox("金币交换所：全部选择后购买（花金币）")
+        self.ck_coin_buy.setChecked(bool(settings.get("coin_buy", True)))
+        self.ck_coin_buy.setToolTip(
+            "勾上：道具页采集完切到金币页，「购买多个 → 全部选择 → 购买所选商品」\n"
+            "取消：连金币页都不切过去，一点金币都不花")
+        self.ck_coin_buy.toggled.connect(
+            lambda on: settings.set_value("coin_buy", bool(on)))
+        lib_lay.addWidget(self.ck_coin_buy)
+        self.lib_box = QToolBox()
+        self.lib_box.setFixedHeight(280)
+        self.lib_box.setStyleSheet(
+            "QToolBox { background: transparent; }"
+            "QToolBox::tab { background: rgba(255,255,255,0.06); color: #F2F3F8;"
+            " border-radius: 6px; padding: 5px 8px; font-weight: bold; }"
+            "QToolBox::tab:selected { background: rgba(111,224,168,0.16);"
+            " color: #6FE0A8; }")
+        self.lib_box.currentChanged.connect(self._on_shop_group_changed)
+        self.shop_boxes = {}
+        self.shop_groups = {}
+        self.shop_group_current = "parrot_item"
+        self._populate_item_lib()
+        lib_lay.addWidget(self.lib_box)
+        extra = QLineEdit(settings.get("extra_items", "") or "")
+        extra.setPlaceholderText("追加物品（逗号分隔，可留空）")
+        extra.setStyleSheet(
+            "QLineEdit { color:#EAECF5; background:rgba(10,12,20,0.65);"
+            "border:1px solid rgba(255,255,255,0.12); border-radius:7px; padding:4px 8px; }")
+        extra.editingFinished.connect(lambda e=extra: self._save_extra_items(e.text()))
+        lib_lay.addWidget(extra)
+        rl2.addWidget(lib)
+        rl2.addStretch(1)
+        btn_back = QPushButton("返回账号管理")
+        btn_back.clicked.connect(lambda: (self.btn_nav_account.setChecked(True),
+                                          self.stack.setCurrentIndex(0)))
+        rl2.addWidget(btn_back, 0, Qt.AlignLeft)
+        lay.addWidget(right, 1)
+        return page
+
+    # ---------------- 激活页 ----------------
+    def _build_license_page(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+
+        card = QFrame()
+        card.setObjectName("panel")
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(22, 18, 22, 18)
+        cl.setSpacing(8)
+        t = QLabel("激活")
+        t.setObjectName("h1")
+        cl.addWidget(t)
+        hint = QLabel("PC 版试用 7 天；到期后输入卡密激活。卡密时长全部由服务器验证，一机一码。")
+        hint.setObjectName("sub")
+        hint.setWordWrap(True)
+        cl.addWidget(hint)
+        self.lb_lic_state = QLabel("正在查询授权…")
+        self.lb_lic_state.setStyleSheet("font-size:20px; font-weight:bold; color:#EAECF5;")
+        cl.addWidget(self.lb_lic_state)
+        self.lb_lic_left = QLabel("")
+        self.lb_lic_left.setStyleSheet("font-size:14px; color:#D7DAE6;")
+        cl.addWidget(self.lb_lic_left)
+        self.lb_lic_end = QLabel("")
+        self.lb_lic_end.setObjectName("sub")
+        cl.addWidget(self.lb_lic_end)
+        self.lb_lic_dev = QLabel("设备码：—")
+        self.lb_lic_dev.setObjectName("sub")
+        self.lb_lic_dev.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        cl.addWidget(self.lb_lic_dev)
+        row = QHBoxLayout()
+        self.btn_lic_refresh = QPushButton("刷新状态")
+        self.btn_lic_refresh.clicked.connect(lambda: self._refresh_license_async(True))
+        row.addWidget(self.btn_lic_refresh)
+        row.addStretch(1)
+        cl.addLayout(row)
+        lay.addWidget(card)
+
+        card2 = QFrame()
+        card2.setObjectName("panel")
+        c2 = QVBoxLayout(card2)
+        c2.setContentsMargins(22, 18, 22, 18)
+        c2.setSpacing(8)
+        t2 = QLabel("卡密激活")
+        t2.setStyleSheet("font-weight:bold; color:#F2F3F8; font-size:13px;")
+        c2.addWidget(t2)
+        row2 = QHBoxLayout()
+        self.ed_lic_code = QLineEdit()
+        self.ed_lic_code.setPlaceholderText("请输入卡密")
+        self.ed_lic_code.setStyleSheet(
+            "QLineEdit { color:#EAECF5; background:rgba(10,12,20,0.65);"
+            "border:1px solid rgba(255,255,255,0.12); border-radius:7px; padding:6px 10px; }")
+        self.ed_lic_code.returnPressed.connect(self._activate_license)
+        row2.addWidget(self.ed_lic_code, 1)
+        self.btn_lic_activate = QPushButton("激活")
+        self.btn_lic_activate.setObjectName("primary")
+        self.btn_lic_activate.clicked.connect(self._activate_license)
+        row2.addWidget(self.btn_lic_activate)
+        c2.addLayout(row2)
+        self.lb_lic_msg = QLabel("")
+        self.lb_lic_msg.setWordWrap(True)
+        self.lb_lic_msg.setStyleSheet("font-size:13px; color:#D7DAE6;")
+        c2.addWidget(self.lb_lic_msg)
+        note = QLabel("激活码一机一码：在新设备激活后，旧设备上的同一卡密会自动失效。")
+        note.setObjectName("sub")
+        note.setWordWrap(True)
+        c2.addWidget(note)
+        lay.addWidget(card2)
+        lay.addStretch(1)
+
+        try:
+            self.lb_lic_dev.setText("设备码：" + license.device_code())
+        except Exception:
+            pass
+        return page
+
+    def _goto_license_page(self):
+        self.stack.setCurrentIndex(3)
+        self._refresh_license_async(False)
+
+    def _refresh_license_async(self, force=False):
+        if getattr(self, "_lic_busy", False):
+            return
+        self._lic_busy = True
+        self.btn_lic_refresh.setEnabled(False)
+        self.lb_lic_state.setText("正在连接服务器…")
+        self.lb_lic_state.setStyleSheet(
+            "font-size:20px; font-weight:bold; color:#EAECF5;")
+
+        def work():
+            try:
+                st = license.status(force=bool(force))
+            except Exception as e:
+                st = license.local_state()
+                st["mode"] = "error"
+                st["msg"] = "查询异常：%s" % e
+            self.license_sig.emit({"action": "status", "status": st})
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _activate_license(self):
+        if getattr(self, "_lic_busy", False):
+            return
+        code = self.ed_lic_code.text().strip()
+        if not code:
+            self.lb_lic_msg.setStyleSheet("font-size:13px; color:#FF8A80;")
+            self.lb_lic_msg.setText("请输入卡密")
+            return
+        self._lic_busy = True
+        self.btn_lic_activate.setEnabled(False)
+        self.lb_lic_msg.setStyleSheet("font-size:13px; color:#D7DAE6;")
+        self.lb_lic_msg.setText("正在验证…")
+
+        def work():
+            res = license.activate(code)
+            st = None
+            if res.get("ok"):
+                try:
+                    st = license.status(force=True)
+                except Exception:
+                    st = None
+            self.license_sig.emit({"action": "activate", "res": res, "status": st})
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_license_result(self, payload):
+        action = payload.get("action")
+        if action == "activate":
+            res = payload.get("res") or {}
+            self.btn_lic_activate.setEnabled(True)
+            if res.get("ok"):
+                self.lb_lic_msg.setStyleSheet("font-size:13px; color:#6FE0A8;")
+                self.lb_lic_msg.setText(
+                    "激活成功，有效期至 %s" % _fmt_ms(res.get("end") or 0))
+                self.ed_lic_code.clear()
+            else:
+                self.lb_lic_msg.setStyleSheet("font-size:13px; color:#FF8A80;")
+                self.lb_lic_msg.setText(str(res.get("msg") or "激活失败"))
+            if payload.get("status"):
+                self._render_license(payload["status"])
+        else:
+            self._render_license(payload.get("status") or {})
+        self.btn_lic_refresh.setEnabled(True)
+        self._lic_busy = False
+
+    def _render_license(self, st):
+        mode = str(st.get("mode") or "unknown")
+        left = int(st.get("left_ms") or 0)
+        texts = {"trial": "试用中", "active": "已激活",
+                 "expired": "试用已到期", "error": "授权异常",
+                 "unknown": "未同步"}
+        colors = {"trial": "#6FE0A8", "active": "#6FE0A8",
+                  "expired": "#FF8A80", "error": "#FFB74D",
+                  "unknown": "#EAECF5"}
+        self.lb_lic_state.setText(texts.get(mode, "未知"))
+        self.lb_lic_state.setStyleSheet(
+            "font-size:20px; font-weight:bold; color:%s;"
+            % colors.get(mode, "#EAECF5"))
+        if left > 0:
+            self.lb_lic_left.setText("剩余 " + _fmt_left(left))
+        elif mode == "expired":
+            self.lb_lic_left.setText("已到期，请输入卡密激活")
+        else:
+            self.lb_lic_left.setText("")
+        end = int(st.get("end") or 0)
+        self.lb_lic_end.setText("到期时间：" + (_fmt_ms(end) if end else "—"))
+        if st.get("dev"):
+            self.lb_lic_dev.setText("设备码：" + str(st["dev"]))
+        msg = str(st.get("msg") or "")
+        if msg and mode in ("expired", "error", "unknown"):
+            self.lb_lic_msg.setStyleSheet("font-size:13px; color:#FFB74D;")
+            self.lb_lic_msg.setText(msg)
+
+    def _license_gate(self):
+        st = license.local_state()
+        if st.get("ok", True):
+            return True
+        QMessageBox.warning(self, "授权已过期",
+                            "试用已到期或授权异常，请到「激活」页面输入卡密激活。")
+        try:
+            self.btn_nav_lic.setChecked(True)
+            self.stack.setCurrentIndex(3)
+            self._refresh_license_async(True)
+        except Exception:
+            pass
+        return False
+
+    def _build_settings_page(self):
+        page = QWidget()
+        lay = QHBoxLayout(page)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        left = QFrame()
+        left.setObjectName("panel")
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(16, 16, 16, 16)
+        lb = QLabel("辅助设置")
+        lb.setObjectName("h1")
+        ll.addWidget(lb)
+        note = QLabel("面板壁纸、开发者模式与 adb 路径。各任务参数在「任务配置」里调整。")
+        note.setObjectName("sub")
+        ll.addWidget(note)
+        self.wp_preview = QLabel()
+        self.wp_preview.setObjectName("preview")
+        self.wp_preview.setAlignment(Qt.AlignCenter)
+        self.wp_preview.setMinimumHeight(220)
+        self.wp_preview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        ll.addWidget(self.wp_preview, 1)
+        row = QHBoxLayout()
+        btn_choose = QPushButton("选择壁纸…")
+        btn_choose.clicked.connect(self._choose_wallpaper_quick)
+        btn_reset = QPushButton("恢复默认壁纸")
+        btn_reset.clicked.connect(self._reset_wallpaper_quick)
+        self.lb_wp_name = QLabel("默认壁纸" if _wallpaper_label() == "默认"
+                                 else os.path.basename(_wallpaper_path()))
+        self.lb_wp_name.setObjectName("sub")
+        row.addWidget(btn_choose)
+        row.addWidget(btn_reset)
+        row.addWidget(self.lb_wp_name, 1)
+        ll.addLayout(row)
+        ll.addSpacing(10)
+        dev_row = QHBoxLayout()
+        self.cb_dev_mode = QCheckBox("开发者模式")
+        self.cb_dev_mode.setChecked(bool(settings.get("dev_mode")))
+        self.cb_dev_mode.toggled.connect(self._toggle_dev_mode)
+        dev_row.addWidget(self.cb_dev_mode)
+        dev_hint = QLabel("开启后账号页显示「单测任务」下拉，可单独运行一个任务")
+        dev_hint.setObjectName("sub")
+        dev_row.addWidget(dev_hint, 1)
+        ll.addLayout(dev_row)
+        self.cb_step_shots = QCheckBox(
+            "每步截图（调试用，保存到「调试\\每步截图」，保留最近 3 天）")
+        self.cb_step_shots.setChecked(bool(settings.get("dev_step_shots")))
+        self.cb_step_shots.toggled.connect(self._toggle_step_shots)
+        ll.addWidget(self.cb_step_shots)
+        ll.addSpacing(10)
+        adb_row = QHBoxLayout()
+        adb_lb = QLabel("adb.exe 路径")
+        adb_lb.setObjectName("sub")
+        self.ed_adb = QLineEdit(self.cfg.get("adb_path", ""))
+        self.ed_adb.setStyleSheet(
+            "QLineEdit { color:#EAECF5; background:rgba(10,12,20,0.65);"
+            "border:1px solid rgba(255,255,255,0.12); border-radius:7px; padding:4px 8px; }")
+        btn_save = QPushButton("保存")
+        btn_save.clicked.connect(self._save_settings_page)
+        adb_row.addWidget(adb_lb)
+        adb_row.addWidget(self.ed_adb, 1)
+        adb_row.addWidget(btn_save)
+        ll.addLayout(adb_row)
+        self._refresh_wp_preview()
+        lay.addWidget(left, 1)
+        return page
+
+    @staticmethod
+    def _form_row(label, widget):
+        box = QWidget()
+        h = QHBoxLayout(box)
+        h.setContentsMargins(0, 0, 0, 0)
+        lb = QLabel(label)
+        lb.setObjectName("sub")
+        h.addWidget(lb, 1)
+        h.addWidget(widget)
+        return box
+
+    def _build_tray(self):
+        self.tray = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(make_icon(), self)
+        self.tray.setToolTip(APP_NAME)
+        menu = QMenu()
+        act_show = QAction("显示面板", self)
+        act_show.triggered.connect(self._show_from_tray)
+        menu.addAction(act_show)
+        act_start = QAction("全部开始", self)
+        act_start.triggered.connect(self._start_all)
+        menu.addAction(act_start)
+        act_stop = QAction("全部停止", self)
+        act_stop.triggered.connect(lambda: self._stop_all())
+        menu.addAction(act_stop)
+        menu.addSeparator()
+        act_quit = QAction("退出", self)
+        act_quit.triggered.connect(self._quit)
+        menu.addAction(act_quit)
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(
+            lambda reason: self._show_from_tray()
+            if reason == QSystemTrayIcon.Trigger else None)
+        self.tray.show()
+
+    # ---------------- 实例管理 ----------------
+    def _runner_for(self, inst):
+        rid = inst.setdefault("id", uuid.uuid4().hex[:8])
+        if rid not in self.runners:
+            runner = InstanceRunner(inst, self.cfg, REGISTRY)
+            runner.dev.step_shots = bool(settings.get("dev_step_shots"))
+            self.runners[rid] = runner
+        return self.runners[rid]
+
+    def add_card(self, inst):
+        inst.setdefault("id", uuid.uuid4().hex[:8])
+        card = AccountCard(inst)
+        card.clicked.connect(self._select_card)
+        self.cards.append(card)
+        self.cards_lay.insertWidget(self.cards_lay.count() - 1, card)
+
+    def _select_card(self, card):
+        if card is None:
+            return
+        self._selected = card
+        # 设置页/物品库/任务专属配置都跟着当前账号走
+        settings.set_scope(str(card.inst.get("serial") or ""))
+        self.btn_nav_task.setVisible(True)
+        self.btn_nav_set.setVisible(True)
+        self.lb_side_note.setText("已选择账号\n可配置任务")
+        for c in self.cards:
+            c.set_selected(c is card)
+        inst = card.inst
+        self._runner_for(inst)
+        self.lb_detail_title.setText(inst.get("name", "实例"))
+        self.lb_detail_sub.setText("ADB: " + inst.get("serial", ""))
+        self.lb_task_owner.setText("当前账号：" + inst.get("name", "实例"))
+        self.preview.setText("画面加载中…")
+        self._preview_serial = inst.get("serial")
+        # 隐身开关处于「显示」状态时，跟着切换成当前选中实例的窗口
+        if not bool(settings.get("ghost_window", True)):
+            self._show_only_selected()
+        self._sync_task_checks(inst)
+        self._update_counts()
+        self._refresh_solo_insts()
+        if self.stack.currentIndex() == 1:
+            try:
+                self._populate_item_lib()   # 物品库勾选也按账号刷新
+            except Exception:
+                pass
+        first = self._form_task_key or next(iter(self.task_boxes), "")
+        if first:
+            self._show_task_desc(first, self.task_boxes[first].text())
+
+    def _sync_task_checks(self, inst):
+        enabled = set(inst.get("tasks") or [])
+        for key, cb in self.task_boxes.items():
+            cb.blockSignals(True)
+            cb.setChecked(key in enabled)
+            cb.blockSignals(False)
+
+    def _tasks_changed(self):
+        if not self._selected:
+            return
+        inst = self._selected.inst
+        inst["tasks"] = [k for k, cb in self.task_boxes.items() if cb.isChecked()]
+        self._update_counts()
+        self._save()
+
+    def _goto_task_page(self):
+        self.stack.setCurrentIndex(1)
+        try:
+            self._populate_item_lib()
+        except Exception:
+            pass
+
+    def _load_shop_picks(self):
+        """按商店分组的勾选（settings.shop_picks）；旧版单一列表自动迁移。"""
+        picks = settings.get("shop_picks")
+        if isinstance(picks, dict):
+            return {k: list(picks.get(k) or []) for k, _ in SHOP_GROUPS}
+        legacy = list(settings.get("shop_items") or [])
+        data = {k: [] for k, _ in SHOP_GROUPS}
+        # 旧版物品库把道具页和贝艺廊混在一起展示，迁移时两边都保留
+        data["parrot_item"] = list(legacy)
+        data["beads"] = list(legacy)
+        merged = settings.load()
+        merged["shop_picks"] = data
+        settings.save(merged)
+        return data
+
+    def _shop_lib_entries(self, key):
+        """某一商店的物品库：内置采集库 + 本机自动采集库，无图标的直接不返回。
+
+        去重：内置库是早期 OCR 采的名字（缺「型」、有错字），本地库是新采的准确名，
+        两者按归一化名合并；图标指纹相同的条目也只保留一个（准确名优先）。
+        """
+        def _norm(n):
+            n = str(n or "").strip()
+            if not n or n.lower().startswith("ico#"):
+                return ""
+            # 与采集端共用同一套归一化，避免「库里去重了、采集又写回变体名」
+            try:
+                from ..tasks.shop_collect import name_key
+                return name_key(n)
+            except Exception:
+                return n
+
+        def _icon_sig(p):
+            m = re.search(r"_sig(ico[0-9A-Za-z]+)\.png$", os.path.basename(p or ""), re.I)
+            return m.group(1).lower() if m else ""
+
+        raw = []  # (name, icon_path, norm_key, source)  source: 本地=1 优先
+
+        def collect(name, icon_path, source=0):
+            name = str(name or "").strip()
+            if not name:
+                return
+            raw.append((name, icon_path, _norm(name), source))
+
+        # ① 安装包内置采集库（随版本下发）
+        try:
+            sp = os.path.join(paths.RES_DIR, "shop_stock_builtin.json")
+            with open(sp, "r", encoding="utf-8") as f:
+                stock = json.load(f)
+            for it in ((stock.get("shops") or {}).get(key) or {}).get("items") or []:
+                nm = str(it.get("name") or "").strip()
+                if not nm:
+                    continue
+                icon = ""
+                fn = str(it.get("icon") or "")
+                if fn:
+                    p = os.path.join(paths.RES_DIR, fn)
+                    if os.path.exists(p):
+                        icon = p
+                if not icon:
+                    safe = re.sub(r'[\\/:*?"<>|]', "_", nm)
+                    icon = os.path.join(paths.RES_DIR, "items", safe + ".png")
+                collect(nm, icon, 0)
+        except Exception:
+            pass
+
+        # ② 本机自动采集库（data/shop_stock.json + data/shop_icons/），同名物品图标优先本地
+        try:
+            from ..tasks.shop_collect import load_stock
+            local = load_stock()
+            for it in ((local.get("shops") or {}).get(key) or {}).get("items") or []:
+                nm = str(it.get("name") or "").strip()
+                if not nm:
+                    continue
+                p = ""
+                fn = str(it.get("icon") or "")
+                if fn:
+                    p = os.path.join(paths.DATA_DIR, "shop_icons", fn)
+                collect(nm, p, 1)
+        except Exception:
+            pass
+
+        # 按归一化名分组，组内选准确名（本地优先、非占位、更长）与本地图标
+        groups = {}
+        order = []
+        for name, icon, nk, src in raw:
+            gk = nk or name  # 占位名不归一化，用自己的名字做键
+            if gk not in groups:
+                groups[gk] = {"name": name, "icon": "", "src": src}
+                order.append(gk)
+            g = groups[gk]
+            cur = g["name"]
+            # 来源优先级：本地(1) 优先于内置(0)；同源再比非占位/更长
+            better = src > g["src"]
+            if not better and src == g["src"]:
+                if not name.lower().startswith("ico#") and (
+                        cur.lower().startswith("ico#") or len(name) > len(cur)):
+                    better = True
+            if better:
+                g["name"] = name
+                g["src"] = src
+            if icon and os.path.exists(icon):
+                g["icon"] = icon
+
+        # 图标同指纹去重：保留名字更准确的条目（含 ico# 占位名与真实名撞指纹）
+        drop = set()
+        by_sig = {}
+        for gk in order:
+            g = groups[gk]
+            s = _icon_sig(g["icon"])
+            if not s:
+                continue
+            if s in by_sig:
+                prev_gk = by_sig[s]
+                prev = groups[prev_gk]
+                prev_ph = prev["name"].lower().startswith("ico#")
+                cur_ph = g["name"].lower().startswith("ico#")
+                # 选优：本地来源 > 非占位 > 更长
+                pick_cur = g["src"] > prev["src"]
+                if not pick_cur and g["src"] == prev["src"]:
+                    if prev_ph and not cur_ph:
+                        pick_cur = True
+                    elif not (cur_ph and not prev_ph) and len(g["name"]) > len(prev["name"]):
+                        pick_cur = True
+                if pick_cur:
+                    by_sig[s] = gk
+                    drop.add(prev_gk)
+                else:
+                    drop.add(gk)
+            else:
+                by_sig[s] = gk
+
+        def _rank(n):
+            n = str(n or "")
+            # 灵魂石排最下面
+            if "灵魂石" in n:
+                return 100
+            # 粉末：紫色（神秘）> 蓝色（闪亮）> 褐色/黄（无前缀）
+            if "粉末" in n:
+                if n.startswith("神秘") or n.startswith("神"):
+                    return 0
+                if n.startswith("闪亮") or n.startswith("閃亮"):
+                    return 1
+                return 2
+            # 砂糖：魔力砂糖 > 其他砂糖/方糖
+            if "砂糖" in n:
+                return 3 if "魔力" in n else 4
+            if "方糖" in n:
+                return 5
+            # 加速券
+            if "加速券" in n or "加速卷" in n:
+                return 6
+            # 模具/宝箱
+            if "模具" in n or "磨具" in n or "宝箱" in n:
+                return 7
+            return 8
+
+        out = []
+        for gk in order:
+            if gk in drop:
+                continue
+            g = groups[gk]
+            if not g["icon"]:
+                continue          # ★ 没图标的物品不显示
+            nm = g["name"]
+            display = "物品" if nm.lower().startswith("ico#") else nm
+            out.append((nm, display, g["icon"]))
+        out.sort(key=lambda it: (_rank(it[0]), it[0]))
+        return out
+
+    def _populate_item_lib(self):
+        box = getattr(self, "lib_box", None)
+        if box is None:
+            return
+        box.blockSignals(True)
+        while box.count():
+            w = box.widget(0)
+            box.removeItem(0)
+            if w is not None:
+                w.setParent(None)
+                w.deleteLater()
+        picks = self._load_shop_picks()
+        self.shop_boxes = {}
+        self.shop_groups = {}
+        for key, title in SHOP_GROUPS:
+            page = QWidget()
+            page.setStyleSheet("background: transparent;")
+            pv = QVBoxLayout(page)
+            pv.setContentsMargins(0, 2, 0, 2)
+            pv.setSpacing(2)
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(4)
+            row.addStretch(1)
+            b_all = QPushButton("全选")
+            b_all.setObjectName("mini")
+            b_all.clicked.connect(lambda _=False, k=key: self._set_group_shop(k, True))
+            b_none = QPushButton("清空")
+            b_none.setObjectName("mini")
+            b_none.clicked.connect(lambda _=False, k=key: self._set_group_shop(k, False))
+            row.addWidget(b_all)
+            row.addWidget(b_none)
+            pv.addLayout(row)
+
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QFrame.NoFrame)
+            scroll.viewport().setStyleSheet("background: transparent;")
+            host = QWidget()
+            host.setStyleSheet("background: transparent;")
+            grid = QGridLayout(host)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setHorizontalSpacing(8)
+            grid.setVerticalSpacing(8)
+            items = self._shop_lib_entries(key)
+            chosen = set(picks.get(key) or [])
+            self.shop_boxes[key] = {}
+            for i, (name, display, icon_path) in enumerate(items):
+                card = ItemCard(name, icon_path, name in chosen, display)
+                card.toggled.connect(self._save_shop_items)
+                grid.addWidget(card, i // 6, i % 6)
+                self.shop_boxes[key][name] = card
+            grid.setColumnStretch(6, 1)
+            if not items:
+                empty = QLabel("暂无带图标的物品（先进贸易任务自动采集）")
+                empty.setObjectName("sub")
+                grid.addWidget(empty, 0, 0)
+            scroll.setWidget(host)
+            pv.addWidget(scroll, 1)
+            box.addItem(page, title)
+            self.shop_groups[key] = {"title": title}
+        box.blockSignals(False)
+        # 金币交换所开关跟着账号走（切号后 _populate_item_lib 会重跑）
+        ck = getattr(self, "ck_coin_buy", None)
+        if ck is not None:
+            ck.blockSignals(True)
+            ck.setChecked(bool(settings.get("coin_buy", True)))
+            ck.blockSignals(False)
+        idx = 0
+        for i, (k, _) in enumerate(SHOP_GROUPS):
+            if k == self.shop_group_current:
+                idx = i
+                break
+        box.setCurrentIndex(idx)
+        self._update_group_titles()
+
+    def _on_shop_group_changed(self, idx):
+        if 0 <= idx < len(SHOP_GROUPS):
+            self.shop_group_current = SHOP_GROUPS[idx][0]
+
+    def _update_group_titles(self):
+        box = getattr(self, "lib_box", None)
+        if box is None:
+            return
+        for idx, (key, title) in enumerate(SHOP_GROUPS):
+            n = sum(1 for c in (self.shop_boxes.get(key) or {}).values()
+                    if c.isChecked())
+            box.setItemText(idx, "%s（已选 %d）" % (title, n))
+
+    def _save_shop_items(self):
+        # 保留没显示出来的旧勾选（例如暂时缺图标的物品），避免一次重建就丢
+        old = self._load_shop_picks()
+        picks = {}
+        all_names = []
+        for key, _ in SHOP_GROUPS:
+            shown = set((self.shop_boxes.get(key) or {}).keys())
+            kept = [n for n in (old.get(key) or []) if n not in shown]
+            names = [n for n, c in (self.shop_boxes.get(key) or {}).items()
+                     if c.isChecked()]
+            picks[key] = list(dict.fromkeys(kept + names))
+            all_names.extend(picks[key])
+        merged = settings.load()
+        merged["shop_picks"] = picks
+        merged["shop_items"] = all_names
+        settings.save(merged)
+        self._update_group_titles()
+
+    def _set_group_shop(self, key, on):
+        for card in (self.shop_boxes.get(key) or {}).values():
+            card._checked = bool(on)
+            card._apply()
+        self._save_shop_items()
+
+    def _set_all_shop(self, on):
+        for key, _ in SHOP_GROUPS:
+            for card in (self.shop_boxes.get(key) or {}).values():
+                card._checked = bool(on)
+                card._apply()
+        self._save_shop_items()
+
+    def _save_extra_items(self, text):
+        merged = settings.load()
+        merged["extra_items"] = text.strip()
+        settings.save(merged)
+
+    def _check_all(self, on):
+        for cb in self.task_boxes.values():
+            cb.blockSignals(True)
+            cb.setChecked(on)
+            cb.blockSignals(False)
+        self._tasks_changed()
+
+    # ---------- 任务详情 / 专属配置 ----------
+    @staticmethod
+    def _clear_layout(lay):
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+                continue
+            sub = item.layout()
+            if sub is not None:
+                while sub.count():
+                    it2 = sub.takeAt(0)
+                    w2 = it2.widget()
+                    if w2 is not None:
+                        w2.deleteLater()
+
+    def _default_interval(self, key):
+        return int(TASK_INTERVAL_MIN.get(key, DEFAULT_INTERVAL_MIN))
+
+    def _task_interval(self, key):
+        try:
+            v = int((settings.get("task_intervals") or {}).get(key) or 0)
+            if v > 0:
+                return v
+        except Exception:
+            pass
+        return self._default_interval(key)
+
+    def _save_task_interval(self, key, value):
+        merged = settings.load()
+        d = merged.get("task_intervals")
+        if not isinstance(d, dict):
+            d = {}
+        d[key] = int(value)
+        merged["task_intervals"] = d
+        settings.save(merged)
+        # 轮询间隔按账号隔离：只更新当前账号的 runner
+        if self._selected:
+            runner = self.runners.get(self._selected.inst.get("id"))
+            if runner is not None:
+                runner.task_intervals = dict(d)
+        self.lb_task_saved.setText("轮询间隔已保存 ✓")
+
+    def _save_setting(self, key, value):
+        merged = settings.load()
+        merged[key] = value
+        settings.save(merged)
+        self.lb_task_saved.setText("已保存 ✓")
+        self._refresh_task_sel(self._form_task_key)
+
+    def _refresh_task_sel(self, key=None):
+        if not self._selected:
+            return
+        sel = len(self._selected.inst.get("tasks") or [])
+        state = ""
+        if key:
+            cb = self.task_boxes.get(key)
+            state = " · 该任务" + ("已勾选" if cb and cb.isChecked() else "未勾选")
+        self.lb_task_sel.setText("当前账号已选 %d / %d 项%s"
+                                 % (sel, len(DAILY_KEYS), state))
+
+    @staticmethod
+    def _form_combo(items, current_value):
+        cb = QComboBox()
+        for label, data in items:
+            cb.addItem(label, data)
+        idx = 0
+        for i in range(cb.count()):
+            if cb.itemData(i) == current_value:
+                idx = i
+                break
+        cb.setCurrentIndex(idx)
+        return cb
+
+    def _add_form_row(self, text, widget, hint=""):
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setContentsMargins(0, 2, 0, 2)
+        v.setSpacing(2)
+        row = QHBoxLayout()
+        lb = QLabel(text)
+        lb.setObjectName("sub")
+        row.addWidget(lb, 1)
+        row.addWidget(widget)
+        v.addLayout(row)
+        if hint:
+            h = QLabel(hint)
+            h.setStyleSheet("font-size:11px; color:#8A91A8;")
+            v.addWidget(h)
+        (self._form_target or self.task_form_lay).addWidget(box)
+
+    def _show_task_desc(self, key, label):
+        self._form_task_key = key
+        self.lb_task_title.setText(label)
+        self.lb_task_desc.setText(TASK_DESC.get(key, "该任务暂无说明。"))
+        self.lb_task_saved.setText("")
+        self._clear_layout(self.task_form_lay)
+        box = QFrame()
+        box.setObjectName("settingsbox")
+        box_lay = QVBoxLayout(box)
+        box_lay.setContentsMargins(18, 14, 18, 16)
+        box_lay.setSpacing(10)
+        head = QLabel("专属设置")
+        head.setStyleSheet("font-weight:bold; color:#CFC9FF; font-size:13px;")
+        box_lay.addWidget(head)
+        self._form_target = box_lay
+        cur = settings.load()
+        if key != "plaza" and key not in AUTO_CD_TASKS:
+            default_min = int(TASK_INTERVAL_MIN.get(key, DEFAULT_INTERVAL_MIN))
+            sp = QSpinBox()
+            sp.setRange(5, 1440)
+            sp.setSingleStep(5)
+            sp.setSuffix(" 分钟")
+            sp.setValue(self._task_interval(key))
+            sp.valueChanged.connect(lambda v, k=key: self._save_task_interval(k, v))
+            self._add_form_row("轮询间隔", sp,
+                               "默认 %d 分钟；到点才跑这一项，没到点静默跳过" % default_min)
+        elif key in AUTO_CD_TASKS:
+            lb = QLabel("该任务会自动识别游戏内刷新时间，到点才跑，无需手动配置轮询间隔")
+            lb.setStyleSheet("font-size:11px; color:#8A91A8;")
+            lb.setWordWrap(True)
+            self._form_target.addWidget(lb)
+        if key == "wish":
+            sp = Stepper(int(cur.get("keep_stock", 50)), 0, 9999)
+            sp.changed.connect(lambda v: self._save_setting("keep_stock", v))
+            self._add_form_row("库存阈值", sp, "持有量低于该值的委托会被刷新掉")
+            cb = QCheckBox("领完每日奖励后不再提交委托")
+            cb.setChecked(bool(cur.get("wish_stop_done", True)))
+            cb.toggled.connect(lambda v: self._save_setting("wish_stop_done", v))
+            self._form_target.addWidget(cb)
+        elif key == "pass":
+            cb = self._form_combo([("水晶", 1), ("彩虹方块", 2), ("金面团（默认）", 3)],
+                                  int(cur.get("pass_choice", 3)))
+            cb.currentIndexChanged.connect(
+                lambda i, c=cb: self._save_setting("pass_choice", c.currentData()))
+            self._add_form_row("每日签到选择", cb, "进入通行证时自动选择该奖励")
+        elif key == "bounty":
+            from ..tasks.bounty import LEVELS
+            items = [("第%d关 · %s（奖励：%s）" % (i + 1, lv["boss"], lv["reward"]), i + 1)
+                     for i, lv in enumerate(LEVELS)]
+            cb = self._form_combo(items, int(cur.get("bounty_level", 1)))
+            cb.setMinimumWidth(300)
+            cb.currentIndexChanged.connect(
+                lambda i, c=cb: self._save_setting("bounty_level", c.currentData()))
+            self._add_form_row("刷第几关", cb, "每关的 BOSS 与奖励都在下拉列表里")
+            buy = QCheckBox("次数用完后用钻石买票继续")
+            buy.setChecked(bool(cur.get("bounty_buy", False)))
+            buy.toggled.connect(lambda v: self._save_setting("bounty_buy", v))
+            self._form_target.addWidget(buy)
+        elif key == "trade":
+            lb = QLabel("采集/购买物品清单在左侧任务列表下方的「物品库」里勾选。\n"
+                        "商店采购（沙滩交易所/璀璨贝艺廊）尚未移植，清单为后续版本预留。")
+            lb.setWordWrap(True)
+            lb.setObjectName("sub")
+            self._form_target.addWidget(lb)
+        elif key == "arena":
+            cb = self._form_combo([("有票就全打", "all"), ("只打奖杯比我高的", "higher")],
+                                  cur.get("arena_mode", "all"))
+            cb.currentIndexChanged.connect(
+                lambda i, c=cb: self._save_setting("arena_mode", c.currentData()))
+            self._add_form_row("竞技场打法", cb)
+            sp = QSpinBox()
+            sp.setRange(0, 999)
+            sp.setSuffix(" 局")
+            sp.setValue(int(cur.get("arena_rounds", 20) or 0))
+            sp.valueChanged.connect(lambda v: self._save_setting("arena_rounds", v))
+            self._add_form_row("单项刷场局数", sp,
+                               "单项「竞技场刷场」打满就停；0 = 不限。不影响日常任务")
+        elif key == "pavilion":
+            cookies = []
+            try:
+                cookies = gamecfg.screen("pavilion").get("cookies") or []
+            except Exception:
+                cookies = []
+            if not cookies:
+                cookies = ["棉花糖兔饼干", "鲜奶油貂饼干", "冰霜雪怪", "花小龙饼干"]
+            target = cur.get("pavilion_target") or cookies[0]
+            cb = self._form_combo([(c, c) for c in cookies], target)
+            cb.currentIndexChanged.connect(
+                lambda i, c=cb: self._save_setting("pavilion_target", c.currentData()))
+            self._add_form_row("去见哪位饼干", cb)
+        else:
+            lb = QLabel("该任务无需额外配置。")
+            lb.setObjectName("sub")
+            self._form_target.addWidget(lb)
+        self._form_target = None
+        self.task_form_lay.addWidget(box)
+        self._refresh_task_sel(key)
+
+    def _detect_devices(self):
+        """adb devices 里在线的设备（模拟器已启动时自动填给新实例）。"""
+        try:
+            r = subprocess.run([self.cfg.get("adb_path", "adb"), "devices"],
+                               capture_output=True, timeout=8,
+                               creationflags=0x08000000)
+            out = []
+            for line in r.stdout.decode("utf-8", "replace").splitlines()[1:]:
+                parts = line.split()
+                if len(parts) >= 2 and parts[1] == "device":
+                    out.append(parts[0])
+            return out
+        except Exception:
+            return []
+
+    def _mumu_instances(self):
+        """MuMu 全部多开实例：[(index, name, adb_port, is_started)]，按 index 升序。"""
+        # 逐个实例查，不用 `info -v all`（异常实例会把整条命令卡死）
+        try:
+            rows = mumusdk.list_instances()
+        except Exception:
+            rows = []
+        if rows:
+            return [(int(r["index"]), str(r["name"]), int(r["adb_port"]),
+                     bool(r["is_process_started"])) for r in rows]
+        mgr = settings.get("mumu_manager", "") or ""
+        if not mgr or not os.path.exists(mgr):
+            mgr = self._guess_mumu()
+        if not mgr or not os.path.exists(mgr):
+            mgr = mumusdk.manager_cli()   # 复用 mumusdk 的安装探测（支持 nx_main）
+        if not mgr or not os.path.exists(mgr):
+            return []
+        cli = os.path.join(os.path.dirname(mgr), "mumu-cli.exe")
+        if not os.path.isfile(cli):
+            cli = mgr
+        try:
+            r = subprocess.run([cli, "info", "-v", "all"], capture_output=True,
+                               timeout=12, creationflags=0x08000000)
+            data = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
+            rows = data.values() if isinstance(data, dict) else (data or [])
+            out = []
+            for d in rows:
+                try:
+                    idx = int(d.get("index"))
+                except Exception:
+                    continue
+                port = d.get("adb_port")
+                if port is None:   # 未启动实例不返回 adb_port，按 MuMu 默认规则推算
+                    port = 16384 + idx * 32
+                out.append((idx, str(d.get("name") or ""), int(port),
+                            bool(d.get("is_process_started"))))
+            return sorted(out)
+        except Exception:
+            return []
+
+    def _add_instance(self):
+        """添加账号：从 MuMu 多开实例里选一个未使用的端口，避免所有账号连同一实例。"""
+        used = {c.inst.get("serial") for c in self.cards}
+        instances = self._mumu_instances()
+        cands = [m for m in instances
+                 if "127.0.0.1:%d" % m[2] not in used]
+        if instances and not cands:
+            QMessageBox.information(
+                self, APP_NAME,
+                "MuMu 里所有实例都已经添加过了。\n"
+                "要再开一个账号，请先点「模拟器实例」→「＋ 新建实例」创建并启动新多开。")
+            return
+        if not instances:
+            # 找不到 MuMu 实例列表：退回 adb devices（只列出已启动的设备）
+            devices = [d for d in self._detect_devices() if d not in used]
+            if not devices:
+                QMessageBox.information(
+                    self, APP_NAME,
+                    "没有检测到可用的 MuMu 实例。\n"
+                    "请先启动模拟器，或在「模拟器实例」里新建多开后再添加账号。")
+                return
+            serial, label = devices[0], devices[0]
+            name = ""
+        else:
+            labels = []
+            for idx, name, port, started in cands:
+                labels.append("%s（实例 %d · 端口 %d · %s）"
+                              % (name or "实例", idx, port,
+                                 "运行中" if started else "未启动"))
+            label, ok = QInputDialog.getItem(
+                self, "添加实例", "选择要连接的 MuMu 实例：", labels, 0, False)
+            if not ok or not label:
+                return
+            idx, name, port, started = cands[labels.index(label)]
+            serial = "127.0.0.1:%d" % port
+        n = len(self.cards) + 1
+        inst = {"id": uuid.uuid4().hex[:8], "name": name or ("MuMu-%d" % n),
+                "serial": serial, "enabled": True,
+                "tasks": list(DAILY_KEYS)}
+        self.cfg["instances"].append(inst)
+        self.add_card(inst)
+        self._save()
+        self._select_card(self.cards[-1])
+
+    def _delete_selected(self):
+        if not self._selected:
+            return
+        card = self._selected
+        runner = self.runners.get(card.inst.get("id"))
+        if runner and runner.busy():
+            QMessageBox.warning(self, APP_NAME, "请先停止该账号再删除")
+            return
+        self.cards.remove(card)
+        card.setParent(None)
+        card.deleteLater()
+        self._selected = None
+        self.lb_detail_title.setText("未选择账号")
+        self.lb_detail_sub.setText("在左侧添加实例后，选择账号即可查看实时画面并开始挂机")
+        self.preview.setText("")
+        self.detail_log.clear()
+        self._update_counts()
+        self._refresh_solo_insts()
+        self._save()
+        if self.cards:
+            self._select_card(self.cards[0])
+        else:
+            self.btn_nav_task.setVisible(False)
+            self.btn_nav_set.setVisible(False)
+            self.lb_side_note.setText("选中账号后\n解锁任务配置")
+            self.btn_nav_account.setChecked(True)
+            self.stack.setCurrentIndex(0)
+
+    # ---------------- 单项功能面板 ----------------
+    def _refresh_solo_insts(self):
+        """实例下拉随账号列表变化；默认跟随左侧当前选中的账号。"""
+        if not hasattr(self, "cb_solo_inst"):
+            return
+        cur = self.cb_solo_inst.currentData()
+        self.cb_solo_inst.blockSignals(True)
+        self.cb_solo_inst.clear()
+        for card in self.cards:
+            inst = card.inst
+            serial = str(inst.get("serial") or "")
+            self.cb_solo_inst.addItem(
+                "%s（%s）" % (inst.get("name") or "实例", serial), serial)
+        pick = cur or (self._selected.inst.get("serial") if self._selected else None)
+        if pick:
+            i = self.cb_solo_inst.findData(str(pick))
+            if i >= 0:
+                self.cb_solo_inst.setCurrentIndex(i)
+        self.cb_solo_inst.blockSignals(False)
+        self._load_solo_config()
+
+    def _load_solo_config(self, idx=None):
+        """单项面板按所选实例加载局数/打法，不跟别的账号串配置。"""
+        if not hasattr(self, "sp_solo_rounds"):
+            return
+        serial = str(self.cb_solo_inst.currentData() or "")
+        self.sp_solo_rounds.blockSignals(True)
+        self.sp_solo_rounds.setValue(
+            int(settings.get("arena_rounds", 20, serial=serial) or 0))
+        self.sp_solo_rounds.blockSignals(False)
+        i = self.cb_solo_mode.findData(
+            settings.get("arena_mode", "all", serial=serial))
+        self.cb_solo_mode.blockSignals(True)
+        self.cb_solo_mode.setCurrentIndex(max(0, i))
+        self.cb_solo_mode.blockSignals(False)
+
+    def _solo_inst(self):
+        serial = str(self.cb_solo_inst.currentData() or "") \
+            if hasattr(self, "cb_solo_inst") else ""
+        for card in self.cards:
+            if str(card.inst.get("serial") or "") == serial:
+                return card.inst
+        return None
+
+    def _solo_func_changed(self, idx=None):
+        if not hasattr(self, "sp_solo_rounds"):
+            return
+        on = self.cb_solo_func.currentData() == "arena"
+        for w in getattr(self, "_solo_arena_widgets", ()):
+            w.setVisible(on)
+
+    def _start_solo_panel(self):
+        inst = self._solo_inst()
+        if not inst:
+            QMessageBox.information(self, APP_NAME, "请先添加实例，或在下拉里选一个窗口")
+            return
+        if not self._license_gate():
+            return
+        key = self.cb_solo_func.currentData() or "arena"
+        runner = self._runner_for(inst)
+        if runner.busy():
+            self.detail_log.appendPlainText("该实例已有任务在跑，先点「停止」再启动单项功能")
+            return
+        rounds = 0
+        if key == "arena":
+            rounds = int(self.sp_solo_rounds.value())
+            serial = str(inst.get("serial") or "")
+            settings.set_value("arena_rounds", rounds, serial=serial)
+            settings.set_value("arena_mode", self.cb_solo_mode.currentData(),
+                               serial=serial)
+        name = inst.get("name") or inst.get("serial")
+        label = "竞技场刷场" if key == "arena" else "推图"
+        extra = ""
+        if key == "arena":
+            extra = "（%s 局，%s）" % (
+                rounds if rounds else "不限",
+                "只打高杯" if self.cb_solo_mode.currentData() == "higher" else "全部打")
+        self.detail_log.appendPlainText("单项功能：%s → %s%s" % (label, name, extra))
+        if runner.run_solo(key, rounds=rounds):
+            self.lb_solo_state.setText("已启动：" + label)
+        else:
+            self.lb_solo_state.setText("启动失败")
+
+    def _stop_solo_panel(self):
+        """停止单项：只发中断信号，等线程收尾放到后台，UI 线程一秒都不阻塞。
+
+        反馈问题：以前这里直接 runner.stop()（内部 join 20 秒）跑在主线程，
+        任务正卡在 adb 动作里时点一次冻 20 秒，连点几次就被 Windows 判「未响应」。
+        """
+        inst = self._solo_inst()
+        if not inst:
+            return
+        runner = self.runners.get(inst.get("id"))
+        if not runner:
+            self.lb_solo_state.setText("已停止")     # 还没启动过，直接归位
+            return
+        if self._solo_stopping:                 # 上一轮收尾还没回来，连点直接忽略
+            self.lb_solo_state.setText("正在停止…（等当前动作退出）")
+            return
+        if not runner.busy():                   # 没在跑：状态归位即可（wait=0 不阻塞）
+            runner.stop(0)
+            self.lb_solo_state.setText("已停止")
+            return
+        self._solo_stopping = True
+        self.btn_solo_stop.setEnabled(False)
+        self.btn_solo_stop.setText("■ 正在停止…")
+        self.lb_solo_state.setText("正在停止…")
+        self.detail_log.appendPlainText("已发出停止信号，等当前动作退出（界面不卡）")
+
+        def job():
+            ok = False
+            try:
+                ok = bool(runner.stop(wait=20))
+            except Exception:
+                ok = False
+            self.solo_stop_sig.emit(ok)         # 跨线程发信号，主线程改按钮
+
+        threading.Thread(target=job, daemon=True, name="solo-stop").start()
+
+    def _on_solo_stopped(self, ok):
+        self._solo_stopping = False
+        btn = getattr(self, "btn_solo_stop", None)
+        if btn is not None:
+            btn.setEnabled(True)
+            btn.setText("■ 停止单项")
+        if ok:
+            self.lb_solo_state.setText("已停止")
+            self.detail_log.appendPlainText("单项功能已停止")
+        else:
+            self.lb_solo_state.setText("正在停止…（动作未退出，可再点一次）")
+            self.detail_log.appendPlainText("20 秒内没退出（adb 动作卡住），可再点一次停止")
+
+    def _show_solo_window(self):
+        inst = self._solo_inst()
+        if not inst:
+            return
+        hwnd = 0
+        try:
+            hwnd = mumusdk.window_for_serial(
+                str(inst.get("serial") or ""), self.cfg.get("mumu_manager") or None)
+        except Exception:
+            pass
+        for h in mumuwindow.instance_windows():
+            if h != hwnd:
+                mumuwindow.set_visible(h, False)
+        if hwnd:
+            mumuwindow.set_visible(hwnd, True)
+            self.lb_solo_state.setText("已显示窗口：" + str(inst.get("name") or hwnd))
+        else:
+            self.lb_solo_state.setText("该实例没有窗口（未启动？）")
+
+    # ---------------- 控制 ----------------
+    def _run_solo(self, key):
+        """单项功能：手机版只有「竞技场刷场 / 推图」两项，不跑日常任务。"""
+        if not self._selected:
+            return
+        if not self._license_gate():
+            return
+        if key not in REGISTRY:
+            return
+        name = "竞技场刷场" if key == "arena" else "推图"
+        rounds = max(0, int(settings.get("arena_rounds", 20) or 0)) if key == "arena" else 0
+        extra = ""
+        if key == "arena":
+            mode = settings.get("arena_mode", "all")
+            extra = "（%d 局，%s）" % (
+                rounds if rounds else "不限",
+                "只打高杯" if mode == "higher" else "全部打")
+        self.detail_log.appendPlainText("启动单项功能：%s%s …" % (name, extra))
+        self._runner_for(self._selected.inst).run_solo(key, rounds=rounds)
+
+    def _start_selected(self):
+        if not self._selected:
+            return
+        if not self._license_gate():
+            return
+        runner = self._runner_for(self._selected.inst)
+        if not runner.busy():
+            self.detail_log.appendPlainText("启动账号…")
+            runner.start()
+        elif runner.is_running():
+            self.detail_log.appendPlainText("该账号已在运行中")
+
+    def _start_all(self):
+        if not self._license_gate():
+            return
+        for card in self.cards:
+            runner = self._runner_for(card.inst)
+            if not runner.busy():
+                runner.start()
+
+    def _pause_selected(self):
+        # 暂停 = 停止；同样不能在 UI 线程 join，直接复用异步停止
+        if self._selected:
+            self._stop_selected()
+
+    def _stop_selected(self):
+        if not self._selected:
+            return
+        runner = self._runner_for(self._selected.inst)
+        rid = str(self._selected.inst.get("id") or "")
+        if not runner.busy():
+            runner.stop(0)          # 没在跑也把状态归位
+            return
+        if rid in self._stopping_ids:   # 连点：上一轮 join 还没回来，忽略
+            self.detail_log.appendPlainText("正在停止中…（连点已忽略）")
+            return
+        self._stopping_ids.add(rid)
+        self.detail_log.appendPlainText("正在停止…（当前动作会立刻中断）")
+
+        def job():
+            ok = False
+            try:
+                ok = bool(runner.stop(wait=20))
+            except Exception:
+                ok = False
+            self.stopped_sig.emit(rid, ok)   # 跨线程回主线程清理状态
+
+        # 等线程收尾放到后台，别卡住界面
+        threading.Thread(target=job, daemon=True).start()
+
+    def _on_stopped(self, rid, ok):
+        rid = str(rid or "")
+        if not rid:                       # 「全部停止」收尾完成
+            self._stop_all_busy = False
+            return
+        self._stopping_ids.discard(rid)
+        if not ok:
+            self.detail_log.appendPlainText("停止信号已发出，任务线程还在退出（可再点一次）")
+
+    def _stop_all(self, async_ok=True):
+        runners = [self._runner_for(card.inst) for card in self.cards]
+        busy = [r for r in runners if r.busy()]
+        if not busy:
+            for r in runners:
+                r.stop(0)
+            return
+        if async_ok:
+            if self._stop_all_busy:      # 连点：上一轮收尾还没回来
+                self.detail_log.appendPlainText("正在停止中…（连点已忽略）")
+                return
+            self._stop_all_busy = True
+            self.detail_log.appendPlainText("正在停止 %d 个账号…" % len(busy))
+
+            def job():
+                try:
+                    for r in runners:
+                        r.stop(wait=20)
+                finally:
+                    self.stopped_sig.emit("", True)   # 回主线程清防重入标志
+            threading.Thread(target=job, daemon=True).start()
+        else:
+            for r in runners:
+                r.stop(wait=8)
+
+    def _test_task(self):
+        if not settings.get("dev_mode"):
+            self.cb_test.setCurrentIndex(0)
+            QMessageBox.information(self, APP_NAME,
+                                    "单测属于开发者功能，请先在「辅助设置」打开开发者模式。")
+            return
+        key = self.cb_test.currentData()
+        self.cb_test.setCurrentIndex(0)
+        if key and self._selected:
+            self._runner_for(self._selected.inst).run_once(key)
+
+    def _connect_selected(self):
+        if not self._selected:
+            # 没选中账号时点「连接」什么都不发生，用户会以为按钮坏了 → 给提示
+            try:
+                self.detail_log.appendPlainText("请先在左边选中一个账号，再点「连接」")
+            except Exception:
+                pass
+            return
+        runner = self._runner_for(self._selected.inst)
+        inst = self._selected.inst
+
+        def job():
+            runner.log("手动连接 %s …" % runner.serial)
+            # MuMu 端口可能顺延（16416→16417），先跟随实例真实端口
+            try:
+                new_serial, _idx = mumusdk.resolve_serial(
+                    runner.dev.serial, inst.get("name"), log=runner.log)
+                if new_serial and new_serial != runner.dev.serial:
+                    runner.dev.set_serial(new_serial)
+            except Exception:
+                pass
+            runner.dev.adb.connect(tries=3, wait=1.5)
+            ok = runner.dev.adb.online()
+            if not ok:
+                runner.log("模拟器未连接 → 尝试在后台启动该实例…")
+                ok = mumusdk.ensure_instance_running(
+                    runner.dev.serial, runner.dev.adb, log=runner.log,
+                    name=inst.get("name"))
+            if ok:
+                # 后台无界面（有 adb 没窗口）时把模拟器窗口拉起来；
+                # 手动连接 = 用户要看画面，这里直接把窗口显示出来。
+                hwnd = mumusdk.ensure_window(runner.dev.serial, runner.dev.adb,
+                                             log=runner.log)
+                if hwnd:
+                    try:
+                        mumuwindow.set_visible(hwnd, True)
+                        runner.log("已打开模拟器窗口（%s）" % inst.get("name", ""))
+                    except Exception:
+                        pass
+                    if not runner.dev.adb.online():
+                        runner.log("拉起窗口后实例在重启 → 等 adb 重新连上（最多 2 分钟）…")
+                        runner.dev.adb.connect(tries=60, wait=2.0)
+                        ok = runner.dev.adb.online()
+            runner.log("连接结果：" + ("在线" if ok else "离线（检查模拟器已启动、端口正确）"))
+
+        threading.Thread(target=job, daemon=True).start()
+
+    @staticmethod
+    def _guess_mumu():
+        """自动查找 MuMuManager.exe：注册表 → 运行中的 MuMu 进程 → 各盘常见目录。"""
+        found = []
+
+        def add_root(root):
+            if not root:
+                return
+            root = str(root).strip().strip('"')
+            if ".exe" in root.lower():
+                root = os.path.dirname(root)
+            for cand in (os.path.join(root, "shell", "mumu-cli.exe"),
+                         os.path.join(root, "shell", "MuMuManager.exe"),
+                         os.path.join(root, "nx_main", "mumu-cli.exe"),
+                         os.path.join(root, "nx_main", "MuMuManager.exe"),
+                         os.path.join(root, "mumu-cli.exe"),
+                         os.path.join(root, "MuMuManager.exe"),
+                         os.path.join(os.path.dirname(root), "shell", "mumu-cli.exe"),
+                         os.path.join(os.path.dirname(root), "shell", "MuMuManager.exe"),
+                         os.path.join(os.path.dirname(root), "nx_main", "mumu-cli.exe"),
+                         os.path.join(os.path.dirname(root), "nx_main", "MuMuManager.exe")):
+                if os.path.isfile(cand) and cand not in found:
+                    found.append(cand)
+                    return
+
+        # 1) 注册表：卸载项 DisplayName 含 MuMu / Netease 子键
+        try:
+            import winreg
+            uninstall_roots = [
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+                (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
+                (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
+            ]
+            for hive, path in uninstall_roots:
+                try:
+                    with winreg.OpenKey(hive, path) as k:
+                        for i in range(winreg.QueryInfoKey(k)[0]):
+                            try:
+                                with winreg.OpenKey(k, winreg.EnumKey(k, i)) as sub:
+                                    disp = str(winreg.QueryValueEx(sub, "DisplayName")[0])
+                                    if "mumu" not in disp.lower():
+                                        continue
+                                    for val in ("InstallLocation", "DisplayIcon", "UninstallString"):
+                                        try:
+                                            add_root(winreg.QueryValueEx(sub, val)[0])
+                                        except OSError:
+                                            pass
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+            for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+                for base in (r"Software\Netease", r"SOFTWARE\Netease",
+                             r"SOFTWARE\WOW6432Node\Netease"):
+                    try:
+                        with winreg.OpenKey(hive, base) as k:
+                            for i in range(winreg.QueryInfoKey(k)[0]):
+                                try:
+                                    sub_name = winreg.EnumKey(k, i)
+                                    if "mumu" not in sub_name.lower():
+                                        continue
+                                    with winreg.OpenKey(k, sub_name) as sub:
+                                        for val in ("InstallPath", "InstallLocation", "Path", "InstallDir"):
+                                            try:
+                                                add_root(winreg.QueryValueEx(sub, val)[0])
+                                            except OSError:
+                                                pass
+                                except OSError:
+                                    pass
+                    except OSError:
+                        pass
+        except Exception:
+            pass
+
+        # 2) 正在运行的 MuMu 进程路径（说明模拟器已经开着）
+        try:
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "(Get-Process | Where-Object { $_.ProcessName -match 'MuMu' } | "
+                 "Select-Object -First 1).Path"],
+                capture_output=True, timeout=8, creationflags=0x08000000)
+            out = r.stdout.decode("utf-8", "replace").strip()
+            if out:
+                d = os.path.dirname(out)
+                for _ in range(5):
+                    add_root(d)
+                    d = os.path.dirname(d)
+        except Exception:
+            pass
+
+        # 3) 各盘常见安装目录（含 F:\MuMuPlayer 这种盘根目录）
+        for drive in "CDEFG":
+            for sub in ("MuMuPlayer", "MuMuPlayer-12.0",
+                        "Program Files\\Netease", "Program Files (x86)\\Netease",
+                        "Netease", "Program Files", "Program Files (x86)"):
+                base = "%s:\\%s" % (drive, sub)
+                if not os.path.isdir(base):
+                    continue
+                if "mumu" in os.path.basename(base).lower():
+                    add_root(base)
+                try:
+                    for name in os.listdir(base):
+                        low = name.lower()
+                        if "mumu" in low:
+                            add_root(os.path.join(base, name))
+                except OSError:
+                    pass
+
+        return found[0] if found else ""
+
+    def _start_emulator(self):
+        """打开模拟器实例管理：选择实例、查看/修改配置、新建实例、开 Root、启动。"""
+        if not self._selected:
+            return
+        mgr = settings.get("mumu_manager", "") or ""
+        if not (mgr and os.path.exists(mgr)):
+            mgr = self._guess_mumu()
+        if not (mgr and os.path.exists(mgr)):
+            mgr = mumusdk.manager_cli()
+        if not mgr:
+            path, _ = QFileDialog.getOpenFileName(
+                self, "选择 MuMuManager.exe（MuMu 安装目录 shell 下）", "",
+                "MuMuManager.exe (MuMuManager.exe);;所有文件 (*.*)")
+            if not path:
+                return
+            merged = settings.load()
+            merged["mumu_manager"] = path
+            settings.save(merged)
+            mgr = path
+        dlg = EmulatorDialog(self, mgr, self._selected.inst.get("serial", ""),
+                             self._on_emulator_started)
+        dlg.setStyleSheet(self.styleSheet())
+        dlg.exec()
+
+    def _on_emulator_started(self, serial):
+        """对话框里启动实例后：绑定当前账号端口并后台连接。"""
+        if not self._selected:
+            return
+        inst = self._selected.inst
+        inst["serial"] = serial
+        self._selected.lb_serial.setText(serial)
+        self.lb_detail_sub.setText("ADB: " + serial)
+        self._preview_serial = serial
+        self._save()
+        runner = self._runner_for(inst)
+        runner.serial = serial
+        try:
+            runner.dev.set_serial(serial)   # 同时重建 adb socket 通道
+        except Exception:
+            pass
+        runner.log("绑定模拟器实例：" + serial)
+        threading.Thread(target=self._wait_connect, args=(runner,), daemon=True).start()
+
+    def _wait_connect(self, runner):
+        connected = False
+        ghost = bool(settings.get("ghost_window", True))
+        for i in range(150):          # 30 秒内每 0.2 秒隐藏一次，窗口几乎不会露脸
+            if ghost:
+                MainWindow._hide_mumu_windows()
+            if not connected and i % 15 == 0:
+                # 实例启动后 adb 端口可能顺延（16416→16417），跟着实例真实端口走
+                try:
+                    new, _idx = mumusdk.resolve_serial(runner.dev.serial, runner.name)
+                    if new and new != runner.dev.serial:
+                        runner.dev.set_serial(new)
+                except Exception:
+                    pass
+                if runner.dev.adb.connect():
+                    connected = True
+                    runner.log("模拟器已在后台启动，adb 连接成功（画面只在面板内显示）")
+            time.sleep(0.2)
+        if not connected:
+            runner.log("模拟器启动后 30 秒仍未连上，请检查端口或手动点「连接」")
+
+    @staticmethod
+    def _hide_mumu_windows():
+        """隐藏 MuMu 实例窗口：不弹窗、不占任务栏，画面只在面板内显示。"""
+        mumuwindow.hide_mumu_windows()
+
+    # ---------------- 预览 ----------------
+    def _tick_preview(self):
+        if self._preview_busy or not self._selected or not self.isVisible():
+            return
+        if time.time() < self._preview_retry_at:   # 截图失败后退避，别刷屏
+            return
+        serial = self._selected.inst.get("serial")
+        if not serial:
+            return
+        runner = self.runners.get(self._selected.inst.get("id"))
+        if runner is None:
+            return
+        self._preview_busy = True
+        self._preview_serial = serial
+        worker = _PreviewWorker(runner.dev, self._preview_signals)
+        worker.start()
+
+    def _on_preview(self, qimg):
+        self._preview_busy = False
+        if qimg is None:
+            self._preview_retry_at = time.time() + 3.0
+            if self._selected:
+                self.preview.setText("模拟器未连接\n点「连接」会自动启动该实例，或在「模拟器实例」里启动")
+            return
+        if not self._selected or self._selected.inst.get("serial") != self._preview_serial:
+            return
+        pm = QPixmap.fromImage(qimg)
+        self.preview.set_frame(pm)
+
+    def _preview_dev(self):
+        if not self._selected:
+            return None
+        runner = self._runner_for(self._selected.inst)
+        return runner.dev
+
+    def _preview_tap(self, nx, ny):
+        dev = self._preview_dev()
+        if dev is None:
+            return
+        # manual=True：面板手动操作不受「停止」影响
+        threading.Thread(target=lambda: dev.tap(nx, ny, "面板:手动点击", manual=True),
+                         daemon=True).start()
+        QTimer.singleShot(350, self._tick_preview)
+
+    def _preview_swipe(self, nx1, ny1, nx2, ny2):
+        dev = self._preview_dev()
+        if dev is None:
+            return
+        threading.Thread(target=lambda: dev.swipe(nx1, ny1, nx2, ny2, 300, manual=True),
+                         daemon=True).start()
+        QTimer.singleShot(450, self._tick_preview)
+
+    def _preview_back(self):
+        dev = self._preview_dev()
+        if dev is None:
+            return
+        threading.Thread(target=lambda: dev.back(manual=True), daemon=True).start()
+        QTimer.singleShot(400, self._tick_preview)
+
+    # ---------------- 设置页 ----------------
+    def _toggle_dev_mode(self, on):
+        merged = settings.load()
+        merged["dev_mode"] = bool(on)
+        settings.save(merged)
+        self._apply_dev_mode()
+
+    def _apply_dev_mode(self):
+        """开发者模式：账号页「单测任务」下拉只在开启后显示。"""
+        dev_on = bool(settings.get("dev_mode"))
+        self.cb_test.setVisible(dev_on)
+        self._update_step_shots()
+
+    def _update_step_shots(self):
+        on = bool(settings.get("dev_step_shots"))
+        for runner in getattr(self, "runners", {}).values():
+            try:
+                runner.dev.step_shots = on
+            except Exception:
+                pass
+
+    def _toggle_step_shots(self, on):
+        merged = settings.load()
+        merged["dev_step_shots"] = bool(on)
+        settings.save(merged)
+        # 工具栏和设置页两个入口指向同一个开关，互相同步（屏蔽信号防回环）
+        for cb in (getattr(self, "cb_dev_bar", None),
+                   getattr(self, "cb_step_shots", None)):
+            if cb is not None and cb.isChecked() != bool(on):
+                cb.blockSignals(True)
+                cb.setChecked(bool(on))
+                cb.blockSignals(False)
+        self._update_step_shots()
+        if on:
+            self.detail_log.appendPlainText(
+                "开发模式：每步截图已开启 → %s" % paths.STEP_DIR)
+
+    # ---------------- 隐身窗口 ----------------
+    def _instance_hwnd(self, inst=None):
+        """当前（或指定）实例的 MuMu 主窗口句柄；拿不到返回 0。"""
+        inst = inst or (self._selected.inst if self._selected else None)
+        if not inst:
+            return 0
+        serial = str(inst.get("serial") or "")
+        if not serial:
+            return 0
+        try:
+            return mumusdk.window_for_serial(serial, self.cfg.get("mumu_manager") or None)
+        except Exception:
+            return 0
+
+    def _show_only_selected(self):
+        """只显示当前选中实例的窗口，其它实例保持隐身。"""
+        hwnd = self._instance_hwnd()
+        for h in mumuwindow.instance_windows():
+            if h != hwnd:
+                mumuwindow.set_visible(h, False)
+        if hwnd:
+            mumuwindow.set_visible(hwnd, True)
+            return True
+        return False
+
+    def _apply_ghost(self):
+        on = bool(settings.get("ghost_window", True))
+        if getattr(self, "btn_ghost", None) is not None:
+            if self.btn_ghost.isChecked() != on:
+                self.btn_ghost.blockSignals(True)
+                self.btn_ghost.setChecked(on)
+                self.btn_ghost.blockSignals(False)
+            self.btn_ghost.setText("隐身窗口 · 开" if on else "隐身窗口 · 关")
+        try:
+            if on:
+                mumuwindow.hide_mumu_windows()
+        except Exception:
+            pass
+
+    def _toggle_ghost(self, on):
+        """开 = 全部隐身；关 = 只显示当前选中的那个实例窗口。"""
+        if not on and not self._selected:
+            self.detail_log.appendPlainText("请先在左边选中一个账号，再显示它的窗口")
+            self.btn_ghost.blockSignals(True)
+            self.btn_ghost.setChecked(True)
+            self.btn_ghost.blockSignals(False)
+            return
+        merged = settings.load()
+        merged["ghost_window"] = bool(on)
+        settings.save(merged)
+        self.btn_ghost.setText("隐身窗口 · 开" if on else "隐身窗口 · 关")
+        if on:
+            n = mumuwindow.hide_mumu_windows()
+            self.detail_log.appendPlainText("隐身窗口：已隐藏实例窗口 %d 个" % n)
+            return
+        if self._show_only_selected():
+            name = self._selected.inst.get("name") or self._selected.inst.get("serial")
+            self.detail_log.appendPlainText("已显示实例窗口：%s（其它实例仍隐身）" % name)
+        else:
+            self.detail_log.appendPlainText(
+                "这个实例还没有窗口（未启动？）→ 先点「连接」把模拟器拉起来")
+
+    def _refresh_wp_preview(self):
+        pm = QPixmap(_wallpaper_path())
+        if pm.isNull():
+            self.wp_preview.setText("无壁纸")
+            return
+        self.wp_preview.setPixmap(pm.scaled(self.wp_preview.size(), Qt.KeepAspectRatioByExpanding,
+                                            Qt.SmoothTransformation))
+
+    def _choose_wallpaper_quick(self):
+        path, _ = QFileDialog.getOpenFileName(self, "选择壁纸图片", "",
+                                              "图片 (*.png *.jpg *.jpeg *.webp *.bmp)")
+        if not path:
+            return
+        merged = settings.load()
+        merged["wallpaper"] = path
+        settings.save(merged)
+        self.lb_wp_name.setText(os.path.basename(path))
+        self.lb_wall.setText("壁纸: " + os.path.splitext(os.path.basename(path))[0])
+        self.bg.set_wallpaper(path)
+        self._refresh_wp_preview()
+
+    def _reset_wallpaper_quick(self):
+        merged = settings.load()
+        merged["wallpaper"] = ""
+        settings.save(merged)
+        self.lb_wp_name.setText("默认壁纸")
+        self.lb_wall.setText("壁纸: 默认")
+        self.bg.set_wallpaper(DEFAULT_WALLPAPER)
+        self._refresh_wp_preview()
+
+    def _save_settings_page(self):
+        self.cfg["adb_path"] = self.ed_adb.text().strip()
+        for runner in self.runners.values():
+            runner.dev.adb.adb_path = self.cfg["adb_path"]
+        self._save()
+        QMessageBox.information(self, APP_NAME, "设置已保存")
+
+    def _settings(self):
+        dlg = SettingsDialog(self, self.cfg)
+        if dlg.exec() == QDialog.Accepted:
+            self.cfg["adb_path"] = dlg.adb_path()
+            merged = settings.load()
+            merged.update(dlg.values())
+            settings.save(merged)
+            self._save()
+            self.cb_dev_mode.blockSignals(True)
+            self.cb_dev_mode.setChecked(bool(merged.get("dev_mode")))
+            self.cb_dev_mode.blockSignals(False)
+            self._apply_dev_mode()
+            for runner in self.runners.values():
+                runner.dev.adb.adb_path = dlg.adb_path()
+            self.bg.set_wallpaper(_wallpaper_path())
+            self.lb_wall.setText("壁纸: " + _wallpaper_label())
+            self.lb_wp_name.setText("默认壁纸" if _wallpaper_label() == "默认"
+                                    else os.path.basename(_wallpaper_path()))
+            self._refresh_wp_preview()
+
+    # ---------------- 状态/日志 ----------------
+    def _save(self):
+        self.cfg["instances"] = [card.inst for card in self.cards]
+        save_config(self.cfg)
+
+    def _update_counts(self):
+        total = len(self.cards)
+        if self._selected:
+            inst = self._selected.inst
+            sel = len(inst.get("tasks") or [])
+            have = len(DAILY_KEYS)
+            self.lb_count.setText("已选 %d / %d" % (sel, have))
+        else:
+            self.lb_count.setText("已选 0 / 0")
+        self.lb_conn.setText("实例 %d" % total if total else "未连接")
+
+    def _tick(self):
+        online = 0
+        running = 0
+        for card in self.cards:
+            runner = self.runners.get(card.inst.get("id"))
+            if runner is None:
+                continue
+            st = self._state_text(runner, compact=True)
+            card.update_state(st)
+            if "离线" not in st and "未连接" not in st:
+                online += 1
+            if runner.busy():
+                running += 1
+        if self.cards:
+            self.lb_conn.setText("在线 %d / %d · 运行 %d" % (online, len(self.cards), running))
+        if self._selected:
+            runner = self.runners.get(self._selected.inst.get("id"))
+            if runner is not None:
+                for line in runner.drain_logs():
+                    self.detail_log.appendPlainText(line)
+                st = self._state_text(runner)
+                self.lb_run_state.setText("状态：" + st)
+                self.btn_run.setEnabled(not runner.busy())
+                self.btn_pause.setEnabled(runner.busy())
+        if hasattr(self, "cb_solo_inst"):
+            sinst = self._solo_inst()
+            sr = self.runners.get(sinst.get("id")) if sinst else None
+            if sr is not None:
+                if sr.busy():
+                    self.lb_solo_state.setText(self._state_text(sr, compact=True))
+                    self._solo_was_busy = True
+                elif getattr(self, "_solo_was_busy", False):
+                    self.lb_solo_state.setText("单项已结束：" + sr.status)
+                    self._solo_was_busy = False
+        for fn in list(self.tick_handlers):
+            try:
+                fn()
+            except Exception:
+                pass
+
+    @staticmethod
+    def _state_text(runner, compact=False):
+        """状态栏文案：状态 + 当前任务 + 空闲/广场驻留的最近任务倒计时（每秒刷新）。"""
+        st = runner.status
+        if runner.current_task:
+            st += "：" + runner.current_task
+        try:
+            cd = runner.idle_countdown_text(compact=compact)
+        except Exception:
+            cd = ""
+        if cd:
+            st += ("（%s）" % cd) if compact else (" · " + cd)
+        return st
+
+    # ---------------- 托盘 ----------------
+    def _show_from_tray(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _quit(self):
+        applog.event("退出流程：托盘菜单点击退出")
+        self._really_quit = True
+        self._stop_all(async_ok=False)   # 退出前同步收尾，别让线程还在点
+        applog.event("退出流程：任务已停止")
+        self._shutdown_emulators()
+        applog.event("退出流程：模拟器已处理")
+        if self.tray:
+            self.tray.hide()
+        self.close()
+
+    def _shutdown_emulators(self):
+        """退出辅助时关闭它连接的 MuMu 模拟器（每个实例一次）。"""
+        if getattr(self, "_emu_shutdown_done", False):
+            return
+        self._emu_shutdown_done = True
+        serials = []
+        for inst in self.cfg.get("instances") or []:
+            s = str(inst.get("serial") or "")
+            if s and s not in serials:
+                serials.append(s)
+        for s in serials:
+            try:
+                mumusdk.stop_instance(s, log=lambda m: None)
+            except Exception:
+                pass
+
+    def closeEvent(self, event):
+        if self.tray and not self._really_quit:
+            applog.event("窗口关闭：最小化到托盘，任务继续运行")
+            event.ignore()
+            self.hide()
+            self.tray.showMessage(APP_NAME, "已最小化到托盘，任务继续在后台运行",
+                                  QSystemTrayIcon.Information, 2000)
+            return
+        applog.event("窗口关闭：真正退出")
+        self._stop_all(async_ok=False)
+        applog.event("退出流程：任务已停止")
+        self._shutdown_emulators()
+        applog.event("退出流程：模拟器已处理")
+        event.accept()

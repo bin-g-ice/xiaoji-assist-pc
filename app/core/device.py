@@ -1,0 +1,274 @@
+# -*- coding: utf-8 -*-
+"""设备上下文：截图缓存 / 点击（带轻量证据门禁）/ 失败截图 / 日志。"""
+import os
+import shutil
+import threading
+import time
+
+import cv2
+
+from . import mumusdk
+from .adb import Adb, GAME_PKG
+from .paths import BASE_DIR, DATA_DIR, FAILS_DIR, STEP_DIR
+from .vision import imwrite_unicode
+
+
+class Stopped(BaseException):
+    """用户点了「停止」→ 立刻中断当前任务。
+
+    继承 BaseException 是故意的：任务代码里到处是 `except Exception`，
+    用普通 Exception 会被当成「这一步失败」吞掉，然后继续往下点。
+    用 BaseException 才能一路穿到主循环，真正停下来。
+    """
+
+
+class Device:
+    def __init__(self, serial, adb_path=None, logger=None, name=None):
+        self.serial = serial
+        self.tag = serial        # 逻辑账号标识（目录/截图命名），不随端口跟随变化
+        self.name = name or serial
+        self.adb = Adb(serial, adb_path)
+        self.logger = logger
+        self.abort = threading.Event()   # 置位后 sleep/tap/swipe/back 立即抛 Stopped
+        self.w, self.h = 1920, 1080
+        self._frame = None
+        self._frame_at = 0.0
+        self._claim = None          # (nx, ny, src, ts)
+        self._shot_at = {}
+        self.strict_tap = False     # True 时无证据固定点直接拒绝
+        self.use_sdk = True         # MuMu 共享内存截图优先（快 ~10 倍），失败回退 adb
+        self.step_shots = False     # 开发者模式「每步截图」开关（由 UI 同步）
+        self._step_seq = 0
+        self._step_day = ""
+        self._step_count = 0
+        self._step_clean_day = ""
+
+    # ---------------- 日志 ----------------
+    def log(self, msg):
+        if self.logger:
+            try:
+                self.logger(msg)
+            except Exception:
+                pass
+
+    def set_serial(self, serial):
+        """只换连接目标端口（逻辑账号/日志目录不变）。"""
+        serial = str(serial or "")
+        if not serial or serial == self.serial:
+            return False
+        self.serial = serial
+        try:
+            self.adb.set_serial(serial)
+        except Exception:
+            pass
+        self.invalidate()
+        return True
+
+    # ---------------- 截图 ----------------
+    def cap(self, max_age=0.0):
+        """截图（同一帧 max_age 秒内复用）。MuMu SDK 优先，失败回退 adb。返回 None = 失败。"""
+        if self._frame is not None and (time.time() - self._frame_at) <= max_age:
+            return self._frame
+        img = None
+        if self.use_sdk:
+            try:
+                img = mumusdk.capture_for_serial(self.serial)
+            except Exception:
+                img = None
+        if img is None:
+            img = self.adb.screencap()
+        if img is None:
+            self.log("截图失败（MuMu SDK / adb screencap 均无输出）")
+            return None
+        self._frame = img
+        self._frame_at = time.time()
+        self.h, self.w = img.shape[:2]
+        return img
+
+    def invalidate(self):
+        self._frame = None
+
+    # ---------------- 证据 / 点击 ----------------
+    def claim(self, nx, ny, src):
+        self._claim = (float(nx), float(ny), src, time.time())
+
+    # ---------------- 停止 ----------------
+    def check_abort(self):
+        if self.abort.is_set():
+            raise Stopped()
+
+    def tap(self, nx, ny, src=None, manual=False):
+        """归一化坐标点击。src 建议写证据来源（模板:/OCR:/图色:…）。
+
+        manual=True 用于面板手动操作（预览区点击），不受「停止」影响。
+        """
+        if not manual:
+            self.check_abort()
+        if src:
+            self.claim(nx, ny, src)
+        else:
+            ok = (self._claim is not None and time.time() - self._claim[3] < 2.0
+                  and abs(self._claim[0] - nx) < 0.05 and abs(self._claim[1] - ny) < 0.05)
+            if not ok:
+                msg = "固定点点击 (%0.3f,%0.3f) 无邻近证据" % (nx, ny)
+                if self.strict_tap:
+                    self.log("已拦截：" + msg)
+                    return False
+                self.log("提示：" + msg)
+        if self._frame is not None:
+            _, h, w = 0, self._frame.shape[0], self._frame.shape[1]
+        else:
+            w, h = self.w, self.h
+        self.log("点击 %s @(%0.3f,%0.3f)" % (src or "固定点", nx, ny))
+        if self.step_shots:
+            self.save_step_shot(src or "固定点")
+        ok = self.adb.tap_norm(nx, ny, w, h)
+        if not ok:
+            # 截图走 MuMu SDK（不依赖 adb），点击走 adb。adb 掉线时会出现
+            # 「识别到了却不点」：重连一次再试。
+            self.log("点击命令失败 → 重连 adb 后重试一次")
+            try:
+                self.adb.connect()
+            except Exception:
+                pass
+            ok = self.adb.tap_norm(nx, ny, w, h)
+            if not ok:
+                self.log("点击仍失败（adb 离线？检查模拟器 adb 端口/连接）")
+        self.invalidate()
+        return ok
+
+    def swipe(self, nx1, ny1, nx2, ny2, ms=300, manual=False):
+        if not manual:
+            self.check_abort()
+        if self.step_shots:
+            self.save_step_shot("swipe")
+        ok = self.adb.swipe_px(int(nx1 * self.w), int(ny1 * self.h),
+                               int(nx2 * self.w), int(ny2 * self.h), ms)
+        self.invalidate()
+        return ok
+
+    def back(self, manual=False):
+        if not manual:
+            self.check_abort()
+        if self.step_shots:
+            self.save_step_shot("back")
+        ok = self.adb.back()
+        self.invalidate()
+        return ok
+
+    def sleep(self, s):
+        """等待；期间点了「停止」会立刻抛 Stopped 中断当前任务。"""
+        left = max(0.0, float(s))
+        while left > 0:
+            if self.abort.is_set():
+                raise Stopped()
+            step = 0.2 if left > 0.2 else left
+            time.sleep(step)
+            left -= step
+        if self.abort.is_set():
+            raise Stopped()
+
+    # ---------------- 每步截图（开发者模式） ----------------
+    def save_step_shot(self, tag, img=None):
+        """每步截图：调试目录\\每步截图\\<serial>\\<日期>\\。
+        每设备每天最多 3000 张、保留最近 3 天；开关关闭时不产生文件。"""
+        if not self.step_shots:
+            return None
+        im = img if img is not None else self._frame
+        if im is None:
+            im = self.cap()
+        if im is None:
+            return None
+        day = time.strftime("%Y-%m-%d")
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(self.tag))
+        root = os.path.join(STEP_DIR, safe)
+        d = os.path.join(root, day)
+        try:
+            os.makedirs(d, exist_ok=True)
+        except Exception:
+            return None
+        if self._step_day != day:
+            self._step_day = day
+            self._step_count = 0
+        if self._step_count >= 3000:
+            return None
+        if self._step_clean_day != day:
+            self._step_clean_day = day
+            try:
+                days = sorted(x for x in os.listdir(root)
+                              if len(x) == 10 and x[4] == "-" and x[7] == "-")
+                for old in days[:-3]:
+                    shutil.rmtree(os.path.join(root, old), ignore_errors=True)
+            except Exception:
+                pass
+        self._step_seq += 1
+        self._step_count += 1
+        safe_tag = "".join(ch if ch.isalnum() or ch in "-_" else "_"
+                           for ch in str(tag or "step"))[:40]
+        path = os.path.join(d, "%s_%04d_%s.jpg" % (
+            time.strftime("%H%M%S"), self._step_seq % 10000, safe_tag))
+        try:
+            ok, buf = cv2.imencode(".jpg", im, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if ok:
+                buf.tofile(path)
+                return path
+        except Exception:
+            pass
+        return None
+
+    # ---------------- 失败截图 ----------------
+    def save_fail_shot(self, tag, img=None):
+        """保存现场截图：同 tag 5 分钟最多一张，每设备最多 300 张。"""
+        now = time.time()
+        if now - self._shot_at.get(tag, 0) < 300:
+            return None
+        self._shot_at[tag] = now
+        im = img if img is not None else self._frame
+        if im is None:
+            im = self.cap()
+        if im is None:
+            return None
+        d = os.path.join(FAILS_DIR, "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in self.tag))
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "%s_%s.png" % (tag, time.strftime("%Y%m%d_%H%M%S")))
+        try:
+            imwrite_unicode(path, im)
+            files = sorted(f for f in os.listdir(d) if f.endswith(".png"))
+            for f in files[:-300]:
+                try:
+                    os.remove(os.path.join(d, f))
+                except OSError:
+                    pass
+            self.log("已保存现场截图：%s" % path)
+            return path
+        except Exception as e:
+            self.log("现场截图保存失败：%s" % e)
+            return None
+
+    # ---------------- 游戏进程 ----------------
+    def game_running(self):
+        return self.adb.pidof(GAME_PKG)
+
+    def ensure_game(self, timeout=90):
+        """确保游戏进程存在且在前台：未运行则启动，在后台则拉到前台。"""
+        front = self.adb.front_pkg()
+        running = self.adb.pidof(GAME_PKG)
+        if running and front == GAME_PKG:
+            return True
+        if running:
+            self.log("游戏在后台（前台：%s）→ 拉到前台" % front)
+        else:
+            self.log("游戏未运行 → 启动游戏")
+        self.adb.am_start(GAME_PKG)
+        t0 = time.time()
+        tries = 0
+        while time.time() - t0 < timeout:
+            time.sleep(2)
+            if self.adb.pidof(GAME_PKG) and self.adb.front_pkg() == GAME_PKG:
+                self.log("游戏已在前台")
+                return True
+            tries += 1
+            if tries % 10 == 0:   # 每 20 秒再拉一次，防止启动器超时
+                self.adb.am_start(GAME_PKG)
+        self.log("游戏启动/切前台超时（%d 秒）" % timeout)
+        return False

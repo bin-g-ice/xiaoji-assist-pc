@@ -1,0 +1,7 @@
+{
+  "interval": 45,
+  "adb_path": "",
+  "devices": [],
+  "check_app": true,
+  "check_game": true
+}

@@ -1,0 +1,67 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.pyd
+.venv/
+venv/
+env/
+*.egg-info/
+.pytest_cache/
+
+# ---- 构建产物 ----
+build/
+build_watchdog/
+dist/
+dist_*/
+*.spec.bak
+release/out/
+!release/version.json
+
+# ---- 安装器：只留源码，测试安装目录与打包载荷不入库（4G+）----
+/installer/build/
+/installer/dist/
+/installer/payload/
+/installer/_test*/
+/installer/_verify*/
+/installer/__pycache__/
+
+# ---- 运行数据（含账号/日志，绝不入库）----
+data/
+调试/
+installed.txt
+*.log
+
+# ---- 备份与临时 ----
+_backup/
+_bak_*/
+tmp/
+temp/
+*.tmp
+
+# ---- 截图 / 抓图 / 证据（源码目录下大量调试图片）----
+/*.png
+/*.jpg
+/*.jpeg
+/*.bmp
+/*.gif
+/*.txt
+/_tmp_*/
+/tpl_grab/
+*_shot*.png
+scratch/
+
+# ---- 打包 / 安装包 ----
+*.7z
+*.zip
+*.rar
+*.exe
+*.msi
+*.apk
+*.onnx
+
+# ---- 编辑器 ----
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
