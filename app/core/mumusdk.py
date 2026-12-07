@@ -780,7 +780,7 @@ def ensure_instance_running(serial, adb, timeout=150, log=None, name=None):
 
     # ★ 半死自愈：实例进程活着、android 也报启动完成，但 adb 端口没监听
     ps, started, pstate = _instance_state(install, idx)
-    if ps and started:
+    if ps and (started or pstate in ("start_finished", "started", "running")):
         # 手动打开的模拟器 adb 端口可能还在初始化：先等 20 秒，别一上来就强杀
         log("实例 %d 已启动但 adb 未在线 → 先等 20 秒（可能是手动启动中）" % idx)
         if _wait_online(adb, install, idx, 20, log):
@@ -802,6 +802,29 @@ def ensure_instance_running(serial, adb, timeout=150, log=None, name=None):
         log("模拟器已启动，adb 已连接")
         return True
     log("模拟器启动超时（%d 秒），检查端口/模拟器状态" % timeout)
+    # ★ 兜底：进程活着但 adb 一直不通（player_state=start_finished 的半死态）
+    #   → 关掉再拉一次，别让「启动」看起来什么都没做。
+    try:
+        ps2, _st2, pst2 = _instance_state(install, idx)
+    except Exception:
+        ps2, pst2 = False, ""
+    if ps2:
+        log("实例 %d 进程在跑但 adb 不通（player_state=%s）→ 强制重启一次"
+            % (idx, pst2))
+        _control(install, idx, "shutdown", timeout=40)
+        for _ in range(20):
+            time.sleep(2.0)
+            try:
+                if not _instance_state(install, idx)[0]:
+                    break
+            except Exception:
+                break
+        reset()
+        ok2, _s2, _i2 = launch_instance(serial2, log, install, idx=idx)
+        if ok2 and _wait_online(adb, install, idx, timeout, log):
+            log("实例 %d 重启后 adb 已连接" % idx)
+            return True
+        log("实例 %d 重启后仍有没连上，请手动打开该模拟器检查" % idx)
     return False
 
 

@@ -1,7 +1,8 @@
 # -*- mode: python ; coding: utf-8 -*-
 from PyInstaller.utils.hooks import collect_all
 
-datas = [('D:/自动化设计/07-饼干人王国/小鸡辅助-PC/res', 'res')]
+datas = [('D:/自动化设计/07-饼干人王国/小鸡辅助-PC/res', 'res'),
+         ('D:/自动化设计/07-饼干人王国/小鸡辅助-PC/adb', 'adb')]
 binaries = []
 hiddenimports = ['cv2', 'PySide6.QtSvg']
 tmp_ret = collect_all('rapidocr_onnxruntime')

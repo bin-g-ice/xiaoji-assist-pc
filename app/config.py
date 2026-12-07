@@ -4,7 +4,8 @@ import json
 import os
 import threading
 
-from .core.paths import DATA_DIR
+from .core.paths import ADB_BUNDLED, DATA_DIR
+from .core import paths as _paths
 
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 
@@ -36,7 +37,8 @@ TASK_ORDER = [
 SOLO_KEYS = ["push"]
 
 DEFAULT_CONFIG = {
-    "adb_path": r"C:\Android\Sdk\platform-tools\adb.exe",
+    # 优先用随程序分发的 adb（安装目录\adb），没有才回落到系统 SDK
+    "adb_path": ADB_BUNDLED or r"C:\Android\Sdk\platform-tools\adb.exe",
     "cycle_interval": 600,
     "instances": [
         {
@@ -62,6 +64,17 @@ def load_config():
     except Exception:
         cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     cfg.setdefault("adb_path", DEFAULT_CONFIG["adb_path"])
+    # 自带 adb 存在时无条件用它：程序内容是自己的，不该指向 C 盘 SDK
+    try:
+        bundled = _paths._find_bundled_adb() or ADB_BUNDLED
+    except Exception:
+        bundled = ADB_BUNDLED
+    if bundled and cfg.get("adb_path") != bundled:
+        cfg["adb_path"] = bundled
+        try:
+            save_config(cfg)
+        except Exception:
+            pass
     cfg.setdefault("cycle_interval", 600)
     cfg.setdefault("instances", [])
     return cfg

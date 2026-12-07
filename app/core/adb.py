@@ -14,8 +14,10 @@ import cv2
 import numpy as np
 
 from . import adb_sock
+from .paths import ADB_BUNDLED
 
-DEFAULT_ADB = r"C:\Android\Sdk\platform-tools\adb.exe"
+# 自带 adb（安装目录\adb\adb.exe）优先；没有才用系统 SDK 的
+DEFAULT_ADB = ADB_BUNDLED or r"C:\Android\Sdk\platform-tools\adb.exe"
 GAME_PKG = "com.tencent.cookie"
 
 # Windows 下隐藏子进程控制台窗口（否则每次 adb 调用都会闪黑框）

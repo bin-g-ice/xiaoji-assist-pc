@@ -657,6 +657,11 @@ class MainWindow(QMainWindow):
     #   绝不在 UI 线程里 join（连点会累计阻塞 → Windows 判定「未响应」）
     solo_stop_sig = Signal(bool)
     stopped_sig = Signal(str, bool)
+    # ★ 2026-12-08：「全部开始」= 起模拟器 → 连接 → 开始任务；起模拟器等耗时动作
+    #   在后台线程做，进度与「逐个开跑」用信号回主线程（绝不在工作线程碰控件）
+    auto_msg_sig = Signal(str)
+    auto_one_sig = Signal(str)
+    auto_done_sig = Signal()
 
     def __init__(self):
         super().__init__()
@@ -679,6 +684,9 @@ class MainWindow(QMainWindow):
         self._stop_all_busy = False          # 「全部停止」收尾中，防连点
         self.solo_stop_sig.connect(self._on_solo_stopped)
         self.stopped_sig.connect(self._on_stopped)
+        self.auto_msg_sig.connect(self._auto_msg)
+        self.auto_one_sig.connect(self._auto_start_one)
+        self.auto_done_sig.connect(self._auto_done)
         self.setWindowTitle("%s v%s" % (APP_NAME, APP_VERSION))
         self.setWindowIcon(make_icon())
         self.setStyleSheet(STYLE)
@@ -810,9 +818,11 @@ class MainWindow(QMainWindow):
 
         # 底栏
         foot = QHBoxLayout()
-        self.btn_run = QPushButton("▶  开始执行勾选任务")
+        self.btn_run = QPushButton("▶  全部开始")
+        self.btn_run.setToolTip(
+            "一键全部开始：挨个启动已添加的模拟器实例 → 连接 → 开始任务（没连上的跳过）")
         self.btn_run.setObjectName("primary")
-        self.btn_run.clicked.connect(self._start_selected)
+        self.btn_run.clicked.connect(self._start_all_auto)
         foot.addWidget(self.btn_run)
         self.btn_pause = QPushButton("⏸  暂停")
         self.btn_pause.clicked.connect(self._pause_selected)
@@ -2135,6 +2145,14 @@ class MainWindow(QMainWindow):
         if runner and runner.busy():
             QMessageBox.warning(self, APP_NAME, "请先停止该账号再删除")
             return
+        if len(self.cards) <= 1:
+            # 删掉最后一个账号等于把配置清空，容易误触 → 二次确认
+            ret = QMessageBox.question(
+                self, APP_NAME,
+                "这是最后一个账号。删除后账号列表会清空，需要重新添加实例。\n\n确定删除？",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+            if ret != QMessageBox.Yes:
+                return
         self.cards.remove(card)
         card.setParent(None)
         card.deleteLater()
@@ -2345,6 +2363,129 @@ class MainWindow(QMainWindow):
             runner = self._runner_for(card.inst)
             if not runner.busy():
                 runner.start()
+
+    # ---------------- 一键全部开始：起模拟器 → 连接 → 开始任务 ----------------
+    def _start_all_auto(self):
+        """左上角「全部开始」：把已添加的实例挨个启动并连接，连上就开跑。"""
+        if getattr(self, "_auto_busy", False):
+            try:
+                self.statusBar().showMessage("全部开始正在执行中，请稍候…", 4000)
+            except Exception:
+                pass
+            return
+        if not self._license_gate():
+            return
+        if not self.cards:
+            QMessageBox.information(
+                self, APP_NAME,
+                "还没有添加账号实例。\n"
+                "先点右上角「＋ 添加实例」把模拟器加进来，再点「全部开始」。")
+            return
+        self._auto_busy = True
+        self.btn_run.setEnabled(False)
+        self.btn_run.setText("⏳  正在启动…")
+        try:
+            self.statusBar().showMessage("全部开始：正在启动模拟器…")
+            self.detail_log.appendPlainText("全部开始：%d 个实例排队启动" % len(self.cards))
+        except Exception:
+            pass
+        threading.Thread(target=self._start_all_auto_job,
+                         args=(list(self.cards),), daemon=True).start()
+
+    def _start_all_auto_job(self, cards):
+        """后台线程：逐个 起模拟器 → 连 adb，连上就发信号让主线程开跑。"""
+        total = len(cards)
+        ok_cnt = 0
+        for i, card in enumerate(cards, 1):
+            inst = card.inst or {}
+            name = inst.get("name") or inst.get("serial") or "实例"
+            runner = None
+            ok = False
+            try:
+                runner = self._runner_for(inst)
+                self.auto_msg_sig.emit("全部开始 %d/%d：启动模拟器「%s」…"
+                                       % (i, total, name))
+                ok = self._auto_prepare(runner, inst)
+            except Exception as e:
+                try:
+                    if runner is not None:
+                        runner.log("全部开始：%s 启动异常 %s" % (name, e))
+                except Exception:
+                    pass
+            if ok:
+                ok_cnt += 1
+                self.auto_one_sig.emit(str(inst.get("id") or ""))
+            else:
+                self.auto_msg_sig.emit("全部开始：%s 没连上（可手动点「连接」重试）" % name)
+        self.auto_msg_sig.emit("全部开始完成：%d/%d 个实例已开始" % (ok_cnt, total))
+        self.auto_done_sig.emit()
+
+    def _auto_prepare(self, runner, inst):
+        """确保实例在跑且 adb 在线：先直接连，连不上再后台拉起模拟器。"""
+        dev = runner.dev
+        try:
+            new_serial, _idx = mumusdk.resolve_serial(
+                dev.serial, inst.get("name"), log=runner.log)
+            if new_serial and new_serial != dev.serial:
+                dev.set_serial(new_serial)
+        except Exception:
+            pass
+        try:
+            dev.adb.connect(tries=2, wait=1.2)
+        except Exception:
+            pass
+        try:
+            if dev.adb.online():
+                runner.log("全部开始：%s 已在运行" % (inst.get("name") or dev.serial))
+                return True
+        except Exception:
+            pass
+        runner.log("全部开始：模拟器未连接 → 后台启动该实例…")
+        try:
+            ok = bool(mumusdk.ensure_instance_running(
+                dev.serial, dev.adb, log=runner.log, name=inst.get("name")))
+        except Exception as e:
+            runner.log("全部开始：启动模拟器失败 %s" % e)
+            return False
+        if ok:
+            # ★ 用户要的是「点全部开始，实例窗口自己开出来」：
+            #   拉起后把模拟器窗口显示出来（隐身窗口=开 时也强制显示这一次）
+            try:
+                hwnd = mumusdk.ensure_window(dev.serial, dev.adb, log=runner.log)
+                if hwnd:
+                    mumuwindow.set_visible(hwnd, True)
+                    runner.log("全部开始：已打开模拟器窗口（%s）"
+                               % (inst.get("name") or dev.serial))
+            except Exception as e:
+                runner.log("全部开始：显示模拟器窗口失败 %s" % e)
+        return ok
+
+    def _auto_msg(self, text):
+        try:
+            self.statusBar().showMessage(text, 8000)
+        except Exception:
+            pass
+        try:
+            self.detail_log.appendPlainText(text)
+        except Exception:
+            pass
+
+    def _auto_start_one(self, rid):
+        rid = str(rid or "")
+        for card in self.cards:
+            if str((card.inst or {}).get("id") or "") == rid:
+                runner = self._runner_for(card.inst)
+                if not runner.busy():
+                    runner.start()
+                return
+
+    def _auto_done(self):
+        self._auto_busy = False
+        try:
+            self.btn_run.setEnabled(True)
+            self.btn_run.setText("▶  全部开始")
+        except Exception:
+            pass
 
     def _pause_selected(self):
         # 暂停 = 停止；同样不能在 UI 线程 join，直接复用异步停止
@@ -2874,7 +3015,24 @@ class MainWindow(QMainWindow):
 
     # ---------------- 状态/日志 ----------------
     def _save(self):
-        self.cfg["instances"] = [card.inst for card in self.cards]
+        old = list(self.cfg.get("instances") or [])
+        new = [card.inst for card in self.cards]
+        if old and not new:
+            # 防御：账号列表被清空时先留一份备份，避免「实例全没了」无从恢复
+            try:
+                cfgp = os.path.join(paths.DATA_DIR, "config.json")
+                bak = os.path.join(paths.DATA_DIR, "config_backup_%s.json"
+                                   % time.strftime("%Y%m%d_%H%M%S"))
+                if os.path.exists(cfgp):
+                    with open(cfgp, "rb") as f:
+                        raw = f.read()
+                    with open(bak, "wb") as f:
+                        f.write(raw)
+                applog.event("账号列表被清空，旧配置已备份：%s"
+                             % os.path.basename(bak))
+            except Exception:
+                pass
+        self.cfg["instances"] = new
         save_config(self.cfg)
 
     def _update_counts(self):
@@ -2910,7 +3068,7 @@ class MainWindow(QMainWindow):
                     self.detail_log.appendPlainText(line)
                 st = self._state_text(runner)
                 self.lb_run_state.setText("状态：" + st)
-                self.btn_run.setEnabled(not runner.busy())
+                # 「全部开始」是全局按钮，不随单个账号忙闲变化（避免看起来像坏了）
                 self.btn_pause.setEnabled(runner.busy())
         if hasattr(self, "cb_solo_inst"):
             sinst = self._solo_inst()

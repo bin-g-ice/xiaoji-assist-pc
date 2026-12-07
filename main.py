@@ -105,4 +105,11 @@ if __name__ == "__main__":
         applog.event("心跳已启动（每5秒）")
     except Exception as e:
         _write_event("心跳启动失败: %s" % e)
+    try:
+        # 便于排查「adb 到底用哪个 / 资源在哪」这类问题（部署后看 app.log 就够）
+        from app.core import paths as _p
+        _write_event("路径 BASE=%s | RES=%s | 自带adb=%s"
+                     % (_p.BASE_DIR, _p.RES_DIR, _p.ADB_BUNDLED or "无"))
+    except Exception as e:
+        _write_event("路径探测失败: %s" % e)
     main()

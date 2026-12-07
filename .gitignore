@@ -70,3 +70,8 @@ Thumbs.db
 
 # ---- 本地构建/增量测试产物 ----
 /release/delta_test/
+
+# ---- 随程序分发的 adb（不是构建产物，必须入库）----
+!/adb/adb.exe
+!/adb/AdbWinApi.dll
+!/adb/AdbWinUsbApi.dll

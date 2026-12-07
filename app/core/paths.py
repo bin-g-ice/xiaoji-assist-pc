@@ -49,3 +49,26 @@ try:
     os.makedirs(STEP_DIR, exist_ok=True)
 except Exception:
     pass
+
+
+def _find_bundled_adb():
+    """随程序一起分发的 adb（安装目录\\adb\\adb.exe），找不到返回 ""。
+
+    用户要求 adb 属于「小鸡辅助」自己的内容，不再依赖 C:\\Android\\Sdk。
+    """
+    cands = [
+        os.path.join(BASE_DIR, "adb", "adb.exe"),
+        # 打包后 datas 会摊到 _internal/adb（RES_DIR 是 _internal/res）
+        os.path.join(os.path.dirname(RES_DIR), "adb", "adb.exe"),
+        os.path.join(RES_DIR, "adb", "adb.exe"),
+    ]
+    for p in cands:
+        try:
+            if os.path.isfile(p):
+                return p
+        except Exception:
+            continue
+    return ""
+
+
+ADB_BUNDLED = _find_bundled_adb()
