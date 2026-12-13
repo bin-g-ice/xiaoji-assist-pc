@@ -107,8 +107,12 @@ def _opener(insecure=False):
 
 
 def http_get(url, timeout=15, insecure=False):
-    req = urllib.request.Request(url, headers={"User-Agent": UA,
-                                               "Accept": "application/json, */*"})
+    hdr = {"User-Agent": UA, "Accept": "application/json, */*"}
+    # GitHub 附件 API 端点必须带 octet-stream 才返回文件本体，否则返回附件 JSON 元数据
+    # （manifest 会解析成 {"name":...} 没有 version，导致误判"清单版本与发行版不一致"）
+    if "/releases/assets/" in url and "api.github.com" in url:
+        hdr["Accept"] = "application/octet-stream"
+    req = urllib.request.Request(url, headers=hdr)
     try:
         with _opener(insecure).open(req, timeout=timeout) as r:
             return r.read()
