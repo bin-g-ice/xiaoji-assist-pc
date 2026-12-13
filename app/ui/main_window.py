@@ -1198,7 +1198,7 @@ class MainWindow(QMainWindow):
         t = QLabel("激活")
         t.setObjectName("h1")
         cl.addWidget(t)
-        hint = QLabel("PC 版试用 7 天；到期后输入卡密激活。卡密时长全部由服务器验证，一机一码。")
+        hint = QLabel("PC 版试用 1 年；到期后输入卡密激活。卡密时长全部由服务器验证，一机一码。")
         hint.setObjectName("sub")
         hint.setWordWrap(True)
         cl.addWidget(hint)

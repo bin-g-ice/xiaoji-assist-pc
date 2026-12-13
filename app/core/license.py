@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PC 版授权：7 天试用（服务器记录防清数据重置）+ 卡密激活（服务器验证，一机一码）。
+"""PC 版授权：1 年试用（服务器记录防清数据重置）+ 卡密激活（服务器验证，一机一码）。
 
 协议与手机版 lib/云同步.js 完全一致：
   GET  activate.php?action=activate&code=..&dev=..  → {ok,end,msg,server_time,sig}
@@ -29,7 +29,7 @@ ACT_BASE = "http://103.236.96.203:325/activate.php"
 TOKEN = "7abae04ceca3de485fab1d73b6fba4e8f4923248c765cb8d"
 ACT_SECRET = "XJ-ACT-2026-7c1e"
 
-TRIAL_DAYS = 7
+TRIAL_DAYS = 365
 CACHE_MS = 10 * 60 * 1000          # 10 分钟内不重复请求服务器
 TIME_TOLERANCE_MS = 10 * 60 * 1000  # 本地时间与服务器差超过 10 分钟 → 异常
 

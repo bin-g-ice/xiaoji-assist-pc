@@ -57,9 +57,13 @@ class SodaTask(Task):
                 return False
             hook = V.find_tpl_pos(img, "daily_hook.png", HOOK_BOX, 0.80)
             if hook["score"] < 0.80:
+                # ★ 2026-12-08 实机：绿勾会跑到左上聊天气泡上（实测 0.978 @0.193,0.199），
+                # 旧框只看左下 0.06~0.175/0.73~0.875 必然 miss，补搜左上。
+                hook = V.find_tpl_pos(img, "daily_hook.png", [0.0, 0.0, 0.45, 0.45], 0.80)
+            if hook["score"] < 0.80:
                 # 没有绿勾 = 温泉/喷泉奖励已领完，正常空状态（返回 "nohook"
                 # 让 run 算完成跳过），不是进不去群岛的失败。
-                log("第 %d/%d 次：主界面左下没认出绿勾(%.2f) → 没有可领的奖励"
+                log("第 %d/%d 次：主界面没认出绿勾(%.2f) → 没有可领的奖励"
                     % (i + 1, tries, hook["score"]))
                 return "nohook"
             log("点绿勾进苏打群岛 @(%.3f,%.3f) 分%.2f"

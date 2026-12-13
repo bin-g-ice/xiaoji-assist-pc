@@ -653,9 +653,11 @@ class MineTask(Task):
                 break
             if not self._battle_panel_open(cm):
                 break
-            xp = self._hit_tpl(cm, "mine_white_x.png", [0.82, 0.04, 0.98, 0.18], 0.80)
+            # ★ 2026-12-08 实机：矿山战斗面板的 X 是蓝色圆钮，位置比旧框低，
+            # 旧框 [0.82,0.04,0.98,0.18] 两个模板都 0.000；放宽后 btn_close_x 命中 0.856。
+            xp = self._hit_tpl(cm, "mine_white_x.png", [0.75, 0.0, 1.0, 0.30], 0.80)
             if not xp:
-                xp = self._hit_tpl(cm, "btn_close_x.png", [0.82, 0.04, 0.98, 0.18], 0.68)
+                xp = self._hit_tpl(cm, "btn_close_x.png", [0.75, 0.0, 1.0, 0.30], 0.80)
             if xp:
                 log("关闭矿山战斗面板（第 %d 次）" % (ct + 1))
                 dev.tap(xp["cx"], xp["cy"], "模板:矿山战斗面板X")

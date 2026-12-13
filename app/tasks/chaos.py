@@ -238,7 +238,10 @@ class ChaosTask(Task):
             return False
         dev.sleep(1.0)
 
-        if not self._tap_tpl(dev, "ready", "ready", 0.85, "准备战斗", 6, 0.7):
+        # ★ 2026-12-08：实测 720p 实例上「准备战斗」模板最高 0.837（1080p 模板按
+        #   min(w,h)/1080 缩放后略掉分），原来 0.85 阈值直接判不到 → 落到 0.78。
+        #   搜索区只在右下角这一块，误点风险可忽略。
+        if not self._tap_tpl(dev, "ready", "ready", 0.78, "准备战斗", 8, 0.7):
             dev.save_fail_shot("riot_ready_missing")
             log("没看到「准备战斗」，跳过这个关卡")
             return False

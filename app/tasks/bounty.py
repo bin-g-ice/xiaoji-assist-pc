@@ -703,6 +703,10 @@ class BountyTask(Task):
                 return False
             adv = self._tap_tpl(dev, "btn_adv.png", [0.815, 0.855, 0.975, 0.975], 0.85)
             if not adv:
+                # ★ 2026-12-08 实机：新按钮 btn_adv_new.png 命中 0.983，
+                # 旧 btn_adv.png 0.000，别再直接判「没有冒险入口」。
+                adv = self._tap_tpl(dev, "btn_adv_new.png", [0.74, 0.82, 1.0, 1.0], 0.82)
+            if not adv:
                 dev.save_fail_shot("bounty_adv_missing")
                 log("没认出「冒险」入口，跳过")
                 return False

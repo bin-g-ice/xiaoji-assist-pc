@@ -326,6 +326,24 @@ class ArenaTask(Task):
         return True
 
     # ---------------- 界面状态 ----------------
+    # ---------------- 暂停菜单（误触返回的后果） ----------------
+    def _pause_menu(self, img):
+        """★ 2026-12-08 用户：只认「继续」按钮的模板，别去识别别的东西。
+        战斗里误触返回 → 弹出「继续 / 离开」，点中「继续」才回得到战斗。"""
+        pos = V.find_tpl_pos(img, "pause_continue.png",
+                             [0.25, 0.26, 0.75, 0.72], 0.86)
+        if not pos or pos.get("score", 0) < 0.86:
+            return None
+        return {"cx": pos["cx"], "cy": pos["cy"], "score": pos["score"]}
+
+    def _tap_pause_continue(self, dev, img=None):
+        img = img if img is not None else dev.cap()
+        it = self._pause_menu(img) if img is not None else None
+        if not it:
+            return False
+        dev.tap(it["cx"], it["cy"], "模板:继续(暂停菜单)")
+        return True
+
     def _in_battle(self, img):
         if self._on_prepare(img):
             return False
@@ -443,6 +461,10 @@ class ArenaTask(Task):
             if nav.in_main(img):
                 dev.log("恢复中止：已在主界面（竞技场已退出）")
                 return False
+            if self._tap_pause_continue(dev, img):
+                dev.log("恢复：出现暂停菜单 → 点「继续」回到战斗")
+                dev.sleep(1.5)
+                continue
             if nav.dismiss_exit_dialog(dev, img):
                 dev.sleep(1.0)
                 continue
@@ -1096,6 +1118,8 @@ class ArenaTask(Task):
         last_push = 0.0
         load_since = 0.0
         prepare_n = 0
+        prepare_since = 0.0        # 本次停在准备页的起始时间
+        last_prepare_tap = time.time()   # 上次点「战斗开始」的时间（限流）
         while time.time() < deadline:
             s = dev.cap()
             if s is None:
@@ -1106,48 +1130,61 @@ class ArenaTask(Task):
                 dev.sleep(1.2)
                 continue
             if self._on_prepare(s):
-                prepare_n += 1
-                # ★ 2026-12-06 熔断：连续 3 次停在准备页点「战斗开始」还没进战斗，
-                #   多半被配料弹窗/段位弹窗挡住或按钮没反应。先处理弹窗，
-                #   没有弹窗就按返回键回对手列表重进，不再无限连点。
-                if prepare_n >= 3:
-                    log("准备页连点 %d 次仍未进战斗 → 检查弹窗/回列表" % prepare_n)
-                    if self._warn_open(s):
-                        self._tap_warn_confirm(dev, s)
-                        dev.sleep(1.2)
-                        prepare_n = 0
-                        continue
-                    if self._rank_popup(s):
-                        rd = self._find_rank_click_done(s)
-                        if rd and rd["score"] >= 0.70:
-                            dev.tap(rd["cx"], rd["cy"], "模板:段位点击完成")
-                        else:
-                            self._tap_cont(dev, "段位弹窗推进")
-                        dev.sleep(1.2)
-                        prepare_n = 0
-                        continue
-                    log("准备页无弹窗却进不了战斗 → 按返回键回对手列表重进")
-                    dev.back()
-                    dev.sleep(1.2)
-                    prepare_n = 0
-                    if self._recover_to_list(dev, "准备页连点"):
-                        return True
+                # ★ 2026-12-08 用户：加载慢多一点「战斗开始」没事，但**绝不能按返回**。
+                #   点了返回会把已经进场的战斗弹出「继续/离开」暂停菜单，然后卡死。
+                if self._tap_pause_continue(dev, s):
+                    log("准备页出现暂停菜单（误触返回）→ 点「继续」")
+                    dev.sleep(1.5)
+                    prepare_since = 0.0
+                    last_prepare_tap = time.time()
                     continue
-                log("还在准备页 → 重新点「战斗开始」")
-                pimg = dev.cap()
-                pfs = self._find_fight_start(pimg) if pimg is not None else None
-                if pfs:
-                    log("准备页 → 点「战斗开始」(%s) @(%.3f,%.3f)"
-                        % (pfs["src"], pfs["cx"], pfs["cy"]))
-                    dev.tap(pfs["cx"], pfs["cy"], "模板:战斗开始")
-                else:
-                    log("准备页等待「战斗开始」按钮（可能 VS 过场）→ 1.5 秒后再看")
+                if not prepare_since:
+                    prepare_since = time.time()
+                    prepare_n = 0
+                prepare_n += 1
+                # 配料确认 / 段位弹窗依旧处理
+                if self._warn_open(s):
+                    self._tap_warn_confirm(dev, s)
+                    dev.sleep(1.2)
+                    prepare_since = 0.0
+                    continue
+                if self._rank_popup(s):
+                    rd = self._find_rank_click_done(s)
+                    if rd and rd["score"] >= 0.70:
+                        dev.tap(rd["cx"], rd["cy"], "模板:段位点击完成")
+                    else:
+                        self._tap_cont(dev, "段位弹窗推进")
+                    dev.sleep(1.2)
+                    prepare_since = 0.0
+                    continue
+                held = time.time() - prepare_since
+                # 每 4 秒补点一次「战斗开始」（加载慢就多点几下，但别按返回）
+                if time.time() - last_prepare_tap >= 4.0:
+                    last_prepare_tap = time.time()
+                    pfs = self._find_fight_start(s)
+                    if pfs:
+                        log("准备页 → 再点「战斗开始」(%s) @(%.3f,%.3f)（已等 %ds）"
+                            % (pfs["src"], pfs["cx"], pfs["cy"], held))
+                        dev.tap(pfs["cx"], pfs["cy"], "模板:战斗开始")
+                    else:
+                        log("准备页没看到「战斗开始」（可能 VS 过场）→ 继续等，不按返回")
+                if held > 45:
+                    log("准备页卡了 %d 秒仍没进战斗 → 不按返回（会弹暂停菜单），"
+                        "本轮先放弃，稍后重试" % int(held))
+                    dev.save_fail_shot("arena_prepare_stuck")
+                    return False
                 dev.sleep(1.5)
                 continue
             if self._in_battle(s):
                 if not battle_seen:
                     battle_seen = True
                     log("战斗进行中，只等结算（不做多余识别）…")
+                # 每隔几轮查一次：被误触返回弹出暂停菜单就点「继续」
+                if poll_n % 3 == 0 and self._tap_pause_continue(dev, s):
+                    log("战斗中出现暂停菜单 → 点「继续」恢复战斗")
+                    dev.sleep(1.5)
+                    continue
+                poll_n += 1
                 dev.sleep(1.2)
                 continue
             if self._tap_battle_tab_if_arena_main(dev, s):

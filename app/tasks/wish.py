@@ -21,6 +21,9 @@ MAX_ROUNDS = 30
 GREEN = 25
 GREEN_PIX = 60
 OVERLAY = 85
+# 每日宝箱皮肤模板（棕箱 / 红皇冠箱）。第三种粉紫皇冠箱模板对不上（实测 0.39~0.67），
+# 改由 _chest_blob 按「弹层中间最亮大块」定位，任何皮肤都能点开。
+CHEST_TPLS = ("wish_chest.png", "wish_chest_red.png")
 
 _DIGIT_NP = {k: np.array([[1 if ch == "1" else 0 for ch in row] for row in rows], np.int32)
              for k, rows in DIGIT_TPL.items()}
@@ -588,12 +591,59 @@ class WishTask(Task):
         ct = V.box_bright(img, [0.42, 0.42, 0.58, 0.62])
         return tl < 30 and br < 30 and card < 60 and ct > 60
 
+    def _chest_blob(self, img):
+        """弹层里「最亮最彩的中间大块」定位箱子，不依赖皮肤模板。
+
+        ★ 2026-12-08 实机：宝箱皮肤不止两种（棕箱 / 红皇冠箱 / 粉紫皇冠箱），
+          模板对第三种只有 0.61~0.67，低于阈值就整轮领不到。
+          弹层背景是纯黑遮罩，箱子必然是中间那块亮的、有颜色的大连通域，
+          所以按几何位置兜底，任何新皮肤都能点开。
+        """
+        h, w = img.shape[:2]
+        bx = [0.30, 0.18, 0.72, 0.92]
+        x0, y0 = int(bx[0] * w), int(bx[1] * h)
+        x1, y1 = int(bx[2] * w), int(bx[3] * h)
+        roi = img[y0:y1, x0:x1]
+        if roi.size == 0:
+            return None
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        s = hsv[:, :, 1].astype(np.int16)
+        v = hsv[:, :, 2].astype(np.int16)
+        mask = (((v > 80) & (s > 70)) | (v > 175)).astype(np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((11, 11), np.uint8))
+        ah, aw = roi.shape[:2]
+        need = 0.02 * ah * aw
+        n, _lab, stats, cents = cv2.connectedComponentsWithStats(mask, 8)
+        best = None
+        for i in range(1, n):
+            _x, _y, ww, hh, area = stats[i]
+            if area < need:
+                continue
+            ratio = area / float(ah * aw or 1)
+            if ratio > 0.55:
+                # 整屏都亮 → 不是黑遮罩弹层，宁可返回 None 也不盲点
+                return None
+            if not (0.45 <= ww / float(hh or 1) <= 2.0):
+                continue
+            cx, cy = cents[i]
+            nx, ny = (x0 + cx) / w, (y0 + cy) / h
+            d = ((nx - 0.50) ** 2 + (ny - 0.55) ** 2) ** 0.5
+            if d > 0.22:
+                continue
+            if best is None or d < best[0]:
+                best = (d, {"score": 0.99, "cx": nx, "cy": ny})
+        return best[1] if best else None
+
     def _chest_tpl(self, img):
-        """宝箱有两种外观：棕色普通箱 / 红色皇冠箱（溢出奖励）。都按模板定位。"""
-        for name in ("wish_chest.png", "wish_chest_red.png"):
-            p = V.find_tpl_pos(img, name, [0.33, 0.30, 0.67, 0.75], 0.75)
-            if p and p.get("score", 0) >= 0.75:
+        """宝箱外观有多种皮肤（棕箱 / 红皇冠 / 粉紫皇冠…）：
+        先按模板定位；模板都不中再按「弹层中间最亮大块」兜底。"""
+        for name in CHEST_TPLS:
+            p = V.find_tpl_pos(img, name, [0.33, 0.30, 0.67, 0.75], 0.72)
+            if p and p.get("score", 0) >= 0.72:
                 return name, p
+        b = self._chest_blob(img)
+        if b:
+            return "亮块定位", b
         return None, None
 
     def _clear_chest_view(self, dev, max_rounds=3):
@@ -607,9 +657,10 @@ class WishTask(Task):
             dev.log("检测到每日宝箱界面 → 点中间箱子打开")
             name, ch = self._chest_tpl(img)
             if ch is None:
-                dev.log("没认出宝箱位置（棕色/红色模板都未命中）→ 不点")
+                dev.log("没认出宝箱位置（模板+亮块定位都没命中）→ 不点")
+                dev.save_fail_shot("wish_chest_missing", img)
                 return opened
-            dev.tap(ch["cx"], ch["cy"], "模板:" + name)
+            dev.tap(ch["cx"], ch["cy"], "图色:宝箱(%s)" % name)
             opened = True
             dev.sleep(1.0)
             im2 = dev.cap()
@@ -709,6 +760,7 @@ class WishTask(Task):
             if not opened:
                 # 没点开箱子：按钮可能被别的东西盖住，别再重复点
                 log("宝箱弹层没认出来 → 本轮停止领取，不重复点按钮")
+                dev.save_fail_shot("wish_chest_stuck")
                 return
             for _ in range(2):
                 im = dev.cap()
@@ -718,6 +770,7 @@ class WishTask(Task):
                 if not acted:
                     # ★ 2026-12-05 用户：不要盲点。认不出「点击继续」就不点
                     dev.log("宝箱结算层认不出「点击继续」→ 不点")
+                    dev.save_fail_shot("wish_chest_settle", im)
                 dev.sleep(1.8)
             # 不用 settle_done：它认不出许愿树页会一路按返回，把面板关掉
             self._dismiss_overlay(dev)

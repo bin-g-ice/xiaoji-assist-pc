@@ -148,7 +148,17 @@ def _pick_assets(data, cfg):
     for a in data.get("assets") or []:
         name = (a.get("name") or "")
         low = name.lower()
-        item = {"name": name, "url": a.get("browser_download_url") or "",
+        browser = a.get("browser_download_url") or ""
+        api_url = a.get("url") or ""
+        # github.com 在国内常被阻断；Release 附件的 API 下载端点走
+        # api.github.com → release-assets.githubusercontent.com，实测可达。
+        # 只有 GitHub 附件换成 API 地址，gitee/http 源保持原样。
+        url = browser
+        if ((cfg.get("provider") or "").lower() == "github"
+                and api_url.startswith("https://api.github.com/")
+                and "/releases/assets/" in api_url):
+            url = api_url
+        item = {"name": name, "url": url, "browser_url": browser,
                 "size": int(a.get("size") or 0), "sha256": _asset_sha(a)}
         if low.startswith("manifest_") and low.endswith(".json"):
             manifest = item
@@ -211,8 +221,13 @@ def fetch_latest(cfg=None):
     page = data.get("html_url") or ""
     full, manifest, delta, patch = _pick_assets(data, cfg)
     if not full:
-        raise RuntimeError("这个版本没有匹配 %s 的更新包附件"
-                           % (cfg.get("asset_pattern") or "*.zip"))
+        # 允许只发增量三件套（小改动不必重传 160MB 全量包）：
+        # 有 manifest + delta + patch 就能走增量，prepare_delta 会校验版本/exe 哈希。
+        if not (manifest and delta and patch):
+            raise RuntimeError("这个版本没有匹配的更新包附件（全量包或增量三件套）")
+        return {"version": ver, "notes": notes, "url": "", "sha256": "",
+                "size": 0, "page": page, "parts": [],
+                "manifest": manifest, "delta": delta, "patch": patch}
     first = full[0]
     return {"version": ver, "notes": notes,
             "url": first["url"],
@@ -265,8 +280,11 @@ def download(url, dst, progress=None, cfg=None, timeout=30, retries=2):
             for attempt in range(retries + 1):
                 part = dst + ".part"
                 try:
-                    req = urllib.request.Request(
-                        cand, headers={"User-Agent": UA, "Accept": "*/*"})
+                    hdr = {"User-Agent": UA, "Accept": "*/*"}
+                    # GitHub 要求这个 Accept 才把附件当二进制流返回
+                    if "/releases/assets/" in cand and "api.github.com" in cand:
+                        hdr["Accept"] = "application/octet-stream"
+                    req = urllib.request.Request(cand, headers=hdr)
                     with _opener(insecure).open(req, timeout=timeout) as r:
                         total = int(r.headers.get("Content-Length") or 0)
                         done = 0

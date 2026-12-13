@@ -406,6 +406,13 @@ def dismiss_exit_dialog(dev, img, log=None):
 
 
 def story_open(img):
+    # ★ 2026-12-08：主界面底部提示条会被 OCR 读成「读取中」，但主地图四周很亮；
+    # 真剧情/加载页四周是暗遮罩。没有暗遮罩就不是剧情页，别再空转「没认出点击继续」。
+    if in_main_fast(img) is True:
+        return False
+    if V.box_bright(img, [0.0, 0.0, 0.12, 0.12]) > 75 or \
+            V.box_bright(img, [0.88, 0.0, 1.0, 0.12]) > 75:
+        return False
     try:
         loading = False
         for it in ocr.read_text(img):
@@ -1140,6 +1147,15 @@ def back_to_main(dev, max_tries=8, log=None):
                 return True
             if dismiss_exit_dialog(dev, late, log):
                 continue
+        # ★ 2026-12-08：开采矿脉 / 矿山战斗 / 活动页这类深层面板，右上角有蓝色圆形 X，
+        # 但不在旧搜索框 [0.82,0.04,0.98,0.18] 里 → 一路认不出、按返回 8 次也出不来。
+        # 实测 btn_close_x.png 在 [0.75,0,1,0.30] 命中 0.86，点它就走。
+        xp = V.find_tpl_pos(img, "btn_close_x.png", [0.75, 0.0, 1.0, 0.30], 0.80)
+        if xp.get("score", 0) >= 0.80:
+            log("深层面板右上 X → 点它关闭")
+            dev.tap(xp["cx"], xp["cy"], "模板:深层面板X")
+            dev.sleep(1.0)
+            continue
         log("认不出当前界面 → 按返回键 (%d/%d)" % (i + 1, max_tries))
         dev.back()
         dev.sleep(1.2)

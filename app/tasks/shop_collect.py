@@ -928,28 +928,34 @@ class BeadsCollector:
                 return im
         return None
 
+    def _dismiss_tip(self):
+        """关掉「物品提示层」：模板在贝艺廊会误命中货架按钮（实测 0.755 的假 X），
+        分低时一律点配置里的 tap_outside，不能点那个假 X。"""
+        out = self.B.get("tap_outside", [0.05, 0.30])
+        self.dev.tap(out[0], out[1], "图色:关物品提示")
+        self.dev.sleep(0.25)
+
     def _close_detail(self):
         """关详情弹窗，并确认真的关掉（不关会让后续格子全点在弹窗上）。"""
         for _ in range(2):
             im = self.dev.cap()
             if im is None:
                 return
-            if self._buy_green(im) < 20:
-                return              # 已经没有购买按钮 = 弹窗关掉了
+            if self._buy_green(im) < 20 and _popup_open(im) is False:
+                return              # 已经没有购买按钮/遮罩 = 弹窗关掉了
             xp = find_tpl_pos(im, "parrot_detail_x.png", self.DETAIL_X_BOX, 0.70)
-            if xp["score"] >= 0.70:
+            if xp["score"] >= 0.85:
                 self.dev.tap(xp["cx"], xp["cy"], "模板:parrot_detail_x")
             else:
-                # 模板没命中就用固定坐标兜底（详情 X 恒在弹窗右上角）
-                self.dev.tap(0.700, 0.207, "图色:详情X")
+                self._dismiss_tip()
             self.dev.sleep(0.35)
 
     def _close_at(self, xp):
-        if xp and xp.get("score", 0) >= 0.70:
+        if xp and xp.get("score", 0) >= 0.85:
             self.dev.tap(xp["cx"], xp["cy"], "模板:parrot_detail_x")
             self.dev.sleep(0.22)
             return
-        self._close_detail()
+        self._dismiss_tip()
 
     def _tap_max(self):
         im = self.dev.cap()
@@ -1064,6 +1070,9 @@ class BeadsCollector:
                 else:
                     self.dev.save_fail_shot("beads_cell_missing", gi)
                     self.log("  格子 (%.3f,%.3f) 点不开，跳过" % (cx, cy))
+                # ★ 2026-12-08：失败时提示层不关，后面每一格都点在提示层上，
+                # 一次跑出 27 张 beads_cell_missing。必须当场关掉再继续。
+                self._dismiss_tip()
             return None
         self.dev.sleep(0.30)   # 等弹窗动画收尾再截图裁图标
         im = self.dev.cap()
@@ -1119,6 +1128,7 @@ class BeadsCollector:
             if gi is not None:
                 self.dev.save_fail_shot("beads_big_missing", gi)
             self.log("  高级灵魂石大格点不开，跳过")
+            self._dismiss_tip()   # 提示层不关会连带后面 6 格全废
             return None
         im = self.dev.cap()
         if im is None:

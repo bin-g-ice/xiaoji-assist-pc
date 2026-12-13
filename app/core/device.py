@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """设备上下文：截图缓存 / 点击（带轻量证据门禁）/ 失败截图 / 日志。"""
 import os
+import re
 import shutil
 import threading
 import time
@@ -11,6 +12,14 @@ from . import mumusdk
 from .adb import Adb, GAME_PKG
 from .paths import BASE_DIR, DATA_DIR, FAILS_DIR, STEP_DIR
 from .vision import imwrite_unicode
+
+# 「认不出界面」类日志关键词：命中就自动存一张现场截图
+# （见 Device._shot_unrecognized，全任务统一兜底）
+UI_UNRECOG = ("认不出", "没认出", "未命中", "识别不到", "对不上",
+              "不在主界面", "没找到", "找不到")
+# 这些是「没认出 A，但已经用 B 兜底成功/正常空状态」，不是卡死，别刷截图
+UI_SOFT = ("模板命中", "OCR", "不盲点", "跳过", "没有可领", "继续等",
+           "固定点", "拖动", "→ 点", "→ OCR")
 
 
 class Stopped(BaseException):
@@ -50,6 +59,32 @@ class Device:
                 self.logger(msg)
             except Exception:
                 pass
+        try:
+            self._shot_unrecognized(msg)
+        except Exception:
+            pass
+
+    def _shot_unrecognized(self, msg):
+        """★ 2026-12-08 用户：所有「认不出界面」的分支都必须留失败截图。
+
+        统一在 log 层兜底：任务里任何一句「认不出…/没认出…/未命中…」的日志
+        都会自动存一张现场截图，不用逐个分支去加 save_fail_shot，
+        以后新写的分支只要日志这么说也自动有图。
+        同一句（数字归一后）5 分钟内只存一张，避免刷屏。
+        """
+        if not msg:
+            return
+        head = msg[2:] if msg.startswith(("  ", "→ ")) else msg
+        # 自己存图的那两条日志里带着目录名（"认不出界面-…"），必须排除，否则无限递归
+        if head.startswith("已保存现场截图") or head.startswith("现场截图保存失败"):
+            return
+        if not any(k in head for k in UI_UNRECOG):
+            return
+        if any(k in head for k in UI_SOFT):
+            return
+        key = re.sub(r"\d+", "#", head).replace("/", "_").replace("\\", "_")
+        key = key.strip().replace(" ", "")[:16]
+        self.save_fail_shot("认不出界面-%s" % key)
 
     def set_serial(self, serial):
         """只换连接目标端口（逻辑账号/日志目录不变）。"""
