@@ -137,9 +137,51 @@ class TrainTask(Task):
             return False
         return V.find_tpl(im, "train_ticket_btn.png", [0.20, 0.70, 0.80, 1.0], 0.72) >= 0.72
 
+    # ★ 2026-12-15：月卡券详情页误点「立即购买」防护（PC/手机版同步）。
+    #   用户实机截图：本该点中间的黄色「使用券」，落点偏右点到绿色「立即购买」，
+    #   弹出「必需花费 3272 个水晶。确定要支付吗？」的二次确认框。
+    #   铁律：① 任何购买/支付确认弹窗一律不点购买，改为点取消并返回 False；
+    #        ② 「使用券」的点击落点必须在左侧按钮区（x<=USE_X_MAX），右侧购买区永不点。
+    USE_X_MAX = 0.62
+    PAY_WORDS = ("立即支付", "立即购买", "确定要支付", "必需花费", "必须花费",
+                 "是否花费", "支付吗", "确定支付", "花费水晶", "购买确认")
+
+    def _is_pay_dialog(self, img):
+        """购买/支付确认弹窗？命中就绝不能点购买区，只能取消。"""
+        try:
+            for it in ocr.read_text(img):
+                t = re.sub(r"\s+", "", str(it.get("text") or ""))
+                if any(w in t for w in self.PAY_WORDS):
+                    return True
+        except Exception:
+            pass
+        return False
+
     def _detail_use_ticket(self, dev, img):
         log = dev.log
+        # ★ 购买确认弹窗：先取消，绝不继续找「使用」按钮（防误点花水晶）
+        if self._is_pay_dialog(img):
+            log("检测到购买/支付确认弹窗 → 不点购买，点「取消」关闭")
+            cancel = None
+            try:
+                for it in ocr.read_text(img):
+                    if "取消" in str(it.get("text") or ""):
+                        cancel = it
+                        break
+            except Exception:
+                pass
+            if cancel:
+                dev.tap(cancel["cx"], cancel["cy"], "OCR:购买确认弹窗取消")
+            else:
+                dev.back()
+            dev.sleep(1.0)
+            dev.save_fail_shot("train_pay_dialog_blocked")
+            return False
         tp0 = V.find_tpl_pos(img, "train_ticket_btn.png", [0.20, 0.70, 0.80, 1.0], 0.72)
+        if tp0["score"] >= 0.72 and tp0["cx"] > self.USE_X_MAX:
+            # ★ 落点跑到右侧 = 命中了购买按钮而非使用券，绝不点
+            log("月卡券模板落点 x=%.3f 在右侧购买区 → 不点" % tp0["cx"])
+            tp0 = {"score": 0, "cx": 0, "cy": 0}
         if tp0["score"] >= 0.72:
             log("物品详情页 → 点黄色「使用月卡券」(模板 %.2f) @(%.3f,%.3f)"
                 % (tp0["score"], tp0["cx"], tp0["cy"]))
@@ -161,16 +203,18 @@ class TrainTask(Task):
             pass
         if is_detail0:
             # ★ 2026-12-05 用户：不要盲点。黄色「使用月卡券」先认模板，认不出就不点
+            # ★ 2026-12-15：模板落点也必须在左侧按钮区（x<=USE_X_MAX），右侧是购买，永不点
             u0 = None
-            for nm, bx, th in (("train_use_btn.png", [0.34, 0.72, 0.58, 0.88], 0.78),
-                               ("train_use_btn2.png", [0.34, 0.72, 0.58, 0.88], 0.78)):
-                u0 = V.find_tpl_pos(img, nm, bx, th)
-                if u0["score"] >= th:
-                    log("物品详情页 → 模板命中「使用月卡券」(%s %.2f)" % (nm, u0["score"]))
+            for nm, bx, th in (("train_use_btn.png", [0.28, 0.72, 0.62, 0.92], 0.78),
+                               ("train_use_btn2.png", [0.28, 0.72, 0.62, 0.92], 0.78)):
+                cand = V.find_tpl_pos(img, nm, bx, th)
+                if cand["score"] >= th and cand["cx"] <= self.USE_X_MAX:
+                    u0 = cand
+                    log("物品详情页 → 模板命中「使用月卡券」(%s %.2f) @(%.3f,%.3f)"
+                        % (nm, u0["score"], u0["cx"], u0["cy"]))
                     break
-                u0 = None
             if not u0:
-                log("物品详情页没认出「使用月卡券」按钮 → 不点")
+                log("物品详情页没认出左侧「使用月卡券」按钮（或落点在右侧购买区）→ 不点")
                 return False
             dev.tap(u0["cx"], u0["cy"], "模板:列车详情页用月卡券")
             dev.sleep(1.3)
@@ -187,7 +231,9 @@ class TrainTask(Task):
                 t = it["text"]
                 if "立即购买" in t or "持有数量" in t:
                     is_detail = True
-                if "月卡" in t:
+                # ★ 2026-12-15：必须同时有「月卡」和「使用」语义，且落点在左侧按钮区；
+                #   仅含「月卡」二字（如购买弹窗的月卡商品名）不再当使用按钮点。
+                if "月卡" in t and "使用" in t and it["cx"] <= self.USE_X_MAX:
                     use_pt = it
                 if "取消" in t:
                     cancel_pt = it
@@ -196,7 +242,7 @@ class TrainTask(Task):
         if not is_detail and not use_pt:
             return False
         if use_pt:
-            log("物品详情页 → 点文字「使用月卡券」@(%.3f,%.3f)" % (use_pt["cx"], use_pt["cy"]))
+            log("物品详情页 → 点左侧文字「使用月卡券」@(%.3f,%.3f)" % (use_pt["cx"], use_pt["cy"]))
             dev.tap(use_pt["cx"], use_pt["cy"], "OCR:列车详情页用月卡券")
             dev.sleep(1.4)
             return True
@@ -641,12 +687,35 @@ class TrainTask(Task):
                         % (use["score"], use.get("tpl", ""), use["cx"], use["cy"]))
                     dev.tap(use["cx"], use["cy"], "模板:月卡交货券使用")
                     short_tok = None
+                    # ★ 2026-12-15：点「使用」后可能直接弹「必须花费N颗水晶/立即购买」确认框。
+                    #   此时弹窗白字会被 _scan_no_green_car 误当缺货数字，点下去=误点购买。
+                    #   每一帧先拦截购买弹窗：取消 + 存证 + 本轮停止用券。
+                    pay_blocked = False
                     for s_try in range(3):
                         dev.sleep(1.0 if s_try == 0 else 0.9)
                         im2 = dev.cap()
                         if im2 is None:
                             break
+                        if self._is_pay_dialog(im2):
+                            log("月卡券：点「使用」后弹出购买确认框 → 取消，本轮停止用券（绝不点购买）")
+                            dev.save_fail_shot("train_pay_after_use", im2)
+                            # 点弹窗自己的「取消」，不用返回键（返回可能关掉整个界面）
+                            try:
+                                for it in ocr.read_text(im2):
+                                    if "取消" in str(it.get("text") or ""):
+                                        dev.tap(it["cx"], it["cy"], "OCR:购买确认取消")
+                                        break
+                                else:
+                                    dev.back()
+                            except Exception:
+                                dev.back()
+                            dev.sleep(1.0)
+                            pay_blocked = True
+                            skip_use = True
+                            break
                         short_tok = self._find_shortage_token(dev, im2, True)
+                    if pay_blocked:
+                        continue
                     if short_tok:
                         short_key = "%.2f,%.2f" % (short_tok["cx"], short_tok["cy"])
                         if short_key == last_short_key:
