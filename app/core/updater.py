@@ -24,6 +24,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 
@@ -255,16 +256,20 @@ def fetch_latest(cfg=None):
         # 有 manifest + delta + patch 就能走增量，prepare_delta 会校验版本/exe 哈希。
         if not (manifest and delta and patch):
             raise RuntimeError("这个版本没有匹配的更新包附件（全量包或增量三件套）")
-        return {"version": ver, "notes": notes, "url": "", "sha256": "",
-                "size": 0, "page": page, "parts": [],
-                "manifest": manifest, "delta": delta, "patch": patch}
+        out = {"version": ver, "notes": notes, "url": "", "sha256": "",
+               "size": 0, "page": page, "parts": [],
+               "manifest": manifest, "delta": delta, "patch": patch}
+        _register_cdn(out, ver, cfg)
+        return out
     first = full[0]
-    return {"version": ver, "notes": notes,
-            "url": first["url"],
-            "sha256": "" if len(full) > 1 else first["sha256"],
-            "size": sum(p["size"] for p in full),
-            "page": page, "parts": full,
-            "manifest": manifest, "delta": delta, "patch": patch}
+    out = {"version": ver, "notes": notes,
+           "url": first["url"],
+           "sha256": "" if len(full) > 1 else first["sha256"],
+           "size": sum(p["size"] for p in full),
+           "page": page, "parts": full,
+           "manifest": manifest, "delta": delta, "patch": patch}
+    _register_cdn(out, ver, cfg)
+    return out
 
 
 # ---------------------------------------------------------------- 下载
@@ -277,10 +282,54 @@ def _safe_url(u):
         return u
 
 
+# fetch_latest 时建立：原始 asset URL（已 _safe_url）→ jsDelivr CDN URL。
+# 用映射表而不是现场拼，因为 patch/delta 的本地文件名（exe.bsdiff/changed.zip）
+# 与 CDN 仓库里的资产名不一致，必须以 Release asset 名为准。
+_CDN_URL_MAP = {}
+
+
+def _cdn_url_for(asset_name, version, cfg):
+    """按 Release asset 名 + 版本生成 jsDelivr CDN 地址；未配置则返回空。"""
+    cdn_base = str(cfg.get("cdn_base") or "").strip()
+    if not cdn_base or not asset_name or not version:
+        return ""
+    return cdn_base.rstrip("/") + "@" + version + "/" + _safe_url(asset_name)
+
+
+def _register_cdn(info, version, cfg):
+    """把本次 Release 的各个附件登记进 CDN 映射表。"""
+    _CDN_URL_MAP.clear()
+    if not str(cfg.get("cdn_base") or "").strip():
+        return
+    if not cfg.get("cdn_tag_from_release", True):
+        return
+    groups = {
+        "full": info.get("parts") or [],
+        "manifest": [info.get("manifest")],
+        "delta": [info.get("delta")],
+        "patch": [info.get("patch")],
+    }
+    for key in ("full", "manifest", "delta", "patch"):
+        for it in groups[key]:
+            if not it or not it.get("url") or not it.get("name"):
+                continue
+            cdn = _cdn_url_for(it["name"], version, cfg)
+            if cdn:
+                _CDN_URL_MAP[_safe_url(it["url"])] = cdn
+
+
 def _candidates(url, cfg):
-    """原地址 + 镜像前缀。镜像只在原地址失败时用。"""
+    """jsDelivr CDN 优先 → 原地址 → 镜像前缀兜底。
+
+    CDN 地址来自 fetch_latest 建立的映射表（按 Release asset 名精确对应），
+    取不到就退回原来的下载链路，不影响 Gitee / http 源。
+    """
     url = _safe_url(url)
-    out = [url]
+    out = []
+    cdn = _CDN_URL_MAP.get(url)
+    if cdn:
+        out.append(cdn)
+    out.append(url)
     for m in cfg.get("mirrors") or []:
         m = str(m or "").strip()
         if not m:

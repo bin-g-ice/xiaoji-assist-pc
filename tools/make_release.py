@@ -216,6 +216,35 @@ def make_delta(dist_dir, base_dir, version, base_version, out_dir):
     return ups, manifest
 
 
+def make_core_zip(dist_dir, delta_files, manifest, version, out_dir):
+    """CDN 专用精简全量包：exe + 本版相对基线变化的文件，控制 < 20MB。
+
+    jsDelivr 单文件上限 20MB，170MB 完整包放不上去。哈希不匹配（exe 被改过）
+    的设备无法用 bsdiff 补丁，必须下一份新 exe；这个精简包只给那些设备用，
+    正常设备仍走 0.5MB 增量。文件名与 Release 全量包一致，便于 CDN 映射。
+    """
+    name = "xiaoji_v%s_win64.zip" % version
+    dst = os.path.join(out_dir, "cdn", name)
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    if os.path.exists(dst):
+        os.remove(dst)
+    changed = ((manifest or {}).get("exe") or {}).get("changed") or []
+    n = 0
+    with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+        z.write(os.path.join(dist_dir, EXE), EXE)
+        n += 1
+        for rel in changed:
+            p = os.path.join(dist_dir, rel.replace("/", os.sep))
+            if os.path.exists(p):
+                z.write(p, rel.replace(os.sep, "/"))
+                n += 1
+    size = os.path.getsize(dst)
+    print("[cdn] 精简全量包 %s（%d 文件，%.2f MB）" % (name, n, size / 1048576.0))
+    if size > 19 * 1024 * 1024:
+        print("[cdn] 警告：超过 19MB，jsDelivr 单文件上限 20MB，可能上传后无法加速")
+    return name, dst, size
+
+
 _UA = "xiaoji-release/1.0"
 
 
@@ -369,6 +398,56 @@ def cmd_upload_gitee(upload_files, version, notes):
             print("[release] 附件 %s 上传失败：%s" % (fname, e))
 
 
+def cmd_sync_cdn(upload_files, version, token, cdn_repo, work_dir=None):
+    """把精简包 + 增量三件套同步到 CDN 仓库并打 tag v<version>。
+
+    用 git clone / commit / tag / push，token 只放在进程参数里不落盘。
+    jsDelivr 通过 @tag 取文件，tag 必须和 GitHub Release 的 tag 一致。
+    """
+    import tempfile
+    tmp = work_dir or os.path.join(tempfile.gettempdir(), "xiaoji_cdn_sync")
+    url = "https://%s@github.com/%s.git" % (token, cdn_repo)
+    tag = "v" + version
+
+    if os.path.isdir(os.path.join(tmp, ".git")):
+        subprocess.check_call(["git", "fetch", "origin"], cwd=tmp,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.check_call(["git", "reset", "--hard", "origin/main"], cwd=tmp,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        shutil.rmtree(tmp, ignore_errors=True)
+        subprocess.check_call(["git", "clone", url, tmp],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    # 清掉仓库里旧版本的包，只保留 README 和本版本文件
+    for fn in os.listdir(tmp):
+        if fn.startswith("."):
+            continue
+        if fn.lower() == "readme.md":
+            continue
+        p = os.path.join(tmp, fn)
+        shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
+
+    for fname, fpath in upload_files:
+        shutil.copy2(fpath, os.path.join(tmp, fname))
+        print("[cdn]   %s（%.2f MB）" % (fname, os.path.getsize(fpath) / 1048576.0))
+
+    env = os.environ.copy()
+    env["GIT_AUTHOR_NAME"] = env["GIT_COMMITTER_NAME"] = "bin-g-ice"
+    env["GIT_AUTHOR_EMAIL"] = env["GIT_COMMITTER_EMAIL"] = "bin-g-ice@users.noreply.github.com"
+    subprocess.check_call(["git", "add", "-A"], cwd=tmp, env=env)
+    # 没有变化时 commit 会返回非零，忽略
+    subprocess.call(["git", "commit", "-m", "CDN assets for " + tag], cwd=tmp, env=env,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.check_call(["git", "tag", "-f", tag], cwd=tmp, env=env)
+    subprocess.check_call(["git", "push", "-f", "origin", "main"], cwd=tmp, env=env,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.check_call(["git", "push", "-f", "origin", tag], cwd=tmp, env=env,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print("[cdn] ✓ 已同步 %s → %s@%s" % (tag, cdn_repo, tag))
+    return True
+
+
 def cmd_upload(upload_files, version, notes):
     """按 res/update.json 的 provider 选上传通道。"""
     with open(os.path.join(ROOT, "res", "update.json"), "r", encoding="utf-8") as f:
@@ -441,8 +520,30 @@ def main():
         delta_files, manifest = make_delta(dist, _cfg["base_dir"], ver, base_ver, out_dir)
 
     uploads = [(p[0], p[1]) for p in parts] + delta_files
+
+    # CDN 同步：精简全量包 + 增量三件套 → xiaoji-cdn 仓库 @v<version>，
+    # jsDelivr 大站加速下载。只在配了 cdn_repo 且有增量基线时做。
+    cdn_files = []
+    cdn_repo = str(_cfg.get("cdn_repo") or "").strip()
+    if cdn_repo and delta_files:
+        core_name, core_path, core_size = make_core_zip(
+            dist, delta_files, manifest, ver, out_dir)
+        cdn_files = [(core_name, core_path)] + delta_files
+        print("[cdn] 待同步 %d 个文件（%.2f MB）→ %s@v%s"
+              % (len(cdn_files), sum(os.path.getsize(p) for _, p in cdn_files) / 1048576.0,
+                 cdn_repo, ver))
+
     if a.upload:
         cmd_upload(uploads, ver, info["notes"])
+        if cdn_files:
+            token = (os.environ.get("GITHUB_TOKEN") or "").strip()
+            if not token:
+                print("[cdn] 无 GITHUB_TOKEN，跳过 CDN 同步")
+            else:
+                try:
+                    cmd_sync_cdn(cdn_files, ver, token, cdn_repo)
+                except Exception as e:
+                    print("[cdn] 同步失败（不影响 Release）：%s" % e)
     else:
         print("""
 下一步（二选一）：
