@@ -869,7 +869,8 @@ class InstanceRunner:
             t0 = time.time()
             try:
                 if task.key == "arena":
-                    ok = bool(task.run(self.dev, max_battles=remain))
+                    # 单项刷场对齐手机版：不读票数、票完买 1 张继续、失败重试不自己退出
+                    ok = bool(task.run(self.dev, max_battles=remain, solo=True))
                     done += int(getattr(task, "battles_done", 0) or 0)
                 else:
                     ok = bool(task.run(self.dev))

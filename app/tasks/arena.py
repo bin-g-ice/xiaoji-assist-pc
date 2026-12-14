@@ -1330,9 +1330,84 @@ class ArenaTask(Task):
             log("退出竞技场后仍没回主界面，保存现场")
             dev.save_fail_shot("arena_leave")
 
+    # ---------------- 单项刷场（对齐手机版 runSolo）----------------
+    def _run_solo(self, dev, max_battles=0):
+        """单项功能：整轮留在竞技场反复打，不读票数；票完买 1 张继续。
+
+        与手机版 功能/竞技场.js 的 runSolo 同款语义：
+          · 不读门票剩余（少一次 OCR，也不会因为读不出/读到 0 就收工）
+          · 票用完在「补充入场券」弹窗买 1 张（100 紫币）继续
+          · 买票失败/没票/本场没打完/赛季结算 → 等待重试，绝不自己退出
+          · 达到 max_battles 局（0=不限）才停，结束留在当前界面不按返回
+        """
+        log = dev.log
+        self.battles_done = 0
+        self._refreshed_once = False
+        self._settle_season = False
+        limit = int(max_battles) if max_battles and int(max_battles) > 0 else 9999
+
+        enter_n = 0
+        while not self._enter(dev):
+            enter_n += 1
+            log("进竞技场失败（第 %d 次）→ 等 5 秒重进，不结束刷场" % enter_n)
+            dev.sleep(5.0)
+        log("单项·竞技场刷场：目标 %s，打法 %s（不读票数，票完买 1 张，失败自动重试不停）"
+            % (("%d 局" % limit) if max_battles and int(max_battles) > 0 else "不限",
+               "只打高杯" if settings.get("arena_mode", "all") == "higher" else "全部打"))
+
+        mode = settings.get("arena_mode", "all")
+        n = 0
+        fail_n = 0
+        noticket_n = 0
+        while n < limit:
+            fr = self._fight(dev, mode, buy_ticket=True)
+            if fr == "noticket_fail":
+                noticket_n += 1
+                wait_s = min(30, 5 * noticket_n)
+                log("买票失败（第 %d 次）→ 等 %d 秒后重试（不做退出动作）"
+                    % (noticket_n, wait_s))
+                dev.sleep(wait_s)
+                continue
+            if fr == "noticket":
+                noticket_n += 1
+                log("连续没票（第 %d 次）→ 等 2 秒重试（不做退出动作）" % noticket_n)
+                dev.sleep(2.0)
+                continue
+            if fr == "main":
+                log("已回主界面 → 重新进入竞技场继续刷场（不结束）")
+                if not self._enter(dev):
+                    dev.sleep(3.0)
+                continue
+            if not fr:
+                fail_n += 1
+                if self._settle_season:
+                    self._settle_season = False
+                    log("竞技场赛季结算中 → 等 60 秒再看（不结束刷场）")
+                    dev.sleep(60.0)
+                    continue
+                log("本场没打完（第 %d 次）→ 等 3 秒，游戏会自己回列表（不做退出动作）"
+                    % fail_n)
+                dev.sleep(3.0)
+                continue
+            fail_n = 0
+            noticket_n = 0
+            n += 1
+            log("已打 %d%s 局" % (n, ("/%d" % limit)
+                                  if max_battles and int(max_battles) > 0 else ""))
+            dev.sleep(0.25)
+
+        self.battles_done = n
+        log("单项·竞技场刷场结束，共打 %d 局（留在当前界面，不退出）" % n)
+        return n > 0
+
     # ---------------- 主流程 ----------------
-    def run(self, dev, max_battles=0):
-        """max_battles>0 时限局数（单项功能「竞技场刷场」用），0 = 清完票为止。"""
+    def run(self, dev, max_battles=0, solo=False):
+        """max_battles>0 时限局数（单项功能「竞技场刷场」用），0 = 清完票为止。
+
+        solo=True 走手机版同款单项刷场：不读票、票完买 1 张、失败重试不停。
+        """
+        if solo:
+            return self._run_solo(dev, max_battles)
         log = dev.log
         self.battles_done = 0
         self._refreshed_once = False
