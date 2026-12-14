@@ -35,5 +35,6 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    uac_admin=True,
     icon=['D:/自动化设计/07-饼干人王国/小鸡辅助-PC/installer/app.ico'],
 )

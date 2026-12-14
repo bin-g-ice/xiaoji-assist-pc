@@ -36,6 +36,7 @@ def main():
         "--clean",
         "--onefile",
         "--windowed",
+        "--uac-admin",          # 请求管理员权限：旧版若以管理员运行，普通权限 taskkill 杀不掉会卡死
         "--icon", ICON,
         "--distpath", distpath,
         "--workpath", os.path.join(HERE, "build"),

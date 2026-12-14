@@ -10,6 +10,7 @@ import os
 import shutil
 import sys
 import threading
+import time
 import tkinter as tk
 from ctypes import wintypes
 from datetime import datetime
@@ -195,14 +196,57 @@ def _scan_installed():
     return hits
 
 
-def _stop_running():
-    """覆盖更新前先结束正在运行的旧版本，否则 exe 被占用会复制失败。"""
+def _proc_alive():
+    """旧版本是否还在运行（tasklist 查镜像名，不依赖 psutil）。"""
+    import subprocess
     try:
-        import subprocess
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq " + EXE_NAME],
+                             capture_output=True, text=True,
+                             creationflags=0x08000000, timeout=8)
+        return EXE_NAME.lower() in (out.stdout or "").lower()
+    except Exception:
+        return False
+
+
+def _stop_running():
+    """覆盖更新前结束正在运行的旧版本。
+
+    旧版若以管理员权限运行，普通权限的 taskkill 会静默失败；此时必须明确报错
+    让用户手动关，绝不能继续复制被占用的 exe（否则界面一直卡在进度条）。
+    """
+    import subprocess
+    import time
+    if not _proc_alive():
+        return
+    # 1) 常规强杀
+    try:
         subprocess.run(["taskkill", "/F", "/IM", EXE_NAME], capture_output=True,
-                       creationflags=0x08000000, timeout=20)
+                       creationflags=0x08000000, timeout=12)
     except Exception:
         pass
+    for _ in range(20):                      # 最多等 10 秒
+        if not _proc_alive():
+            return
+        time.sleep(0.5)
+    # 2) 兜底：wmic / PowerShell（权限够时有效）
+    for cmd in (
+        ["wmic", "process", "where", "name='%s'" % EXE_NAME, "delete"],
+        ["powershell", "-NoProfile", "-Command",
+         "Stop-Process -Name '%s' -Force -ErrorAction SilentlyContinue"
+         % EXE_NAME[:-4]],
+    ):
+        try:
+            subprocess.run(cmd, capture_output=True,
+                           creationflags=0x08000000, timeout=12)
+        except Exception:
+            pass
+        for _ in range(8):
+            if not _proc_alive():
+                return
+            time.sleep(0.5)
+    raise RuntimeError(
+        "无法自动关闭正在运行的旧版本「%s」（可能是它以管理员身份运行）。"
+        "请先在任务管理器里手动结束该进程，再点「覆盖更新」。" % EXE_NAME)
 
 
 def install(target, migrate=True, shortcut=True, result_file=None, progress=None):
@@ -217,6 +261,19 @@ def install(target, migrate=True, shortcut=True, result_file=None, progress=None
     upgrading = os.path.isfile(os.path.join(target, EXE_NAME))
     if upgrading:
         _stop_running()          # 旧版本可能正在跑，先结束再覆盖
+        # 进程没了但文件仍可能被杀毒/句柄占用：提前探测，失败就明确报错，
+        # 不要等复制到 exe 时静默卡死。
+        probe = os.path.join(target, EXE_NAME)
+        for _ in range(10):
+            try:
+                with open(probe, "r+b"):
+                    pass
+                break
+            except PermissionError:
+                time.sleep(0.5)
+        else:
+            raise RuntimeError(
+                "旧版本程序文件仍被占用，请关闭杀毒软件或重启电脑后再点「覆盖更新」。")
     os.makedirs(target, exist_ok=True)
     _copy_tree(src, target, progress, _tree_size(src))
 
