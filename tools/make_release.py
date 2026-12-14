@@ -477,6 +477,8 @@ def main():
                     help="上一版本的打包目录（生成增量补丁用，如 D:/.../dist_1260/小鸡辅助）")
     ap.add_argument("--base-version", default="",
                     help="上一版本号（如 1.5.9）；不填则读 res/update.json 的 base_version")
+    ap.add_argument("--with-full", action="store_true",
+                    help="同时上传 169MB 完整全量包（_full.zip，仅手工兜底用，通常不需要）")
     a = ap.parse_args()
 
     with open(os.path.join(ROOT, "res", "update.json"), "r", encoding="utf-8") as f:
@@ -519,19 +521,38 @@ def main():
     elif base_ver and _cfg.get("base_dir"):
         delta_files, manifest = make_delta(dist, _cfg["base_dir"], ver, base_ver, out_dir)
 
-    uploads = [(p[0], p[1]) for p in parts] + delta_files
-
     # CDN 同步：精简全量包 + 增量三件套 → xiaoji-cdn 仓库 @v<version>，
     # jsDelivr 大站加速下载。只在配了 cdn_repo 且有增量基线时做。
     cdn_files = []
+    core = None
     cdn_repo = str(_cfg.get("cdn_repo") or "").strip()
     if cdn_repo and delta_files:
         core_name, core_path, core_size = make_core_zip(
             dist, delta_files, manifest, ver, out_dir)
         cdn_files = [(core_name, core_path)] + delta_files
+        core = (core_name, core_path)
         print("[cdn] 待同步 %d 个文件（%.2f MB）→ %s@v%s"
               % (len(cdn_files), sum(os.path.getsize(p) for _, p in cdn_files) / 1048576.0,
                  cdn_repo, ver))
+
+    # Release 附件命名（关键，别改回去）：
+    # 更新器用 asset_pattern「xiaoji_v*_win64.zip*」挑"全量"包。这个位置必须放
+    # 精简包（exe+变化文件），否则哈希不符的老设备会判定不能增量、去下 169MB
+    # 全量；而完整全量包改名 _full.zip，不匹配规则，只作手工兜底。
+    # 同一文件名在 CDN 仓库也必须是同一份内容，否则 sha256 校验会失败。
+    plain = [(p[0], p[1]) for p in parts]
+    if core:
+        if a.with_full:
+            renamed = [(n.replace(".zip", "_full.zip") if n == name else n, p)
+                       for n, p in plain]
+            uploads = [core] + delta_files + renamed
+        else:
+            # 默认不传 169MB 完整包（上一次的 _full.zip 仍可手工兜底），
+            # 只传精简包 + 增量三件套，省上传时间也省仓库体积。
+            uploads = [core] + delta_files
+            print("[rel] 跳过 169MB 完整包（加 --with-full 才传）")
+    else:
+        uploads = plain + delta_files
 
     if a.upload:
         cmd_upload(uploads, ver, info["notes"])

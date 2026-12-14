@@ -289,15 +289,32 @@ _CDN_URL_MAP = {}
 
 
 def _cdn_url_for(asset_name, version, cfg):
-    """按 Release asset 名 + 版本生成 jsDelivr CDN 地址；未配置则返回空。"""
+    """按 Release asset 名 + 版本生成 CDN 地址列表（多节点）；未配置则返回空列表。
+
+    cdn_base 给路径（/gh/owner/repo），cdn_hosts 给节点列表（cdn / gcore / testingcf）。
+    jsDelivr 各节点线路差异很大，某个节点慢或被墙时换节点通常立刻恢复，
+    所以这里一次生成全部节点地址，交给 download() 按速度择优。
+    """
     cdn_base = str(cfg.get("cdn_base") or "").strip()
     if not cdn_base or not asset_name or not version:
-        return ""
-    return cdn_base.rstrip("/") + "@" + version + "/" + _safe_url(asset_name)
+        return []
+    tail = cdn_base.rstrip("/") + "@" + version + "/" + _safe_url(asset_name)
+    hosts = [str(h or "").strip() for h in (cfg.get("cdn_hosts") or [])]
+    hosts = [h for h in hosts if h]
+    if not hosts:
+        return [tail]
+    try:
+        path = cdn_base.split("://", 1)[-1].split("/", 1)[-1]
+    except Exception:
+        return [tail]
+    out = []
+    for h in hosts:
+        out.append("https://" + h + "/" + path.rstrip("/") + "@" + version + "/" + _safe_url(asset_name))
+    return out or [tail]
 
 
 def _register_cdn(info, version, cfg):
-    """把本次 Release 的各个附件登记进 CDN 映射表。"""
+    """把本次 Release 的各个附件登记进 CDN 映射表（值为节点地址列表）。"""
     _CDN_URL_MAP.clear()
     if not str(cfg.get("cdn_base") or "").strip():
         return
@@ -313,21 +330,20 @@ def _register_cdn(info, version, cfg):
         for it in groups[key]:
             if not it or not it.get("url") or not it.get("name"):
                 continue
-            cdn = _cdn_url_for(it["name"], version, cfg)
-            if cdn:
-                _CDN_URL_MAP[_safe_url(it["url"])] = cdn
+            cdns = _cdn_url_for(it["name"], version, cfg)
+            if cdns:
+                _CDN_URL_MAP[_safe_url(it["url"])] = cdns
 
 
 def _candidates(url, cfg):
-    """jsDelivr CDN 优先 → 原地址 → 镜像前缀兜底。
+    """CDN 各节点优先（按配置顺序）→ 原地址 → 镜像前缀兜底。
 
     CDN 地址来自 fetch_latest 建立的映射表（按 Release asset 名精确对应），
     取不到就退回原来的下载链路，不影响 Gitee / http 源。
     """
     url = _safe_url(url)
     out = []
-    cdn = _CDN_URL_MAP.get(url)
-    if cdn:
+    for cdn in _CDN_URL_MAP.get(url) or []:
         out.append(cdn)
     out.append(url)
     for m in cfg.get("mirrors") or []:
@@ -344,57 +360,111 @@ def _is_cert_err(e):
             or "TLS" in s or "VERIFY" in s or "REVOK" in s)
 
 
-def download(url, dst, progress=None, cfg=None, timeout=30, retries=2):
+class _SlowLink(Exception):
+    """当前节点/源速度过低，主动放弃，切下一个候选。"""
+
+
+# 低于这个速度且持续 stall_after 秒就切节点（约 10KB/s：0.5MB 增量不受影响，
+# 15MB/170MB 大包在这种速度下要几十分钟，换节点往往立刻恢复）
+MIN_SPEED = 10 * 1024
+STALL_AFTER = 20
+# 小于这个体积不启用「慢链路放弃」，避免小增量包被误杀
+STALL_MIN_SIZE = 2 * 1024 * 1024
+
+
+def download(url, dst, progress=None, cfg=None, timeout=30, retries=2,
+             min_speed=MIN_SPEED, stall_after=STALL_AFTER):
     """下载到 dst（先写 .part 再改名）。progress(done, total) 每 256KB 回调一次。
+
+    候选顺序：CDN 各节点 → 原地址 → 镜像。大文件（>2MB）若某节点速度低于
+    min_speed 且持续 stall_after 秒，立即切下一个候选；若全都慢，则回头用
+    实测最快的那条、关闭限速判定慢慢下完（保证网络差时也一定能下成）。
 
     证书校验失败（本机装了加速器/抓包代理，根证书不在 certifi 里）时降级为
     不校验证书重试一次 —— 完整性仍由调用方的 sha256 校验兜底。
     """
     cfg = cfg if cfg is not None else load_config()
     os.makedirs(os.path.dirname(dst), exist_ok=True)
+
+    def _one(cand, insecure, enforce_stall, stat):
+        hdr = {"User-Agent": UA, "Accept": "*/*"}
+        # GitHub 要求这个 Accept 才把附件当二进制流返回
+        if "/releases/assets/" in cand and "api.github.com" in cand:
+            hdr["Accept"] = "application/octet-stream"
+        part = dst + ".part"
+        req = urllib.request.Request(cand, headers=hdr)
+        t0 = time.monotonic()
+        try:
+            with _opener(insecure).open(req, timeout=timeout) as r:
+                total = int(r.headers.get("Content-Length") or 0)
+                done = 0
+                with open(part, "wb") as f:
+                    while True:
+                        chunk = r.read(256 * 1024)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        done += len(chunk)
+                        stat["done"] = done
+                        if progress:
+                            try:
+                                progress(done, total)
+                            except Exception:
+                                pass
+                        if enforce_stall and (total == 0 or total > STALL_MIN_SIZE):
+                            el = time.monotonic() - t0
+                            if el >= stall_after and done < min_speed * el:
+                                raise _SlowLink("%.0fKB/s" % (done / el / 1024.0))
+                if total and done < total:
+                    raise IOError("下载不完整 %d/%d" % (done, total))
+        finally:
+            stat["elapsed"] = time.monotonic() - t0
+        os.replace(part, dst)
+        return dst
+
+    def _drop_part():
+        try:
+            if os.path.exists(dst + ".part"):
+                os.remove(dst + ".part")
+        except Exception:
+            pass
+
     last = None
-    for cand in _candidates(url, cfg):
+    best = None          # (speed, cand, insecure)
+    cands = _candidates(url, cfg)
+    for cand in cands:
+        enforce = len(cands) > 1
         for insecure in (False, True):
             if insecure and last is not None and not _is_cert_err(last):
                 break       # 不是证书问题，降级也白搭
             for attempt in range(retries + 1):
-                part = dst + ".part"
+                stat = {"done": 0, "elapsed": 0.0}
                 try:
-                    hdr = {"User-Agent": UA, "Accept": "*/*"}
-                    # GitHub 要求这个 Accept 才把附件当二进制流返回
-                    if "/releases/assets/" in cand and "api.github.com" in cand:
-                        hdr["Accept"] = "application/octet-stream"
-                    req = urllib.request.Request(cand, headers=hdr)
-                    with _opener(insecure).open(req, timeout=timeout) as r:
-                        total = int(r.headers.get("Content-Length") or 0)
-                        done = 0
-                        with open(part, "wb") as f:
-                            while True:
-                                chunk = r.read(256 * 1024)
-                                if not chunk:
-                                    break
-                                f.write(chunk)
-                                done += len(chunk)
-                                if progress:
-                                    try:
-                                        progress(done, total)
-                                    except Exception:
-                                        pass
-                    if total and done < total:
-                        raise IOError("下载不完整 %d/%d" % (done, total))
-                    os.replace(part, dst)
-                    return dst
+                    return _one(cand, insecure, enforce, stat)
                 except Exception as e:
                     last = e
                     try:
-                        if os.path.exists(part):
-                            os.remove(part)
+                        el = stat.get("elapsed") or 0.0
+                        if stat.get("done") and el > 0:
+                            sp = stat["done"] / el
+                            if best is None or sp > best[0]:
+                                best = (sp, cand, insecure)
                     except Exception:
                         pass
+                    _drop_part()
+                    if isinstance(e, _SlowLink):
+                        break       # 慢链路：不重试同一节点，直接换下一个
                     if not insecure and _is_cert_err(e):
                         break       # 立刻换免校验模式，别浪费重试次数
                     if attempt < retries:
                         time.sleep(1.5 * (attempt + 1))
+    # 所有候选都失败/都慢：用实测最快的源、关闭限速判定再试一次
+    if best:
+        try:
+            return _one(best[1], best[2], False, {"done": 0, "elapsed": 0.0})
+        except Exception as e:
+            last = e
+            _drop_part()
     raise RuntimeError("下载失败：%s" % last)
 
 
@@ -415,6 +485,8 @@ set "DST=%~3"
 set "EXE=%~4"
 
 rem 等主程序真正退出（最多 120 秒），否则 exe 被占用覆盖不了
+rem 注：这里 | find 会产生一个 cmd 子进程，必须由调用方用 CREATE_NO_WINDOW
+rem 给它一个"隐藏的控制台"，否则子进程会自建控制台 → 桌面出现「find "PID"」黑框。
 set /a N=0
 :wait
 tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
@@ -474,14 +546,24 @@ def _start_apply(src_dir, base_dir=None, pid=None):
         return False, "写更新脚本失败：%s" % e
 
     pid = int(pid or os.getpid())
-    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | \
-        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    # 关键：用 CREATE_NO_WINDOW（而不是 DETACHED_PROCESS）——给它一个隐藏的
+    # 控制台，脚本里所有子进程都继承这个隐藏控制台，不会再自己弹黑框。
+    flags = 0x08000000 | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    si = None
     try:
-        subprocess.Popen(["cmd", "/c", bat, str(pid), src_dir, base, exe],
-                         creationflags=flags, close_fds=True,
-                         stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL)
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0        # SW_HIDE，双保险
+    except Exception:
+        si = None
+    kwargs = {"creationflags": flags, "close_fds": True,
+              "stdin": subprocess.DEVNULL,
+              "stdout": subprocess.DEVNULL,
+              "stderr": subprocess.DEVNULL}
+    if si is not None:
+        kwargs["startupinfo"] = si
+    try:
+        subprocess.Popen(["cmd", "/c", bat, str(pid), src_dir, base, exe], **kwargs)
     except Exception as e:
         return False, "启动更新脚本失败：%s" % e
     return True, "已启动更新，程序将自动重启"
