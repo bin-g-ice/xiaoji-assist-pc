@@ -435,18 +435,27 @@ class WishTask(Task):
             dev.sleep(0.8)
 
     def _shortage_open(self, img):
-        """「以下道具不足」+「立即购买」弹窗判定（道具不足时会弹，漏读被游戏拦下）。"""
+        """「以下道具不足 / 立即购买」弹窗判定（道具不足时会弹，漏读被游戏拦下）。
+
+        ★ 2026-12-15：原判据要求同时 OCR 到「不足」且「购买/立即」，实机
+        04:01:24–04:02:11 漏判后退回 nav.tap_close_x 只点右上角 X，连点 9 次
+        关不掉，且 tap_close_x 每次返回成功 → 静默失败、连失败截图都没存。
+        放宽：「道具不足 / 以下道具」单词即判；「不足」单字仅在弹窗中上部
+        才算，避免别处的「不足」（体力等）误判；跳过左下悬浮日志区防自指。
+        """
         if img is None:
             return False
         try:
-            has_short = has_buy = False
             for it in ocr.read_text(img):
                 t = it["text"] or ""
-                if "不足" in t or ("道具" in t and len(t) <= 10):
-                    has_short = True
-                if "购买" in t or "立即" in t:
-                    has_buy = True
-            return has_short and has_buy
+                # 左下角是辅助自己的悬浮日志，里面的字不能当界面证据
+                if it["cy"] > 0.84 and it["cx"] < 0.38:
+                    continue
+                if "道具不足" in t or "以下道具" in t:
+                    return True
+                if "不足" in t and 0.25 < it["cx"] < 0.75 and 0.25 < it["cy"] < 0.62:
+                    return True
+            return False
         except Exception:
             return False
 
@@ -486,9 +495,21 @@ class WishTask(Task):
             wish = self._in_wish(img)
             ka = self._in_ka(img)
             if wish or ka:
-                log("离开面板，找它自己的 X")
+                # ★ 2026-12-15：tap_close_x 只认最右上角 X，道具不足弹窗自己的 X
+                #   在 (0.681,0.271)。原逻辑点完就 sleep 继续，界面没变也当成功，
+                #   实机连点 9 次关不掉且零失败截图（静默失败）。这里点后复判界面，
+                #   没关掉就存失败图 + 按返回键，不再空转。
+                before = wish or ka   # 上面刚判过，别重复跑 OCR
                 if nav.tap_close_x(dev, img):
                     dev.sleep(2.0)
+                    after = dev.cap()
+                    if after is not None:
+                        still = self._in_wish(after) or self._in_ka(after)
+                        if before and still and not self._is_main(after):
+                            dev.save_fail_shot("wish_close_x_noop", after)
+                            log("点了右上角 X 界面没变（弹窗没关掉）→ 改按返回键，不再空点")
+                            dev.back()
+                            dev.sleep(1.5)
                     continue
                 log("没找到面板的 X → 只按返回键，不猜坐标")
                 dev.back()
