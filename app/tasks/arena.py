@@ -19,6 +19,11 @@ class ArenaTask(Task):
     def __init__(self):
         self._refreshed_once = False
         self._settle_season = False
+        # 单项刷场实时统计：局数 / 胜 / 负 / 平（由 runner 回调刷到状态栏）
+        self.wins = 0
+        self.losses = 0
+        self.draws = 0
+        self.progress_cb = None
 
     # ---------------- 基础判定 ----------------
     @staticmethod
@@ -448,6 +453,57 @@ class ArenaTask(Task):
             if abs(it["cx"] - nx) < 0.095 and 0.36 < it["cy"] < 0.64:
                 return t
         return ""
+
+    @staticmethod
+    def _settle_result(img):
+        """结算页顶部横幅读胜负：真实截图「胜利」@(0.502,0.196)，只认这一带。
+
+        返回 'win' / 'lose' / 'draw' / ''（没读出来就空，绝不猜）。
+        """
+        if img is None:
+            return ""
+        try:
+            items = ocr.read_text(img, [0.30, 0.06, 0.70, 0.32])
+        except Exception:
+            return ""
+        for it in items or []:
+            if not (0.35 < it.get("cx", 0) < 0.65 and it.get("cy", 1) < 0.32):
+                continue
+            t = re.sub(r"\s+", "", it.get("text", ""))
+            if any(w in t for w in ("胜利", "获胜", "赢了")):
+                return "win"
+            if any(w in t for w in ("失败", "战败", "落败", "输了")):
+                return "lose"
+            if any(w in t for w in ("平局", "和局", "战平", "平手")):
+                return "draw"
+        return ""
+
+    def _record_result(self, dev, img):
+        """读一次结算结果并计数；一场只记一次（由 _fight 的 result_read 保证）。"""
+        r = self._settle_result(img)
+        if not r:
+            return ""
+        if r == "win":
+            self.wins += 1
+        elif r == "lose":
+            self.losses += 1
+        else:
+            self.draws += 1
+        dev.log("本场结果：%s（累计 胜%d 负%d%s）" % (
+            {"win": "胜利", "lose": "失败", "draw": "平局"}[r],
+            self.wins, self.losses, (" 平%d" % self.draws) if self.draws else ""))
+        self._report_progress()
+        return r
+
+    def _report_progress(self):
+        """把实时进度推给 runner → 状态栏，避免界面一直显示 0/N 局。"""
+        cb = getattr(self, "progress_cb", None)
+        if not cb:
+            return
+        try:
+            cb(int(self.battles_done), int(self.wins), int(self.losses), int(self.draws))
+        except Exception:
+            pass
 
     # ---------------- 恢复 / 列表 ----------------
     def _recover_to_list(self, dev, tag):
@@ -1114,6 +1170,7 @@ class ArenaTask(Task):
         settle_start = time.time()
         settle_snap = False
         battle_seen = False
+        result_read = False       # 一场只记一次胜负，滚动结算不重复计数
         poll_n = 0
         last_push = 0.0
         load_since = 0.0
@@ -1220,6 +1277,7 @@ class ArenaTask(Task):
             # ★ 2026-12-05：竞技场专用「离开」必须先于通用 tap_continue。
             #   失败页没有「胜利」横幅，通用兜底会先读到「前往王国」而票没打完就退出。
             poll_n += 1
+            settle0 = self._on_settle(s)
             lv = V.find_tpl_pos(s, "arena_leave_btn.png", [0.82, 0.84, 1.0, 0.97], 0.78)
             if lv["score"] < 0.78 and poll_n % 3 == 0:
                 try:
@@ -1230,6 +1288,10 @@ class ArenaTask(Task):
                             break
                 except Exception:
                     pass
+            # ★ 胜负统计：结算页顶部横幅「胜利/失败」读一次就够，一场只记一次；
+            #   读不出不猜，下一轮继续认（不因为统计影响任何点击/推进流程）。
+            if battle_seen and not result_read and settle0:
+                result_read = bool(self._record_result(dev, s))
             if lv["score"] >= 0.78:
                 log("结算页 → 点「离开」(%s)" % ("OCR" if lv["score"] == 1 else "%.2f" % lv["score"]))
                 dev.tap(lv["cx"], lv["cy"], "模板:离开")
@@ -1249,7 +1311,6 @@ class ArenaTask(Task):
             if nav.tap_continue(dev, s):
                 dev.sleep(1.0)
                 continue
-            settle0 = self._on_settle(s)
             rank = None if settle0 else self._rank_popup(s)
             settle = settle0
             modal = (not settle) and nav.is_modal(s)
@@ -1365,6 +1426,10 @@ class ArenaTask(Task):
         """
         log = dev.log
         self.battles_done = 0
+        self.wins = 0
+        self.losses = 0
+        self.draws = 0
+        self._report_progress()
         self._refreshed_once = False
         self._settle_season = False
         limit = int(max_battles) if max_battles and int(max_battles) > 0 else 9999
@@ -1429,12 +1494,18 @@ class ArenaTask(Task):
             fail_n = 0
             noticket_n = 0
             n += 1
-            log("已打 %d%s 局" % (n, ("/%d" % limit)
-                                  if max_battles and int(max_battles) > 0 else ""))
+            # ★ 每打完一场就回写，界面状态栏立刻从 0/N 涨上来（原来只在全部结束才赋值）
+            self.battles_done = n
+            self._report_progress()
+            log("已打 %d%s 局（胜%d 负%d%s）" % (
+                n, ("/%d" % limit) if max_battles and int(max_battles) > 0 else "",
+                self.wins, self.losses, (" 平%d" % self.draws) if self.draws else ""))
             dev.sleep(0.25)
 
         self.battles_done = n
-        log("单项·竞技场刷场结束，共打 %d 局（留在当前界面，不退出）" % n)
+        self._report_progress()
+        log("单项·竞技场刷场结束，共打 %d 局，胜 %d 负 %d%s（留在当前界面，不退出）" % (
+            n, self.wins, self.losses, (" 平 %d" % self.draws) if self.draws else ""))
         return n > 0
 
     # ---------------- 主流程 ----------------
@@ -1447,6 +1518,9 @@ class ArenaTask(Task):
             return self._run_solo(dev, max_battles)
         log = dev.log
         self.battles_done = 0
+        self.wins = 0
+        self.losses = 0
+        self.draws = 0
         self._refreshed_once = False
         self._settle_season = False
         if not self._enter(dev):
@@ -1521,10 +1595,11 @@ class ArenaTask(Task):
                 continue
             fail_n = 0
             n += 1
-            log("已打 %d 场" % n)
+            log("已打 %d 场（胜%d 负%d）" % (n, self.wins, self.losses))
             dev.sleep(0.25)
 
         self.battles_done = n
-        log("竞技场结束，共打 %d 场" % n)
+        log("竞技场结束，共打 %d 场，胜 %d 负 %d%s" % (
+            n, self.wins, self.losses, (" 平 %d" % self.draws) if self.draws else ""))
         self._leave_arena(dev)
         return n > 0 or no_ticket

@@ -826,6 +826,21 @@ class InstanceRunner:
             self.status = "已停止"
             self.current_task = ""
 
+    def _solo_progress(self, done, wins, losses, draws, rounds=0):
+        """单项刷场实时进度：task 每打完一场就回调，状态栏不再停在 0/N 局。"""
+        self.solo_done = int(done or 0)
+        self.solo_wins = int(wins or 0)
+        self.solo_losses = int(losses or 0)
+        self.solo_draws = int(draws or 0)
+        if not rounds:
+            return
+        tail = ""
+        if self.solo_wins or self.solo_losses or self.solo_draws:
+            tail = " · 胜%d 负%d" % (self.solo_wins, self.solo_losses)
+            if self.solo_draws:
+                tail += " 平%d" % self.solo_draws
+        self.current_task = "%d/%d 局%s" % (min(self.solo_done, rounds), rounds, tail)
+
     def _solo_body(self, cls, interval=10, rounds=0):
         task = cls()
         title = "竞技场刷场" if task.key == "arena" else "推图"
@@ -856,6 +871,9 @@ class InstanceRunner:
             return
         self._settle()
         done = 0
+        self.solo_wins = 0
+        self.solo_losses = 0
+        self.solo_draws = 0
         while not self._stop.is_set():
             st = LIC.local_state()
             if not st.get("ok", True):
@@ -870,6 +888,12 @@ class InstanceRunner:
             try:
                 if task.key == "arena":
                     # 单项刷场对齐手机版：不读票数、票完买 1 张继续、失败重试不自己退出
+                    # 进度回调：每打完一场立刻刷新「N/999 局 · 胜W 负L」
+                    base_done = done
+                    bw, bl, bd = self.solo_wins, self.solo_losses, self.solo_draws
+                    task.progress_cb = (lambda dn, w, l, d, b=base_done,
+                                        x=bw, y=bl, z=bd: self._solo_progress(
+                                            b + dn, x + w, y + l, z + d, rounds))
                     ok = bool(task.run(self.dev, max_battles=remain, solo=True))
                     done += int(getattr(task, "battles_done", 0) or 0)
                 else:
@@ -879,12 +903,20 @@ class InstanceRunner:
                     title, traceback.format_exc().strip().splitlines()[-1]))
                 ok = False
             took = time.time() - t0
-            self.solo_done = done
             if rounds and task.key == "arena":
-                self.current_task = "%d/%d 局" % (min(done, rounds), rounds)
+                self._solo_progress(done, self.solo_wins, self.solo_losses,
+                                    self.solo_draws, rounds)
+            else:
+                self.solo_done = done
+            if rounds and task.key == "arena":
+                tail = " · 胜%d 负%d" % (self.solo_wins, self.solo_losses)
+                if self.solo_draws:
+                    tail += " 平%d" % self.solo_draws
+            else:
+                tail = ""
             self.log("[%s] %s，用时 %.1fs%s" % (
                 title, "完成" if ok else "未完成", took,
-                ("（%d/%d 局）" % (min(done, rounds), rounds))
+                ("（%d/%d 局%s）" % (min(done, rounds), rounds, tail))
                 if rounds and task.key == "arena" else ""))
             self.dev.save_step_shot("solo_%s_end" % task.key)
             if task.key == "arena" and rounds and done >= rounds:
