@@ -1331,6 +1331,29 @@ class ArenaTask(Task):
             dev.save_fail_shot("arena_leave")
 
     # ---------------- 单项刷场（对齐手机版 runSolo）----------------
+    def _in_arena_now(self, dev, img):
+        """就地识别：当前截图是否已经在竞技场内（列表/准备/结算/买票/结算赛季）。
+
+        单项启动时用户会自己停在竞技场，这里只认画面、不做任何导航，
+        绝不调用 back_to_main / leave_arena 之类的退出动作。
+        """
+        if img is None:
+            return False
+        if self._on_list(img):
+            return True
+        if self._on_prepare(img):
+            return True
+        if self._on_settle(img):
+            return True
+        if self._ticket_buy_open(img):
+            return True
+        if self._warn_open(img):
+            return True
+        if self._arena_settling(img):
+            self._settle_season = True
+            return True
+        return False
+
     def _run_solo(self, dev, max_battles=0):
         """单项功能：整轮留在竞技场反复打，不读票数；票完买 1 张继续。
 
@@ -1346,11 +1369,19 @@ class ArenaTask(Task):
         self._settle_season = False
         limit = int(max_battles) if max_battles and int(max_battles) > 0 else 9999
 
-        enter_n = 0
-        while not self._enter(dev):
-            enter_n += 1
-            log("进竞技场失败（第 %d 次）→ 等 5 秒重进，不结束刷场" % enter_n)
-            dev.sleep(5.0)
+        # ★ 用户会自己停在竞技场再启动单项：先就地认画面，认到就直接开打，
+        #   不调用 _enter（它会 back_to_main 再重进，等于乱退出）。
+        cur = dev.cap()
+        already = cur is not None and self._in_arena_now(dev, cur)
+        if already:
+            log("已在竞技场界面（就地识别）→ 直接开打，不做进入/退出动作")
+        else:
+            enter_n = 0
+            while not self._enter(dev):
+                enter_n += 1
+                log("不在竞技场，进竞技场失败（第 %d 次）→ 等 5 秒重进，不结束刷场"
+                    % enter_n)
+                dev.sleep(5.0)
         log("单项·竞技场刷场：目标 %s，打法 %s（不读票数，票完买 1 张，失败自动重试不停）"
             % (("%d 局" % limit) if max_battles and int(max_battles) > 0 else "不限",
                "只打高杯" if settings.get("arena_mode", "all") == "higher" else "全部打"))
@@ -1374,7 +1405,13 @@ class ArenaTask(Task):
                 dev.sleep(2.0)
                 continue
             if fr == "main":
-                log("已回主界面 → 重新进入竞技场继续刷场（不结束）")
+                # 先就地认画面：可能只是游戏自己回了主界面之外的竞技场页，
+                # 认到就继续打，不做任何进入/退出导航（用户会自己停在竞技场）。
+                mimg = dev.cap()
+                if mimg is not None and self._in_arena_now(dev, mimg):
+                    log("仍在竞技场界面（就地识别）→ 继续打，不退出")
+                    continue
+                log("确实已回主界面 → 重新进入竞技场继续刷场（不结束）")
                 if not self._enter(dev):
                     dev.sleep(3.0)
                 continue
