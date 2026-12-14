@@ -565,6 +565,9 @@ def main():
                     cmd_sync_cdn(cdn_files, ver, token, cdn_repo)
                 except Exception as e:
                     print("[cdn] 同步失败（不影响 Release）：%s" % e)
+                    print("[cdn] 可用 API 兜底（git 协议 502 时）：")
+                    print("      .venv\\Scripts\\python.exe tools\\cdn_api_push.py --tag v%s %s"
+                          % (ver, " ".join('"%s"' % p for _, p in cdn_files)))
     else:
         print("""
 下一步（二选一）：
