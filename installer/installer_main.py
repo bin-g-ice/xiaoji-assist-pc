@@ -249,34 +249,53 @@ def _stop_running():
         "请先在任务管理器里手动结束该进程，再点「覆盖更新」。" % EXE_NAME)
 
 
-def install(target, migrate=True, shortcut=True, result_file=None, progress=None):
-    src = _payload_dir()
-    exe = os.path.join(src, EXE_NAME)
-    if not os.path.exists(exe):
-        raise RuntimeError("安装包缺少 payload/" + EXE_NAME)
+# 覆盖更新用的延迟替换脚本：安装器先把新版复制到 staging，本脚本在后台关掉
+# 旧进程再用 robocopy 覆盖，避免「边运行边覆盖 exe/DLL」导致界面卡死。
+_DEFER_BAT = r"""@echo off
+setlocal enabledelayedexpansion
+set "DST=%~1"
+set "STG=%~2"
+set "EXE=%~3"
 
-    target = _normalize_target(target)
-    if os.path.exists(target) and not os.path.isdir(target):
-        raise RuntimeError("安装位置不是文件夹：" + target)
-    upgrading = os.path.isfile(os.path.join(target, EXE_NAME))
-    if upgrading:
-        _stop_running()          # 旧版本可能正在跑，先结束再覆盖
-        # 进程没了但文件仍可能被杀毒/句柄占用：提前探测，失败就明确报错，
-        # 不要等复制到 exe 时静默卡死。
-        probe = os.path.join(target, EXE_NAME)
-        for _ in range(10):
-            try:
-                with open(probe, "r+b"):
-                    pass
-                break
-            except PermissionError:
-                time.sleep(0.5)
-        else:
-            raise RuntimeError(
-                "旧版本程序文件仍被占用，请关闭杀毒软件或重启电脑后再点「覆盖更新」。")
-    os.makedirs(target, exist_ok=True)
-    _copy_tree(src, target, progress, _tree_size(src))
+rem 反复强杀旧进程（不依赖中文名匹配，taskkill 失败也无妨）；最多约 10 秒
+for /L %%i in (1,1,10) do (
+  taskkill /F /IM "%EXE%" >nul 2>&1
+  timeout /t 1 /nobreak >nul
+)
 
+rem robocopy 只覆盖，不删 target 里的 data/日志；/R /W 自动重试被占用文件
+robocopy "%STG%" "%DST%" /E /R:10 /W:3 /NFL /NDL /NJH /NJS /NP >>"%DST%\_install_log.txt" 2>&1
+set "RC=%ERRORLEVEL%"
+echo [%DATE% %TIME%] robocopy rc=%RC% >>"%DST%\_install_log.txt"
+for %%d in ("%STG%") do rd /S /Q "%%~fd" >nul 2>&1
+if %RC% GEQ 8 goto fail
+start "" "%DST%\%EXE%"
+(goto) 2>nul & del "%~f0"
+exit /b 0
+
+:fail
+(goto) 2>nul & del "%~f0"
+exit /b 1
+"""
+
+
+def _launch_defer_bat(target, staging):
+    """后台启动延迟替换 bat（脱离父进程，装完安装器自己关掉也不受影响）。"""
+    import subprocess
+    bat = os.path.join(target, "_apply_install.bat")
+    with open(bat, "w", encoding="gbk") as f:
+        f.write(_DEFER_BAT)
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | \
+        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen(["cmd", "/c", bat, target, staging, EXE_NAME],
+                     creationflags=flags, close_fds=True,
+                     stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL)
+
+
+def _finalize(target, migrate, shortcut):
+    """安装收尾：标记/注册表/旧数据迁移/快捷方式。都不碰 exe/DLL，不会被占用卡住。"""
     marker = os.path.join(target, "installed.txt")
     with open(marker, "w", encoding="utf-8") as f:
         f.write("installed=1\n")
@@ -284,7 +303,6 @@ def install(target, migrate=True, shortcut=True, result_file=None, progress=None
         f.write("data_scope=install_dir\n")
         f.write("debug_scope=install_dir/调试\n")
     _write_reg_install(target)
-
     if migrate:
         migrations = [
             (os.path.join(OLD_ROOT, "小鸡辅助PC版", "data"), os.path.join(target, "data")),
@@ -293,7 +311,6 @@ def install(target, migrate=True, shortcut=True, result_file=None, progress=None
         for old, new in migrations:
             if os.path.isdir(old) and not os.path.exists(new):
                 shutil.copytree(old, new)
-
     lnk = ""
     if shortcut:
         lnk = os.path.join(_desktop(), LNK_NAME)
@@ -304,6 +321,45 @@ def install(target, migrate=True, shortcut=True, result_file=None, progress=None
             icon=os.path.join(target, EXE_NAME),
             description="小鸡辅助",
         )
+    return lnk
+
+
+def install(target, migrate=True, shortcut=True, result_file=None, progress=None):
+    src = _payload_dir()
+    exe = os.path.join(src, EXE_NAME)
+    if not os.path.exists(exe):
+        raise RuntimeError("安装包缺少 payload/" + EXE_NAME)
+
+    target = _normalize_target(target)
+    if os.path.exists(target) and not os.path.isdir(target):
+        raise RuntimeError("安装位置不是文件夹：" + target)
+    upgrading = os.path.isfile(os.path.join(target, EXE_NAME))
+
+    if upgrading:
+        # 覆盖更新：先复制到全新 staging 目录（写新文件不会被占用卡住），
+        # UI 立即完成，真正的进程关闭 + 覆盖交给后台 bat。
+        import time as _t
+        staging = os.path.join(target, "_install_stage")
+        if os.path.isdir(staging):
+            shutil.rmtree(staging, ignore_errors=True)
+        os.makedirs(staging, exist_ok=True)
+        _copy_tree(src, staging, progress, _tree_size(src))
+        _finalize(target, migrate, shortcut)
+        _launch_defer_bat(target, staging)
+        msg = ("新版已准备完成，正在后台替换并自动重启。\n"
+               "安装位置：%s\n若程序未自动重启，请手动双击打开。" % target)
+        if result_file:
+            try:
+                with open(result_file, "w", encoding="utf-8") as f:
+                    f.write(msg + "\n")
+            except Exception:
+                pass
+        return msg
+
+    # 全新安装：目标无旧 exe，直接复制不会卡
+    os.makedirs(target, exist_ok=True)
+    _copy_tree(src, target, progress, _tree_size(src))
+    lnk = _finalize(target, migrate, shortcut)
 
     msg = "已安装到：%s\n桌面快捷方式：%s" % (target, lnk or "未创建")
     if result_file:
