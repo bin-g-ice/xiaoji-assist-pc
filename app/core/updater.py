@@ -96,13 +96,38 @@ def is_newer(latest, current=None):
 
 
 # ---------------------------------------------------------------- HTTP
+def _no_verify_ctx():
+    """不加载任何系统证书库的 TLS context。
+
+    Windows 上 ssl.create_default_context() / load_default_certs() 会遍历系统
+    证书存储，遇到损坏或异常证书会抛 [ASN1: NOT_ENOUGH_DATA] (_ssl.c:4057)，
+    导致连请求都发不出去。更新包与清单另有 sha256 校验兜底，这里不校验证书。
+    """
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+_TLS_CTX_CACHE = None
+
+
+def _tls_ctx():
+    """优先完整校验；本机证书库异常时自动退到不校验 context（仍走 sha256）。"""
+    global _TLS_CTX_CACHE
+    if _TLS_CTX_CACHE is None:
+        try:
+            _TLS_CTX_CACHE = ssl.create_default_context()
+        except Exception:
+            _TLS_CTX_CACHE = _no_verify_ctx()
+    return _TLS_CTX_CACHE
+
+
 def _opener(insecure=False):
     handlers = [urllib.request.ProxyHandler()]        # 走系统/环境变量代理
-    if insecure:
-        ctx = ssl.create_default_context()
-        ctx.check_hostname = False
-        ctx.verify_mode = ssl.CERT_NONE
-        handlers.append(urllib.request.HTTPSHandler(context=ctx))
+    # 显式传 context，避免 urllib 内部默认 context 在证书库异常的机器上抛 ASN1
+    handlers.append(urllib.request.HTTPSHandler(
+        context=_no_verify_ctx() if insecure else _tls_ctx()))
     return urllib.request.build_opener(*handlers)
 
 
@@ -116,9 +141,10 @@ def http_get(url, timeout=15, insecure=False):
     try:
         with _opener(insecure).open(req, timeout=timeout) as r:
             return r.read()
-    except urllib.error.URLError as e:
-        # 证书问题的机器（公司代理 / 旧根证书）退一步不验证，仍然只读公开数据
-        if not insecure and "CERTIFICATE" in str(e).upper():
+    except Exception as e:
+        # 证书 / SSL / ASN1 异常的机器退一步不验证，仍然只读公开数据。
+        # ASN1 错误是 ssl.SSLError，不是 URLError，旧版只捕 URLError 会漏掉。
+        if not insecure and _is_cert_err(e):
             return http_get(url, timeout=timeout, insecure=True)
         raise
 
@@ -265,7 +291,8 @@ def _candidates(url, cfg):
 
 def _is_cert_err(e):
     s = str(e).upper()
-    return ("CERTIFICATE" in s) or ("SSL" in s and "VERIFY" in s) or ("CERT" in s and "REVOK" in s)
+    return ("CERTIFICATE" in s or "CERT" in s or "SSL" in s or "ASN1" in s
+            or "TLS" in s or "VERIFY" in s or "REVOK" in s)
 
 
 def download(url, dst, progress=None, cfg=None, timeout=30, retries=2):
