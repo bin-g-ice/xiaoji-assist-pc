@@ -269,6 +269,27 @@ def friend_panel_open(img):
     return False
 
 
+def on_season_island(img):
+    """热带苏打群岛：活动主界面，顶部「…群岛」+ 右下「前往王国」。
+
+    它长得像主界面但没有 btn_adv，旧逻辑一路「认不出当前界面→按返回」，
+    还会把苏打/日常任务的收尾判成失败。识别出来后走正常的「前往王国」按钮。
+    """
+    if img is None:
+        return False
+    if V.find_tpl(img, "arena_leave_btn.png", [0.82, 0.84, 1.0, 0.97], 0.78) >= 0.78:
+        return False
+    try:
+        top = ocr.read_text(img, [0.0, 0.02, 0.34, 0.13])
+        if not any("群岛" in (it.get("text") or "") for it in top):
+            return False
+        br = ocr.read_text(img, [0.78, 0.80, 1.0, 0.99])
+        return any(("前往王国" in (it.get("text") or "")) or
+                   ("回王国" in (it.get("text") or "")) for it in br)
+    except Exception:
+        return False
+
+
 def in_main(img):
     """主界面判定：退出框/活动大标题/好友面板排除；冒险按钮模板；底部标签 OCR≥2。"""
     if V.find_tpl(img, "exit_dialog.png", EXIT_DLG_BOX, 0.72) >= 0.72:
@@ -1097,6 +1118,25 @@ def back_to_main(dev, max_tries=8, log=None):
             continue
         if in_main(img):
             return True
+        # ★ 2026-12-14：热带苏打群岛是活动主界面，没有冒险按钮。
+        #   旧逻辑在这里反复记「认不出当前界面」+ 按返回，刷了 99 张失败图还出不去。
+        #   改成点它右下角真实的「前往王国」按钮，正常回主界面。
+        if on_season_island(img):
+            hit = ocr_find(img, ["前往王国", "回王国"], [0.78, 0.80, 1.0, 0.99])
+            if hit and hit.get("x", 0) > 0.02 and hit.get("y", 0) > 0.02:
+                log("热带苏打群岛 → 点「前往王国」回主界面")
+                dev.tap(hit["x"], hit["y"], "OCR:前往王国")
+                dev.sleep(9.0)
+            else:
+                log("热带苏打群岛 → 按返回键回主界面")
+                dev.back()
+                dev.sleep(1.2)
+            continue
+        if friend_panel_open(img):
+            log("好友面板 → 按返回键关闭")
+            dev.back()
+            dev.sleep(1.2)
+            continue
         # 广场：走「离开广场」流程，避免在广场里反复点 X/返回导致模拟器卡死
         if _is_plaza(img):
             if _leave_plaza_once(dev, img, log):

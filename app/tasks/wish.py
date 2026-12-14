@@ -768,6 +768,17 @@ class WishTask(Task):
                     break
                 acted = nav.tap_continue(dev, im)
                 if not acted:
+                    # ★ 2026-12-14：许愿树四张卡都显示「距离下个愿望 9分钟」= 宝箱已领完，
+                    #   这是正常空状态，不是卡死；别再刷失败截图。
+                    waiting = False
+                    try:
+                        waiting = any("距离下个愿望" in (it.get("text") or "")
+                                      for it in ocr.read_text(im))
+                    except Exception:
+                        pass
+                    if waiting:
+                        log("许愿树显示下次愿望倒计时 → 宝箱已领完，收手")
+                        break
                     # ★ 2026-12-05 用户：不要盲点。认不出「点击继续」就不点
                     dev.log("宝箱结算层认不出「点击继续」→ 不点")
                     dev.save_fail_shot("wish_chest_settle", im)

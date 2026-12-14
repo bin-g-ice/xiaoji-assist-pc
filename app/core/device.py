@@ -7,6 +7,7 @@ import threading
 import time
 
 import cv2
+import numpy as np
 
 from . import mumusdk
 from .adb import Adb, GAME_PKG
@@ -19,7 +20,14 @@ UI_UNRECOG = ("认不出", "没认出", "未命中", "识别不到", "对不上"
               "不在主界面", "没找到", "找不到")
 # 这些是「没认出 A，但已经用 B 兜底成功/正常空状态」，不是卡死，别刷截图
 UI_SOFT = ("模板命中", "OCR", "不盲点", "跳过", "没有可领", "继续等",
-           "固定点", "拖动", "→ 点", "→ OCR")
+           "固定点", "拖动", "→ 点", "→ OCR",
+           # 2026-12-14 那台设备 600 张失败截图实测：以下是正常等待/空状态，不是卡死
+           "竞技场结算推进",        # 战斗中还没到结算页，本来就不该有「点击继续」
+           "第一帧：绿色",          # 列车「全部交货」还是灰的（货没集齐），等即可
+           "归来车头",              # 同一帧里「归来车头未命中」只是说明车还没回来
+           "宝箱结算层",            # 许愿树倒计时=已领完，wish.py 单独处理
+           "结算层认不出「领取奖励",  # 绿钩白雾过场帧
+           "已获得」结算层")
 
 
 class Stopped(BaseException):
@@ -253,23 +261,47 @@ class Device:
 
     # ---------------- 失败截图 ----------------
     def save_fail_shot(self, tag, img=None):
-        """保存现场截图：同 tag 5 分钟最多一张，每设备最多 300 张。"""
+        """现场截图：同 tag 5 分钟最多一张；每设备最多 300 张且只保留最近 3 天。"""
         now = time.time()
         if now - self._shot_at.get(tag, 0) < 300:
             return None
-        self._shot_at[tag] = now
         im = img if img is not None else self._frame
         if im is None:
             im = self.cap()
         if im is None:
             return None
+        # ★ 2026-12-14 白雾/切屏过场帧整屏接近纯白：不是识别失败，存了只会刷屏。
+        try:
+            a = im if isinstance(im, np.ndarray) else np.asarray(im)
+            if a.size and float(a.mean()) > 247 and float(a.std()) < 10:
+                return None
+        except Exception:
+            pass
+        self._shot_at[tag] = now
         d = os.path.join(FAILS_DIR, "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in self.tag))
         os.makedirs(d, exist_ok=True)
         path = os.path.join(d, "%s_%s.png" % (tag, time.strftime("%Y%m%d_%H%M%S")))
         try:
             imwrite_unicode(path, im)
-            files = sorted(f for f in os.listdir(d) if f.endswith(".png"))
-            for f in files[:-300]:
+            # 3 天以外的旧图直接删（文件名末尾固定 YYYYMMDD_HHMMSS）
+            cutoff = now - 3 * 86400
+            files = []
+            for f in os.listdir(d):
+                if not f.lower().endswith(".png"):
+                    continue
+                fp = os.path.join(d, f)
+                try:
+                    old = os.path.getmtime(fp)   # 文件修改时间=生成时间，不依赖文件名格式
+                except OSError:
+                    old = 0
+                if old and old < cutoff:
+                    try:
+                        os.remove(fp)
+                    except OSError:
+                        pass
+                else:
+                    files.append(f)
+            for f in sorted(files)[:-300]:
                 try:
                     os.remove(os.path.join(d, f))
                 except OSError:

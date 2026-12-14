@@ -199,6 +199,7 @@ class SodaTask(Task):
             return False
 
         claimed = 0
+        finished = False   # 底部「正在运送奖励至王国」= 今天已领完，是正常完成
         for r in range(1, 3):
             img = dev.cap()
             if img is None:
@@ -210,7 +211,8 @@ class SodaTask(Task):
             fast = self._find(img, "fast")
 
             if sent["score"] >= THR:
-                log("第 %d 轮：奖励已在运送途中(分%.2f)，不必再收" % (r, sent["score"]))
+                log("第 %d 轮：奖励已在运送途中(分%.2f)，今天已领完，算完成" % (r, sent["score"]))
+                finished = True
                 break
 
             if fast["score"] >= THR:
@@ -229,4 +231,4 @@ class SodaTask(Task):
 
         log("收泉池结束，共领 %d 轮" % claimed)
         self._back_kingdom(dev)
-        return claimed > 0
+        return claimed > 0 or finished
