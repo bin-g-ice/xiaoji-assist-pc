@@ -203,9 +203,13 @@ class UpdateFlow(QObject):
         if not ok2:
             QMessageBox.warning(self.win, APP_TITLE, "更新失败：\n%s" % msg2)
             return
+        # 顺序很关键：先排退出，再弹提示。反过来写的话弹窗是模态阻塞的，
+        # 用户不点 OK 就永远走不到下面那行 → 更新脚本等超时后带锁覆盖失败，
+        # 程序重启回来还是旧版本（2026-12-15 真实事故）。
+        QTimer.singleShot(800, self._quit_for_update)
         QMessageBox.information(self.win, APP_TITLE,
-                                "更新已就绪，程序将退出并在几秒后自动重启。")
-        QTimer.singleShot(600, self._quit_for_update)
+                                "更新已就绪，程序即将自动重启完成更新。\n\n"
+                                "（无需手动操作，窗口会自动关闭）")
 
     def _quit_for_update(self):
         app = QApplication.instance()

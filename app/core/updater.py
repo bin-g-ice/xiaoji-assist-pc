@@ -484,20 +484,26 @@ set "SRC=%~2"
 set "DST=%~3"
 set "EXE=%~4"
 
-rem 等主程序真正退出（最多 120 秒），否则 exe 被占用覆盖不了
+rem 等主程序真正退出（最多 20 秒），否则 exe 被占用覆盖不了
 rem 注：这里 | find 会产生一个 cmd 子进程，必须由调用方用 CREATE_NO_WINDOW
 rem 给它一个"隐藏的控制台"，否则子进程会自建控制台 → 桌面出现「find "PID"」黑框。
+rem 20 秒还不退就强杀 —— 以前是干等 120 秒再硬覆盖，弹窗一挡就必然覆盖失败，
+rem 程序重启回来还是旧版本（2026-12-15 真实事故）。
 set /a N=0
 :wait
 tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul
 if errorlevel 1 goto copy
 set /a N+=1
-if %N% GEQ 120 goto copy
+if %N% GEQ 20 goto kill
 timeout /t 1 /nobreak >nul
 goto wait
 
+:kill
+taskkill /F /PID %PID% >nul 2>&1
+timeout /t 2 /nobreak >nul
+
 :copy
-robocopy "%SRC%" "%DST%" /E /R:3 /W:2 /NFL /NDL /NJH /NJS /NP >>"%DST%\_update_log.txt" 2>&1
+robocopy "%SRC%" "%DST%" /E /R:5 /W:2 /NFL /NDL /NJH /NJS /NP >>"%DST%\_update_log.txt" 2>&1
 if errorlevel 8 goto fail
 start "" "%EXE%"
 goto done
