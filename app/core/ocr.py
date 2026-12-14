@@ -6,6 +6,8 @@ read_text(img, box) 返回 items：{text, score, cx, cy, x0, y0, x1, y1}
 """
 import re
 import threading
+import time
+import hashlib
 
 import cv2
 import numpy as np
@@ -13,6 +15,38 @@ import numpy as np
 _lock = threading.Lock()
 _engine = None
 _err = ""
+
+# ★ 2026-12-15：帧级 OCR 缓存。
+#   竞技场一个循环里会对同一张截图连续调 _on_list/_on_prepare/_on_settle，
+#   每次都全屏 OCR（实测 ~990ms），纯重复计算。同一帧图 + 同一区域 + 同一 scale
+#   在短窗口内复用结果，990ms×3 → 990ms×1。
+#   防静默错误：key 含图像数据指针 + shape + 内容采样哈希，确保内容变了必定重算；
+#   窗口仅 0.4s，跨帧不会误用。affinity 由 data 指针保证（dev.cap 每帧是新数组）。
+_cache_lock = threading.Lock()
+_ocr_cache = {}          # key -> (expire_ts, items)
+OCR_CACHE_SEC = 0.4
+OCR_CACHE_MAX = 64
+
+
+def _frame_key(img, box, scale, min_score):
+    try:
+        h, w = img.shape[:2]
+        ptr = img.__array_interface__["data"][0]
+        # ★ 内容签名：整图降采样到 32×18 再哈希。
+        #   不能用 Few-point 采样——游戏界面大片静态背景，局部按钮变化碰不到采样点
+        #   就会误用旧帧 OCR 结果（静默错误：界面变了却按旧界面点）。
+        #   降采样覆盖全画面，任何区域变化都会反映到签名；开销 <1ms。
+        thumb = cv2.resize(img, (32, 18), interpolation=cv2.INTER_AREA)
+        sig = hashlib.blake2s(np.ascontiguousarray(thumb).tobytes(),
+                              digest_size=8).digest()
+    except Exception:
+        return None
+    return (ptr, img.shape, sig, tuple(box) if box else None, scale, min_score)
+
+
+def clear_cache():
+    with _cache_lock:
+        _ocr_cache.clear()
 
 
 def engine():
@@ -54,6 +88,19 @@ def _crop(img, box):
 
 def read_text(img, box=None, min_score=0.45, scale=1.0):
     """区域 OCR。scale>1 时先放大（小字兜底），坐标仍归一到整图。"""
+    key = _frame_key(img, box, scale, min_score)
+    if key is not None:
+        now = time.time()
+        with _cache_lock:
+            hit = _ocr_cache.get(key)
+            if hit is not None and hit[0] > now:
+                return [dict(it) for it in hit[1]]
+            if len(_ocr_cache) >= OCR_CACHE_MAX:
+                # 清掉已过期的，仍超就全清（避免无限增长）
+                for k in [k for k, v in _ocr_cache.items() if v[0] <= now]:
+                    _ocr_cache.pop(k, None)
+                if len(_ocr_cache) >= OCR_CACHE_MAX:
+                    _ocr_cache.clear()
     got = _crop(img, box)
     crop, x0, y0, w, h = got
     if crop is None or crop.size == 0:
@@ -89,6 +136,9 @@ def read_text(img, box=None, min_score=0.45, scale=1.0):
             "x0": min(xs) / w, "y0": min(ys) / h,
             "x1": max(xs) / w, "y1": max(ys) / h,
         })
+    if key is not None:
+        with _cache_lock:
+            _ocr_cache[key] = (time.time() + OCR_CACHE_SEC, [dict(it) for it in items])
     return items
 
 
