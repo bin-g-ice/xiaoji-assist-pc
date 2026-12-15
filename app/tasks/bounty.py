@@ -481,6 +481,14 @@ class BountyTask(Task):
         if not prep:
             prep = self._wait_word(dev, ["准备战斗"], 6)
         if not prep:
+            # ★ 2026-12-16：买票（钻石补充次数）后回到准备页时按钮是「战斗开始」
+            #   而不是「准备战斗」→ 旧逻辑存 bounty_prep_missing 后任务失败一次。
+            pf = self._wait_tpl(dev, "bounty_fight_btn.png", [0.62, 0.85, 1.0, 0.99], 0.80, 6)
+            if pf:
+                prep = pf
+        if not prep:
+            prep = self._wait_word(dev, ["战斗开始"], 3)
+        if not prep:
             dev.save_fail_shot("bounty_prep_missing")
             log("没认出「准备战斗」")
             return False

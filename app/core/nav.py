@@ -2,6 +2,7 @@
 """通用导航 —— 对齐 APK 版 lib/导航.js 的核心流程：
 in_main / tap_continue / settle_done / back_to_main / 剧情页 / 关闭弹窗。
 """
+import re
 import time
 
 from . import ocr, vision as V
@@ -241,6 +242,19 @@ def _stick(key, tag):
     return False
 
 
+def reset_cont_stick():
+    """清掉连点熔断状态。
+
+    ★ 2026-12-16：许愿树连续领多个每日宝箱时，每个宝箱结算层都是同一个
+      底部「点击画面继续」文字位置；前 3 个宝箱正常点掉后触发熔断 →
+      第 4 个被误判「认不出点击继续」，连刷 wish_chest_settle/stuck。
+      换到新的奖励结算层（每个宝箱/每轮领奖）前调用一次。
+    """
+    _cont["key"] = ""
+    _cont["n"] = 0
+    _cont["until"] = 0
+
+
 def is_modal(img):
     try:
         tl = V.box_bright(img, [0.00, 0.00, 0.16, 0.16])
@@ -333,6 +347,9 @@ def in_main(img):
     #   旧逻辑误判在主界面，任务对着弹窗空转 350 秒。
     if kicked_dialog(img) is not None:
         return False
+    # 网络/服务器错误弹窗盖在主界面上时同样不能当主界面（点下面按钮全被弹窗吃掉）
+    if net_dialog_open(img):
+        return False
     if V.find_tpl(img, "btn_adv.png", [0.815, 0.855, 0.975, 0.975], 0.85) > 0:
         return True
     if V.find_tpl(img, "btn_adv_new.png", [0.74, 0.82, 1.0, 1.0], 0.82) >= 0.82:
@@ -362,6 +379,8 @@ def in_main_fast(img):
         return False
     # 顶号弹窗：遮罩预判几乎零开销，疑似弹窗才做裁剪 OCR
     if kicked_dialog(img) is not None:
+        return False
+    if net_dialog_open(img):
         return False
     if V.find_tpl(img, "btn_adv.png", [0.815, 0.855, 0.975, 0.975], 0.85) > 0:
         return True
@@ -518,21 +537,62 @@ def close_any(dev, img, log=None):
     return "back"
 
 
-def dismiss_net_dialog(dev, img, log=None):
-    """网络波动提示：找「确认/重试」点掉。"""
+NET_MSG_WORDS = ("网络联机状态", "请确认网络状态", "无法使用广场服务器",
+                 "网络连接", "网络异常", "连接失败", "联机状态",
+                 "服务器繁忙", "无法连接服务器", "无法使用服务器")
+NET_OK_WORDS = {"确认", "确定", "重试", "重新连接", "确认重试", "确定重试"}
+
+
+def _net_dialog_scan(img):
+    """网络/服务器错误弹窗：返回 (提示原文, 确认按钮 item) 或 (None, None)。
+
+    先做便宜的遮罩预判（is_modal），疑似弹窗才裁剪 OCR。
+    ★ 2026-12-16：旧版 dismiss_net_dialog 把提示正文「请确认网络状态。」当按钮点
+      （坐标落在正文上），弹窗永远关不掉，03:06~03:30 让 10+ 个任务反复失败。
+      这里正文和按钮分开找：正文只用于确认是网络提示，真正点的是独立的「确认」按钮。
+    """
+    if img is None:
+        return None, None
     try:
-        for it in ocr.read_text(img):
-            t = it["text"]
-            if ("网络" in t or "连接" in t) and len(t) <= 16:
-                for kw in ("确认", "重试", "确定"):
-                    if kw in t and it["cx"] > 0.3:
-                        (log or dev.log)("网络提示「%s」→ 点 %s" % (t, kw))
-                        dev.tap(it["cx"], it["cy"], "OCR:" + t)
-                        dev.sleep(1.0)
-                        return True
+        if not is_modal(img):
+            return None, None
     except Exception:
-        pass
-    return False
+        return None, None
+    try:
+        items = ocr.read_text(img, [0.10, 0.30, 0.90, 0.90], scale=0.8)
+    except Exception:
+        return None, None
+    hit = None
+    btn = None
+    for it in items:
+        t = re.sub(r"\s+", "", str(it.get("text") or ""))
+        if any(w in t for w in NET_MSG_WORDS):
+            hit = t
+        if t in NET_OK_WORDS and 0.25 <= it["cx"] <= 0.75 \
+                and 0.55 <= it["cy"] <= 0.88:
+            btn = it
+    return hit, btn
+
+
+def net_dialog_open(img):
+    hit, _ = _net_dialog_scan(img)
+    return hit is not None
+
+
+def dismiss_net_dialog(dev, img, log=None):
+    """网络波动/服务器错误提示：「确认/重试」按钮点掉（OCR 定位按钮，不盲点）。"""
+    hit, btn = _net_dialog_scan(img)
+    if not hit:
+        return False
+    log = log or dev.log
+    if not btn:
+        log("网络提示「%s」，但没认出「确认」按钮 → 不盲点" % hit)
+        return False
+    log("网络提示「%s」→ 点「%s」@(%.3f,%.3f)"
+        % (hit, btn["text"], btn["cx"], btn["cy"]))
+    dev.tap(btn["cx"], btn["cy"], "OCR:" + btn["text"])
+    dev.sleep(1.0)
+    return True
 
 
 def buff_popup_open(img):
@@ -844,6 +904,9 @@ def settle_into_game(dev, rounds=24, log=None, info=None):
             if info is not None:
                 info["blocked"] = "kicked"
             return False
+        if dismiss_net_dialog(dev, img, log):
+            dev.sleep(0.4)
+            continue
         if in_main_fast(img):
             log("已确认在主界面")
             return True
@@ -1166,6 +1229,11 @@ def _is_plaza(img):
 def _leave_plaza_once(dev, img, log):
     """在广场时按返回→打开「离开广场」→点蓝色「离开」；认不出按钮就停手，
     绝不反复点右上 X（2026-12-04 模拟器卡死根因）。"""
+    # ★ 2026-12-16：点离开时若服务器抽风会弹「目前无法使用广场服务器。」/
+    #   「网络联机状态不稳定，请确认网络状态。」+ 确认，盖住离开按钮 → 旧逻辑
+    #   连点 1 小时离开都没用。先识别并点掉这类弹窗，下一轮再继续离开。
+    if dismiss_net_dialog(dev, img, log):
+        return True
     panel = False
     try:
         panel = V.find_tpl(img, "plaza_leave.png", [0.38, 0.05, 0.62, 0.17], 0.80) >= 0.80
@@ -1214,6 +1282,9 @@ def back_to_main(dev, max_tries=8, log=None):
             continue
         if in_main(img):
             return True
+        # 网络/服务器错误弹窗：先点「确认」关掉，再重新判断当前界面
+        if dismiss_net_dialog(dev, img, log):
+            continue
         kd = kicked_dialog(img)
         if kd is not None:
             _handle_kicked(dev, kd, log)

@@ -935,7 +935,7 @@ class BeadsCollector:
         b = pos or self.B.get("buy", [0.534, 0.774])
         return greenness(img, b[0], b[1], 0.060, 0.030)
 
-    def _wait_detail(self, max_ms=1600, pos=None):
+    def _wait_detail(self, max_ms=1600, pos=None, before=None):
         t0 = time.time()
         while (time.time() - t0) * 1000.0 < max_ms:
             self.dev.sleep(0.25)
@@ -943,6 +943,13 @@ class BeadsCollector:
             if im is None:
                 continue
             if self._buy_green(im, pos) >= 20:
+                return im
+            # ★ 2026-12-16：第一屏下中格那件商品的详情弹窗里绿色购买按钮不在
+            #   标准位置（绿度 <20），旧逻辑只认绿按钮 → 误判「点不开」，
+            #   每小时白刷一张 beads_cell_missing。弹窗确实打开（遮罩+画面变化）
+            #   也按已打开处理，后续 _buy 认不出绿按钮会“只采不买”。
+            if pos is None and before is not None and _popup_open(im) \
+                    and _center_diff(before, im) >= 12.0:
                 return im
         return None
 
@@ -1066,7 +1073,7 @@ class BeadsCollector:
         opened = False
         before = self.dev.cap()
         if self.dev.tap(cx, cy, "图色:贝艺廊格子"):
-            opened = self._wait_detail(1600) is not None
+            opened = self._wait_detail(1600, before=before) is not None
         if not opened:
             nf = self.dev.cap()
             if nf is not None:
@@ -1078,7 +1085,7 @@ class BeadsCollector:
                 if not self.dev.tap(cx, cy, "图色:贝艺廊格子"):
                     return None
                 # 第二次多等 1 秒：网络慢时详情弹窗会晚到，别急着判「点不开」
-                opened = self._wait_detail(2600) is not None
+                opened = self._wait_detail(2600, before=before) is not None
         if not opened:
             gi = self.dev.cap()
             if gi is not None:

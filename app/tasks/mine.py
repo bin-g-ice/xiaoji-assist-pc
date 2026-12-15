@@ -215,30 +215,60 @@ class MineTask(Task):
         img = dev.cap()
         if img is None:
             return False
-        ep = nav.tap_kingdom_event(dev, img)
-        if not ep:
-            dev.save_fail_shot("mine_kingdom_entry", img)
-            log("没认出「王国活动」入口")
-            return False
-        dev.sleep(1.0)
+        panel_words = ("许愿树", "热气球", "熊熊果冻列车", "研究室", "地精",
+                       "矿山", "相约之亭", "竞技场", "大骚动", "通行证")
         card = None
-        for _ in range(10):
-            im = dev.cap()
-            if im is not None:
-                if nav.dismiss_net_dialog(dev, im):
-                    dev.sleep(1.0)
-                    continue
-                try:
-                    for it in ocr.read_text(im):
-                        s = it["text"]
-                        if ("地底矿山" in s or s == "矿山") and it["cy"] > 0.30:
-                            card = it
-                            break
-                except Exception:
-                    pass
-            if card:
-                break
+        panel_seen = False
+        for attempt in range(3):
+            cur = dev.cap() if attempt else img
+            if cur is None:
+                return False
+            ep = nav.tap_kingdom_event(dev, cur)
+            if not ep:
+                if attempt == 0:
+                    dev.save_fail_shot("mine_kingdom_entry", cur)
+                    log("没认出「王国活动」入口")
+                return False
+            if attempt:
+                log("王国活动面板没打开 → 再点一次入口（第 %d 次）" % (attempt + 1))
             dev.sleep(1.0)
+            panel_seen = False
+            miss = 0
+            for _ in range(5):
+                im = dev.cap()
+                if im is not None:
+                    if nav.dismiss_net_dialog(dev, im):
+                        dev.sleep(1.0)
+                        continue
+                    try:
+                        its = ocr.read_text(im)
+                        for it in its:
+                            s = it["text"]
+                            if ("地底矿山" in s or s == "矿山") and it["cy"] > 0.30:
+                                card = it
+                                break
+                        if not card:
+                            for it in its:
+                                s = it["text"]
+                                if any(w in s for w in panel_words) and \
+                                        0.16 <= it["cx"] <= 0.84 and \
+                                        0.22 <= it["cy"] <= 0.86:
+                                    panel_seen = True
+                                    break
+                    except Exception:
+                        pass
+                if card:
+                    break
+                if panel_seen:
+                    miss = 0
+                else:
+                    miss += 1
+                    if miss >= 2:
+                        # 两次都没看到任何活动卡片 → 面板没打开，马上重点入口
+                        break
+                dev.sleep(0.7)
+            if card or panel_seen:
+                break
         if not card:
             dev.save_fail_shot("mine_card_missing")
             log("王国活动面板里没找到「矿山」入口")

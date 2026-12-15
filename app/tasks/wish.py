@@ -783,6 +783,9 @@ class WishTask(Task):
                 log("宝箱弹层没认出来 → 本轮停止领取，不重复点按钮")
                 dev.save_fail_shot("wish_chest_stuck")
                 return
+            # ★ 2026-12-16：每个宝箱结算层都是同一个「点击画面继续」位置，
+            #   不清熔断的话第 4 个宝箱会被 _stick 当成连点卡住而误判认不出。
+            nav.reset_cont_stick()
             for _ in range(2):
                 im = dev.cap()
                 if im is None:

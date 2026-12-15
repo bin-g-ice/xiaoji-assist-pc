@@ -134,10 +134,102 @@ def test_beads_big_soldout_skip():
     assert any("售罄" in m for m in dev.logs), "没记录售罄跳过：%r" % dev.logs
 
 
+def _fixture(name):
+    import cv2
+    import numpy as np
+    p = os.path.join(ROOT, "tests", name)
+    if not os.path.exists(p):
+        return None
+    return cv2.imdecode(np.fromfile(p, dtype=np.uint8), cv2.IMREAD_COLOR)
+
+
+def test_net_dialog_taps_confirm_button():
+    """网络不稳定弹窗：旧逻辑点在正文「请确认网络状态。」上，永远关不掉。"""
+    img = _fixture("fixtures_net_unstable.png")
+    if img is None:
+        print("跳过（无网络弹窗样本）")
+        return
+    dev = FakeDev(img)
+    assert nav.in_main(img) is False, "网络弹窗盖着主界面仍被当主界面"
+    assert nav.dismiss_net_dialog(dev, img) is True
+    assert len(dev.taps) == 1, "没点确认：%r" % dev.taps
+    x, y, why = dev.taps[0]
+    assert 0.45 <= x <= 0.55 and 0.65 <= y <= 0.75, \
+        "点到了提示正文而不是「确认」按钮：%r" % dev.taps
+    assert why == "OCR:确认"
+
+
+def test_plaza_server_error_dismissed_before_leave():
+    """点离开弹出「目前无法使用广场服务器。」：先点确认，不盲点被遮住的离开。"""
+    img = _fixture("fixtures_plaza_server_error.png")
+    if img is None:
+        print("跳过（无广场服务器错误样本）")
+        return
+    dev = FakeDev(img)
+    assert nav.dismiss_net_dialog(dev, img) is True
+    assert len(dev.taps) == 1 and 0.65 <= dev.taps[0][1] <= 0.75, dev.taps
+
+    dev2 = FakeDev(img)
+    assert nav._leave_plaza_once(dev2, img, dev2.log) is True
+    assert dev2.taps and dev2.taps[0][2] == "OCR:确认", \
+        "_leave_plaza_once 没先关服务器错误弹窗：%r" % dev2.taps
+    assert not any(abs(t[0] - 0.406) < 0.02 and abs(t[1] - 0.894) < 0.02
+                   for t in dev2.taps), "被弹窗盖住时还盲点「离开」"
+
+
+def test_reset_cont_stick():
+    """许愿树连续宝箱：压满 3 次熔断后，新结算层 reset 后能正常点继续。"""
+    nav.reset_cont_stick()
+    key = "点击画面继续@0.50,0.87"
+    assert nav._stick(key, "cont") is False
+    assert nav._stick(key, "cont") is False
+    assert nav._stick(key, "cont") is False
+    assert nav._stick(key, "cont") is True, "连续 4 次应触发熔断"
+    nav.reset_cont_stick()
+    assert nav._stick(key, "cont") is False, "reset 后仍被熔断拦住"
+
+
+def test_beads_grid_not_taken_as_detail_popup():
+    """贝艺廊货架整屏不能被当成详情弹窗（否则 _wait_detail 误判已打开）。"""
+    img = _load("beads_cell_missing_20261215_234858.png")
+    if img is None:
+        print("跳过（无贝艺廊截图样本）")
+        return
+    from app.tasks import shop_collect as SC
+    assert SC._popup_open(img) is False
+    dev = FakeDev(img)
+    col = SC.BeadsCollector(dev)
+    assert col._wait_detail(200, before=img) is None
+
+
+def test_restart_timer_persists():
+    """4 小时重启计时跨程序重启保留；停机超 12h 重新计时。"""
+    import tempfile
+    import time
+    from app.core import runner as R
+    old = R.DATA_DIR
+    R.DATA_DIR = tempfile.mkdtemp(prefix="xiaoji_restart_")
+    try:
+        r = object.__new__(R.InstanceRunner)
+        r.serial = "127.0.0.1:9999"
+        now = time.time()
+        r._save_boot_at(now - 3600)
+        assert abs(r._load_boot_at() - (now - 3600)) < 3, "1 小时前的计时没恢复"
+        r._save_boot_at(now - 13 * 3600)
+        assert abs(r._load_boot_at() - now) < 3, "停机超 12h 应重新计时"
+    finally:
+        R.DATA_DIR = old
+
+
 if __name__ == "__main__":
     import traceback
+    tests = (test_gate_screenshot, test_kicked_screenshot, test_beads_big_soldout_skip,
+             test_net_dialog_taps_confirm_button,
+             test_plaza_server_error_dismissed_before_leave,
+             test_reset_cont_stick, test_beads_grid_not_taken_as_detail_popup,
+             test_restart_timer_persists)
     ok = 0
-    for fn in (test_gate_screenshot, test_kicked_screenshot, test_beads_big_soldout_skip):
+    for fn in tests:
         try:
             fn()
             print("[PASS]", fn.__name__)
@@ -145,5 +237,5 @@ if __name__ == "__main__":
         except Exception:
             print("[FAIL]", fn.__name__)
             traceback.print_exc()
-    print("通过 %d/3" % ok)
-    sys.exit(0 if ok == 3 else 1)
+    print("通过 %d/%d" % (ok, len(tests)))
+    sys.exit(0 if ok == len(tests) else 1)

@@ -153,7 +153,11 @@ class InstanceRunner:
         #   用户看到的现象就是「怪物大骚动怎么没去」。任务内部各自有状态判断
         #   （研究室剩余时间、热气球探险、贸易船期、竞技场票数），跑一遍不会重复消耗。
         self._first_round = True
-        self._boot_at = time.time()   # 本实例上次启动/重启时间（四小时定时重启计时）
+        # 本实例上次重启模拟器/上次开始计时（四小时定时重启计时）。
+        # ★ 2026-12-16：跨程序重启持久化（4h 维护节奏不再因更新/重开面板被清零；
+        #   停机超过 12h 才重新计时）。同时修复重启失败仍推进计时导致 4h 后才重试。
+        self._boot_at = self._load_boot_at()
+        self._save_boot_at(self._boot_at)
         self._retry_at = {}           # 任务失败快速重试：key -> (到点时间戳, 已重试次数)
         self._settle_block = ""       # 收尾被拦截："" / "gate"（登录协议页）/ "kicked"（顶号）
         self._stop = threading.Event()
@@ -371,6 +375,32 @@ class InstanceRunner:
             pass
         return False
 
+    def _restart_state_path(self):
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(self.serial))
+        return os.path.join(DATA_DIR, "restart_last_%s.json" % safe)
+
+    def _load_boot_at(self):
+        now = time.time()
+        try:
+            with open(self._restart_state_path(), "r", encoding="utf-8") as f:
+                ts = float(json.load(f).get("last_restart_ts") or 0)
+            # 4h 维护节奏跨程序重启延续；停机超过 12h 视为新一轮，从现在重新计时
+            if 0 <= now - ts <= 12 * 3600:
+                return ts
+        except Exception:
+            pass
+        return now
+
+    def _save_boot_at(self, ts):
+        try:
+            p = self._restart_state_path()
+            tmp = p + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"last_restart_ts": ts}, f)
+            os.replace(tmp, p)
+        except Exception:
+            pass
+
     def _settle(self):
         """公告弹窗 / 标题页 / 加载页 / 资源下载：逐层识别收敛到游戏主界面。
 
@@ -479,11 +509,15 @@ class InstanceRunner:
                          % ((time.time() - self._boot_at) / 3600.0))
                 ok = mumusdk.restart_instance(self.dev.serial, self.dev.adb,
                                               log=self.log, name=self.name)
-                self._boot_at = time.time()
                 if not ok:
+                    # 2 分钟后再试（旧版这里也把 _boot_at 更新成现在，实际一拖 4 小时）
+                    self._boot_at = time.time() - RESTART_EVERY_SEC + 120
+                    self._save_boot_at(self._boot_at)
                     self.log("定时重启失败 → 2 分钟后再试")
                     self._sleep_break(120)
                     continue
+                self._boot_at = time.time()
+                self._save_boot_at(self._boot_at)
                 self.status = "运行中"
                 try:
                     self.dev.w, self.dev.h = self.dev.adb.wm_size()
@@ -808,8 +842,18 @@ class InstanceRunner:
                 nav.back_to_main(self.dev, 6)
             except Exception:
                 pass
-        self.log("[广场] 已离开广场 → 回主界面%s"
-                 % ("（最近任务已到点）" if due_hit else ""))
+        still_plaza = False
+        try:
+            still_plaza = bool(task._in_plaza(self.dev))
+        except Exception:
+            pass
+        if still_plaza:
+            # ★ 2026-12-16：旧逻辑不管有没有离开都打「已离开广场」，实际被
+            #   「目前无法使用广场服务器」弹窗卡在广场 1 小时没人发现。
+            self.log("[广场] 离开失败：仍停在广场 → 收尾/任务会继续识别弹窗并重试")
+        else:
+            self.log("[广场] 已离开广场 → 回主界面%s"
+                     % ("（最近任务已到点）" if due_hit else ""))
         self.status = "等待下一轮"
 
     # ---------------- 单项功能 ----------------

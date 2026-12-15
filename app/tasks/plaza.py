@@ -109,11 +109,20 @@ class PlazaTask(Task):
                 continue
             dev.log("进入广场，等整场景加载…")
             re_clicked = False
+            tries = max(tries, 10)
             for i in range(tries):
-                dev.sleep(2.0)
+                dev.sleep(1.6)
                 if self._in_plaza(dev):
                     dev.log("已在广场")
                     return True
+                # ★ 2026-12-16：进广场中途弹「网络联机状态不稳定」会吃掉入口点击，
+                #   旧逻辑干等 16 秒超时 → 3 次 plaza_enter_wait。弹一次确认一次再重试。
+                im = dev.cap()
+                if im is not None and nav.dismiss_net_dialog(dev, im, dev.log):
+                    dev.log("进广场被网络提示挡住 → 点确认后重点入口")
+                    dev.sleep(0.8)
+                    self._tap_entry(dev)
+                    continue
                 if not re_clicked and i >= 2:
                     re_clicked = True
                     dev.log("还没进广场，再点一次入口")
@@ -917,6 +926,10 @@ class PlazaTask(Task):
             if not self._in_plaza(dev):
                 return nav.back_to_main(dev, 8)
             img = dev.cap()
+            # 点「离开」时可能弹「目前无法使用广场服务器/网络联机不稳定」：先点确认
+            if img is not None and nav.dismiss_net_dialog(dev, img, dev.log):
+                dev.sleep(0.8)
+                continue
             panel = self._panel_open(img)
             lp = self._find_leave_btn(img) if panel else None
             if panel and lp:

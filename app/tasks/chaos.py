@@ -247,6 +247,22 @@ class ChaosTask(Task):
             return False
         dev.sleep(2.0)
 
+        # ★ 2026-12-16：大骚动重试偶尔点进普通关卡的「挑战」编队页（右上「选择挑战
+        #   等级」/「尝试挑战等级」），那里没有金色快转 → 旧逻辑干等 36 秒再存大图。
+        #   认出来立刻退出重试，不白等、不刷失败截图。
+        cimg = dev.cap()
+        if cimg is not None:
+            ctxt = ""
+            try:
+                for it in ocr.read_text(cimg, [0.20, 0.0, 1.0, 0.48], scale=0.8):
+                    ctxt += it["text"]
+            except Exception:
+                pass
+            if any(w in ctxt for w in ("选择挑战等级", "尝试挑战等级", "挑战模式最高成功等级")):
+                log("误进挑战模式编队页（无金色快转）→ 退出，本轮跳过")
+                self._tap_tpl(dev, "exit", "exit", 0.85, "退出编队", 3, 0.8)
+                return False
+
         # 编队界面底部金色快转（首次进编队加载可能 20 秒+，最多等约 36 秒）
         if not self._tap_tpl(dev, "gold", "gold", 0.85, "金色快转", 45, 0.8):
             log("没看到金色快转，退出编队")

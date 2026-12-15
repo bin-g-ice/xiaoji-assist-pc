@@ -175,7 +175,7 @@ class TrainTask(Task):
             else:
                 dev.back()
             dev.sleep(1.0)
-            dev.save_fail_shot("train_pay_dialog_blocked")
+            # 这是防误花水晶的正常拦截（已点取消关闭），不留失败截图刷屏
             return False
         tp0 = V.find_tpl_pos(img, "train_ticket_btn.png", [0.20, 0.70, 0.80, 1.0], 0.72)
         if tp0["score"] >= 0.72 and tp0["cx"] > self.USE_X_MAX:
