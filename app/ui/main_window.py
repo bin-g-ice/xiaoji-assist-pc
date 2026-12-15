@@ -670,6 +670,8 @@ class MainWindow(QMainWindow):
         self.tick_handlers = []
         self.cards = []
         self.runners = {}
+        self._ghost_connecting = set()   # 正在连接中的实例 serial：窗口一出现就藏，别闪
+        self._ghost_online = {}          # serial -> (ts, online)：隐身范围查询的在线缓存
         self._selected = None
         self._form_task_key = ""
         self._form_target = None
@@ -709,6 +711,8 @@ class MainWindow(QMainWindow):
         # 250ms 轮询（约 4fps）+ _preview_busy 串行门控：够看清操作，CPU 占用更低
         self.preview_timer.start(250)
         self._apply_dev_mode()
+        # ★ 2026-12-16 用户：隐身窗口只藏「连接上的实例」，没连接的 MuMu 实例窗口不碰
+        mumuwindow.set_scope_provider(self._ghost_scope_hwnds)
         self._apply_ghost()
         # 授权：启动后自动向服务器同步一次（10 分钟内复用缓存）
         self._lic_busy = False
@@ -2328,7 +2332,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         for h in mumuwindow.instance_windows():
-            if h != hwnd:
+            if h != hwnd and h in self._ghost_scope_hwnds():
                 mumuwindow.set_visible(h, False)
         if hwnd:
             mumuwindow.set_visible(hwnd, True)
@@ -2777,28 +2781,109 @@ class MainWindow(QMainWindow):
     def _wait_connect(self, runner):
         connected = False
         ghost = bool(settings.get("ghost_window", True))
-        for i in range(150):          # 30 秒内每 0.2 秒隐藏一次，窗口几乎不会露脸
-            if ghost:
-                MainWindow._hide_mumu_windows()
-            if not connected and i % 15 == 0:
-                # 实例启动后 adb 端口可能顺延（16416→16417），跟着实例真实端口走
-                try:
-                    new, _idx = mumusdk.resolve_serial(runner.dev.serial, runner.name)
-                    if new and new != runner.dev.serial:
-                        runner.dev.set_serial(new)
-                except Exception:
-                    pass
-                if runner.dev.adb.connect():
-                    connected = True
-                    runner.log("模拟器已在后台启动，adb 连接成功（画面只在面板内显示）")
-            time.sleep(0.2)
+        s0 = str(runner.dev.serial or "")
+        if s0:
+            self._ghost_connecting.add(s0)
+        try:
+            for i in range(150):          # 30 秒内每 0.2 秒隐藏一次，窗口几乎不会露脸
+                if ghost:
+                    cur = str(runner.dev.serial or "")
+                    if cur:
+                        self._ghost_connecting.add(cur)
+                    MainWindow._hide_mumu_windows()
+                if not connected and i % 15 == 0:
+                    # 实例启动后 adb 端口可能顺延（16416→16417），跟着实例真实端口走
+                    try:
+                        new, _idx = mumusdk.resolve_serial(runner.dev.serial, runner.name)
+                        if new and new != runner.dev.serial:
+                            runner.dev.set_serial(new)
+                    except Exception:
+                        pass
+                    if runner.dev.adb.connect():
+                        connected = True
+                        self._ghost_online[str(runner.dev.serial or "")] = (time.time(), True)
+                        runner.log("模拟器已在后台启动，adb 连接成功（画面只在面板内显示）")
+                time.sleep(0.2)
+        finally:
+            for s in (s0, str(runner.dev.serial or "")):
+                if s:
+                    self._ghost_connecting.discard(s)
         if not connected:
             runner.log("模拟器启动后 30 秒仍未连上，请检查端口或手动点「连接」")
 
     @staticmethod
     def _hide_mumu_windows():
-        """隐藏 MuMu 实例窗口：不弹窗、不占任务栏，画面只在面板内显示。"""
+        """隐藏「连接上的」MuMu 实例窗口：不弹窗、不占任务栏，画面只在面板内显示。
+
+        范围由 _ghost_scope_hwnds 限定：本机没连接的其它 MuMu 实例窗口不动。
+        """
         mumuwindow.hide_mumu_windows()
+
+    def _ghost_scope_hwnds(self):
+        """隐身窗口的隐藏范围：只算「连接上的实例」。
+
+        ★ 2026-12-16 用户：小鸡辅助把没连接的 MuMu 实例也隐藏了，应该只隐藏
+          连接上的实例。规则：
+            · 账号列表里的实例，且 adb 在线（或刚连上）→ 算连接上；
+            · 正在由面板拉起/连接的实例（_ghost_connecting / 状态「连接中」）→ 也算；
+            · 不在账号列表里的 MuMu 实例（用户自己开的）→ 绝不动。
+        线程安全：可能在 mumusdk 后台线程调用，只读 cfg/runners 等普通数据。
+        """
+        try:
+            rows = mumuwindow.instance_window_info()
+        except Exception:
+            rows = []
+        if not rows:
+            return set()
+        by_title = {}
+        all_hwnds = set()
+        for hwnd, title, _pid in rows:
+            all_hwnds.add(hwnd)
+            by_title.setdefault(str(title or "").strip(), hwnd)
+        now = time.time()
+        out = set()
+        mgr = self.cfg.get("mumu_manager") or None
+        try:
+            insts = list(self.cfg.get("instances") or [])
+        except Exception:
+            insts = []
+        for inst in insts:
+            inst_serial = str(inst.get("serial") or "")
+            if not inst_serial:
+                continue
+            runner = self.runners.get(inst.get("id"))
+            serial = str(runner.dev.serial or inst_serial) if runner is not None else inst_serial
+            connected = False
+            if inst_serial in self._ghost_connecting or serial in self._ghost_connecting:
+                connected = True
+            elif runner is not None and runner.status == "连接中":
+                connected = True
+            else:
+                hit = self._ghost_online.get(serial)
+                if hit is not None and now - hit[0] < 1.5:
+                    connected = bool(hit[1])
+                else:
+                    try:
+                        adb = runner.dev.adb if runner is not None else None
+                        if adb is None:
+                            from ..core.adb import Adb
+                            adb = Adb(serial, self.cfg.get("adb_path"))
+                        connected = bool(adb.online())
+                    except Exception:
+                        connected = False
+                    self._ghost_online[serial] = (now, connected)
+            if not connected:
+                continue
+            # 窗口标题就是 MuMu 实例名（如「小鸡-3」）；找不到再按 serial 反查
+            hwnd = by_title.get(str(inst.get("name") or "").strip(), 0)
+            if not hwnd:
+                try:
+                    hwnd = mumusdk.window_for_serial(inst_serial, mgr)
+                except Exception:
+                    hwnd = 0
+            if hwnd and hwnd in all_hwnds:
+                out.add(hwnd)
+        return out
 
     # ---------------- 预览 ----------------
     def _tick_preview(self):
@@ -2911,10 +2996,11 @@ class MainWindow(QMainWindow):
             return 0
 
     def _show_only_selected(self):
-        """只显示当前选中实例的窗口，其它实例保持隐身。"""
+        """只显示当前选中实例的窗口，其它「连接上的」实例保持隐身（没连接的实例不动）。"""
         hwnd = self._instance_hwnd()
+        scope = self._ghost_scope_hwnds()
         for h in mumuwindow.instance_windows():
-            if h != hwnd:
+            if h != hwnd and h in scope:
                 mumuwindow.set_visible(h, False)
         if hwnd:
             mumuwindow.set_visible(hwnd, True)

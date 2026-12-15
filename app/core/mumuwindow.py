@@ -9,6 +9,7 @@ import os
 
 _ghost = True
 _hidden = set()          # 被我们隐藏过的窗口句柄，显示时只认这些
+_scope_fn = None         # 面板注册的隐身范围：() -> 窗口句柄集合；None=全部实例窗口
 
 # 实例窗口所在进程（小写 exe 名）
 _INSTANCE_EXE = ("mumunxdevice.exe", "mumuplayer.exe")
@@ -141,6 +142,38 @@ def _show(hwnds):
     return n
 
 
+def set_scope_provider(fn):
+    """注册隐身范围：fn() 返回「连接上的实例」窗口句柄集合；None = 全部实例窗口。
+
+    ★ 2026-12-16 用户：小鸡辅助把没连接的 MuMu 实例窗口也一起隐藏了。
+      面板注册后，隐身只藏自己连上的实例；本机别的 MuMu 实例窗口一律不碰。
+    """
+    global _scope_fn
+    _scope_fn = fn
+
+
+def _ghost_targets():
+    """本次隐身该隐藏的实例窗口（有范围限定就只取范围内的）。"""
+    try:
+        wins = _iter_instance_windows()
+    except Exception:
+        return []
+    fn = _scope_fn
+    if fn is None:
+        return wins
+    try:
+        allow = fn()
+    except Exception:
+        return []
+    if allow is None:
+        return wins
+    try:
+        allow = set(allow)
+    except Exception:
+        return []
+    return [h for h in wins if h in allow]
+
+
 def _apply(visible):
     if os.name != "nt":
         return 0
@@ -153,7 +186,7 @@ def _apply(visible):
             n = _show(targets)
             _hidden.clear()
             return n
-        return _hide(_iter_instance_windows())
+        return _hide(_ghost_targets())
     except Exception:
         return 0
 

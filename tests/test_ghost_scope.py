@@ -1,0 +1,144 @@
+# -*- coding: utf-8 -*-
+"""隐身窗口范围回归测试（2026-12-16）。
+
+用户：小鸡辅助把「没连接的实例」窗口也隐藏了，应该只隐藏连接上的实例。
+测：
+  1. mumuwindow 的范围过滤：set_scope_provider 之后只隐藏范围内句柄；
+     provider 异常时不隐藏任何窗口；未注册/返回 None 维持旧行为（全部）。
+  2. MainWindow._ghost_scope_hwnds：只认账号列表里 adb 在线/连接中的实例；
+     不在账号列表里的 MuMu 实例窗口一律不算；名字反查兜底仍须是真实窗口。
+  3. _show_only_selected：切换只显示选中时，没连接的实例窗口不被隐藏。
+"""
+import os
+import sys
+import time
+import types
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from app.core import mumuwindow as MW
+from app.ui.main_window import MainWindow
+
+
+class _FakeAdb:
+    def __init__(self, online):
+        self._online = online
+
+    def online(self):
+        return self._online
+
+
+class _FakeDev:
+    def __init__(self, serial, online):
+        self.serial = serial
+        self.adb = _FakeAdb(online)
+
+
+class _FakeRunner:
+    def __init__(self, serial, online, status=""):
+        self.dev = _FakeDev(serial, online)
+        self.status = status
+
+
+def test_mumuwindow_scope():
+    old_iter, old_hide, old_fn = MW._iter_instance_windows, MW._hide, MW._scope_fn
+    calls = []
+    MW._iter_instance_windows = lambda: [11, 22, 33]
+    MW._hide = lambda hws: (calls.append(list(hws)), len(list(hws)))[1]
+    try:
+        MW.set_scope_provider(lambda: {22})
+        assert MW._apply(False) == 1 and calls[-1] == [22], calls
+
+        def _boom():
+            raise RuntimeError("provider failed")
+        MW.set_scope_provider(_boom)
+        assert MW._apply(False) == 0 and calls[-1] == [], calls
+
+        MW.set_scope_provider(lambda: set())
+        assert MW._apply(False) == 0
+
+        MW.set_scope_provider(lambda: None)
+        assert MW._apply(False) == 3 and calls[-1] == [11, 22, 33]
+
+        MW.set_scope_provider(None)
+        assert MW._apply(False) == 3 and calls[-1] == [11, 22, 33]
+    finally:
+        MW._iter_instance_windows, MW._hide, MW._scope_fn = old_iter, old_hide, old_fn
+    print("PASS mumuwindow scope")
+
+
+def test_scope_hwnds():
+    old_info, old_wfs = MW.instance_window_info, None
+    from app.core import mumusdk
+    old_wfs = mumusdk.window_for_serial
+    try:
+        MW.instance_window_info = lambda: [
+            (101, "小鸡-1", 1001), (102, "小鸡-2", 1002), (103, "私用实例", 1003)]
+        r1 = _FakeRunner("127.0.0.1:16416", True)
+        r2 = _FakeRunner("127.0.0.1:16448", False)
+        fake = types.SimpleNamespace(
+            cfg={"instances": [
+                {"id": "a", "name": "小鸡-1", "serial": "127.0.0.1:16416"},
+                {"id": "b", "name": "小鸡-2", "serial": "127.0.0.1:16448"},
+            ]},
+            runners={"a": r1, "b": r2},
+            _ghost_connecting=set(),
+            _ghost_online={},
+        )
+        got = MainWindow._ghost_scope_hwnds(fake)
+        assert got == {101}, got            # 只藏在线的那一个，私用实例 103 不碰
+
+        # 连接中（刚拉起、adb 还没上线）→ 也要藏，否则窗口会闪
+        fake._ghost_connecting = {"127.0.0.1:16448"}
+        got = MainWindow._ghost_scope_hwnds(fake)
+        assert got == {101, 102}, got
+
+        # 离线账号但状态是「连接中」→ 算连接中
+        r2.status = "连接中"
+        fake._ghost_connecting = set()
+        fake._ghost_online = {}
+        got = MainWindow._ghost_scope_hwnds(fake)
+        assert got == {101, 102}, got
+
+        # 名字对不上窗口标题 → 用 serial 反查；反查结果必须是真实扫描到的窗口
+        fake.cfg["instances"][0]["name"] = "改过名的卡片"
+        mumusdk.window_for_serial = lambda serial, mgr=None: 101
+        got = MainWindow._ghost_scope_hwnds(fake)
+        assert 101 in got, got
+        mumusdk.window_for_serial = lambda serial, mgr=None: 999
+        r2.status = ""
+        fake._ghost_online = {}
+        r2.dev.adb._online = False
+        fake.cfg["instances"] = [fake.cfg["instances"][0]]
+        got = MainWindow._ghost_scope_hwnds(fake)
+        assert got == set(), got           # 999 不在扫描结果里 → 绝不收
+    finally:
+        MW.instance_window_info = old_info
+        mumusdk.window_for_serial = old_wfs
+    print("PASS ghost scope hwnds")
+
+
+def test_show_only_selected_touches_scope():
+    old_wins, old_set = MW.instance_windows, MW.set_visible
+    calls = []
+    MW.instance_windows = lambda: [101, 102, 103]
+    MW.set_visible = lambda h, v: (calls.append((h, v)), True)[1]
+    try:
+        fake = types.SimpleNamespace(
+            _instance_hwnd=lambda: 101,
+            _ghost_scope_hwnds=lambda: {102},   # 只有 102 是连接上的另一实例
+        )
+        assert MainWindow._show_only_selected(fake) is True
+        assert calls == [(102, False), (101, True)], calls   # 未连接的 103 不碰
+    finally:
+        MW.instance_windows, MW.set_visible = old_wins, old_set
+    print("PASS show_only_selected scope")
+
+
+if __name__ == "__main__":
+    test_mumuwindow_scope()
+    test_scope_hwnds()
+    test_show_only_selected_touches_scope()
+    print("ALL PASS")
