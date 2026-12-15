@@ -49,6 +49,7 @@ class FakeDev:
         self.taps = []
         self.backs = 0
         self.logs = []
+        self.fails = []
 
     def cap(self):
         return self.img
@@ -65,6 +66,9 @@ class FakeDev:
 
     def log(self, msg):
         self.logs.append(msg)
+
+    def save_fail_shot(self, name, img=None):
+        self.fails.append(name)
 
 
 def test_gate_screenshot():
@@ -114,10 +118,26 @@ def test_kicked_screenshot():
     assert dev2.backs == 0, "顶号弹窗上不应空按返回"
 
 
+def test_beads_big_soldout_skip():
+    """贝艺廊大格售罄（红缎带）→ 直接跳过，不连点、不存 beads_big_missing 失败图。"""
+    img = _load("beads_cell_missing_20261215_234858.png")
+    if img is None:
+        print("跳过（本机无贝艺廊售罄截图样本）")
+        return
+    from app.tasks import shop_collect as SC
+    dev = FakeDev(img)
+    col = SC.BeadsCollector(dev)
+    got = col._probe_big()
+    assert got is None
+    assert dev.taps == [], "售罄大格仍去点了：%r" % dev.taps
+    assert not dev.fails, "售罄大格仍存失败图：%r" % dev.fails
+    assert any("售罄" in m for m in dev.logs), "没记录售罄跳过：%r" % dev.logs
+
+
 if __name__ == "__main__":
     import traceback
     ok = 0
-    for fn in (test_gate_screenshot, test_kicked_screenshot):
+    for fn in (test_gate_screenshot, test_kicked_screenshot, test_beads_big_soldout_skip):
         try:
             fn()
             print("[PASS]", fn.__name__)
@@ -125,5 +145,5 @@ if __name__ == "__main__":
         except Exception:
             print("[FAIL]", fn.__name__)
             traceback.print_exc()
-    print("通过 %d/2" % ok)
-    sys.exit(0 if ok == 2 else 1)
+    print("通过 %d/3" % ok)
+    sys.exit(0 if ok == 3 else 1)

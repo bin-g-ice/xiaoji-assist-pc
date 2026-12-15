@@ -1135,6 +1135,13 @@ class BeadsCollector:
         px, py = self.BIG_CENTER
         opened = False
         before = self.dev.cap()
+        # ★ 2026-12-16：大格售罄时会盖着红色「售罄！」缎带（实测红占比 0.27），
+        #   旧逻辑不认缎带、连点两次点不开还存 beads_big_missing，每次补货后白刷一张失败图。
+        if before is not None:
+            rr = red_ratio(before, [px - 0.095, py - 0.21, px + 0.095, py + 0.05])
+            if rr >= 0.05:
+                self.log("  高级灵魂石大格售罄（红 %.3f）→ 不点，跳过" % rr)
+                return None
         if self.dev.tap(px, py, "图色:高级灵魂石大格"):
             opened = self._wait_detail(1600, self.BIG_BUY) is not None
         if not opened:
@@ -1144,7 +1151,11 @@ class BeadsCollector:
         if not opened:
             gi = self.dev.cap()
             if gi is not None:
-                self.dev.save_fail_shot("beads_big_missing", gi)
+                rr = red_ratio(gi, [px - 0.095, py - 0.21, px + 0.095, py + 0.05])
+                if rr > 0.03:
+                    self.log("  高级灵魂石大格售罄（红 %.3f）→ 跳过" % rr)
+                else:
+                    self.dev.save_fail_shot("beads_big_missing", gi)
             self.log("  高级灵魂石大格点不开，跳过")
             self._dismiss_tip()   # 提示层不关会连带后面 6 格全废
             return None
