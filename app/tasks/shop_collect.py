@@ -157,6 +157,28 @@ def icon_name_by_sig(key, sig):
     return (key + "_sig" + s + ".png") if s else ""
 
 
+def sim_merge_idx(nk, out, seen_sig, feat, thr):
+    """按 16x16 图标特征在一轮扫描结果里找「同一件」的下标；找不到返回 -1。
+
+    ★ 2026-12-15：图像相似但名字明确不同 → 不是同一件物品。
+      8x8 灰度指纹不看颜色，粉末 8 种×3 品质里好几组撞车（闪亮奇袭 /
+      闪亮射击 / 闪亮支援 共用 ico001018183c7c7e7e），旧版直接合并，
+      后一种粉末的名字会把前一种覆盖掉，清单里就少了一种。
+      只有名字归一化后相同、或有一方没名字时才允许按图像合并。
+    """
+    if not feat:
+        return -1
+    for old_feat, old_idx in seen_sig:
+        if sig_dist(feat, old_feat) < thr:
+            old_nk = ""
+            if 0 <= old_idx < len(out):
+                old_nk = name_key(out[old_idx].get("name"))
+            if nk and old_nk and nk != old_nk:
+                continue
+            return old_idx
+    return -1
+
+
 def merge_shop(key, label, fresh):
     """把本轮采集合并进已有清单（旧物品永久保留，同指纹更新位置/图标）。"""
     d = load_stock()
@@ -636,13 +658,9 @@ class ParrotCollector:
                     ("%s_p%ds%d.png" % (self.key, page, s))
                 feat = icon_sig(icon) if icon is not None else []
                 nk = name_key(name)
-                idx = -1
-                if feat:
-                    for old_feat, old_idx in seen_sig:
-                        if sig_dist(feat, old_feat) < 4:
-                            idx = old_idx
-                            self.log("  图标相似去重：「%s」合并到已有条目" % name)
-                            break
+                idx = sim_merge_idx(nk, out, seen_sig, feat, 4)
+                if idx >= 0:
+                    self.log("  图标相似去重：「%s」合并到已有条目" % name)
                 if idx < 0 and nk in seen:
                     idx = seen[nk]
                 if idx < 0:
@@ -1210,13 +1228,9 @@ class BeadsCollector:
                     ("%s_p%ds%d.png" % (self.key, page, i))
                 feat = icon_sig(icon) if icon is not None else []
                 nk = name_key(name)
-                idx = -1
-                if feat:
-                    for old_feat, old_idx in seen_sig:
-                        if sig_dist(feat, old_feat) < 6:
-                            idx = old_idx
-                            self.log("  图标相似去重：「%s」合并到已有条目" % name)
-                            break
+                idx = sim_merge_idx(nk, out, seen_sig, feat, 6)
+                if idx >= 0:
+                    self.log("  图标相似去重：「%s」合并到已有条目" % name)
                 if idx < 0 and nk in seen:
                     idx = seen[nk]
                 if idx < 0:

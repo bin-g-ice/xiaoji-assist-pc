@@ -1651,6 +1651,11 @@ class MainWindow(QMainWindow):
                 g["icon"] = icon
 
         # 图标同指纹去重：保留名字更准确的条目（含 ico# 占位名与真实名撞指纹）
+        # ★ 2026-12-15：指纹相同但名字明确不同 → 不是同一件物品。
+        #   8x8 灰度指纹不含颜色，粉末只靠颜色/职业区分（闪亮奇袭 / 闪亮射击 /
+        #   闪亮支援 共用 ico001018183c7c7e7e），旧版按指纹去重会把后一条整条
+        #   隐藏，面板上「少了几个粉末」。现在只有归一化名相同（或一方是 ico#
+        #   占位名）才当同一件去重，名字不同的各留一条。
         drop = set()
         by_sig = {}
         for gk in order:
@@ -1658,25 +1663,32 @@ class MainWindow(QMainWindow):
             s = _icon_sig(g["icon"])
             if not s:
                 continue
-            if s in by_sig:
-                prev_gk = by_sig[s]
-                prev = groups[prev_gk]
-                prev_ph = prev["name"].lower().startswith("ico#")
-                cur_ph = g["name"].lower().startswith("ico#")
-                # 选优：本地来源 > 非占位 > 更长
-                pick_cur = g["src"] > prev["src"]
-                if not pick_cur and g["src"] == prev["src"]:
-                    if prev_ph and not cur_ph:
-                        pick_cur = True
-                    elif not (cur_ph and not prev_ph) and len(g["name"]) > len(prev["name"]):
-                        pick_cur = True
-                if pick_cur:
-                    by_sig[s] = gk
-                    drop.add(prev_gk)
-                else:
-                    drop.add(gk)
+            cands = by_sig.setdefault(s, [])
+            nk_cur = _norm(g["name"])
+            same_gk = None
+            for ogk in cands:
+                nk_old = _norm(groups[ogk]["name"])
+                if nk_cur == nk_old or not nk_cur or not nk_old:
+                    same_gk = ogk
+                    break
+            if same_gk is None:
+                cands.append(gk)
+                continue
+            prev = groups[same_gk]
+            prev_ph = prev["name"].lower().startswith("ico#")
+            cur_ph = g["name"].lower().startswith("ico#")
+            # 选优：本地来源 > 非占位 > 更长
+            pick_cur = g["src"] > prev["src"]
+            if not pick_cur and g["src"] == prev["src"]:
+                if prev_ph and not cur_ph:
+                    pick_cur = True
+                elif not (cur_ph and not prev_ph) and len(g["name"]) > len(prev["name"]):
+                    pick_cur = True
+            if pick_cur:
+                cands[cands.index(same_gk)] = gk
+                drop.add(same_gk)
             else:
-                by_sig[s] = gk
+                drop.add(gk)
 
         def _rank(n):
             n = str(n or "")
