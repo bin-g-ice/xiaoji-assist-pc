@@ -290,13 +290,48 @@ def on_season_island(img):
         return False
 
 
+KICKED_BOX = [0.10, 0.38, 0.90, 0.82]
+
+
+def kicked_dialog(img):
+    """顶号弹窗：遮罩 +「您正在其他设备上进行游戏，游戏将终止。」+「确认」。
+
+    先做便宜的明暗预判（is_modal），只在疑似弹窗帧裁剪 OCR，避免每轮整屏 OCR。
+    命中返回 {"ok": {"cx","cy"} 或 None}；不是顶号弹窗返回 None。
+    """
+    if img is None:
+        return None
+    try:
+        if not is_modal(img):
+            return None
+    except Exception:
+        return None
+    hit = False
+    ok = None
+    try:
+        for it in ocr.read_text(img, KICKED_BOX, scale=0.8):
+            t = it.get("text") or ""
+            if ("其他设备" in t and "游戏" in t) or "游戏将终止" in t:
+                hit = True
+            elif t.strip() == "确认" and 0.38 <= it["cx"] <= 0.62 \
+                    and 0.62 <= it["cy"] <= 0.80:
+                ok = {"cx": it["cx"], "cy": it["cy"]}
+    except Exception:
+        pass
+    return {"ok": ok} if hit else None
+
+
 def in_main(img):
-    """主界面判定：退出框/活动大标题/好友面板排除；冒险按钮模板；底部标签 OCR≥2。"""
+    """主界面判定：退出框/活动大标题/好友面板/顶号弹窗排除；冒险按钮模板；底部标签 OCR≥2。"""
     if V.find_tpl(img, "exit_dialog.png", EXIT_DLG_BOX, 0.72) >= 0.72:
         return False
     if V.find_tpl(img, "ka_title.png", [0.42, 0.15, 0.58, 0.23], 0.85) >= 0.85:
         return False
     if friend_panel_open(img):
+        return False
+    # ★ 2026-12-16：顶号弹窗盖在主界面之上，冒险按钮模板/底部标签仍会命中，
+    #   旧逻辑误判在主界面，任务对着弹窗空转 350 秒。
+    if kicked_dialog(img) is not None:
         return False
     if V.find_tpl(img, "btn_adv.png", [0.815, 0.855, 0.975, 0.975], 0.85) > 0:
         return True
@@ -320,10 +355,13 @@ def in_main(img):
 
 
 def in_main_fast(img):
-    """主界面快速模板判定（不跑 OCR）：True=命中冒险按钮；False=明确弹窗/活动页；None=不确定。"""
+    """主界面快速模板判定（不跑整屏 OCR）：True=命中冒险按钮；False=明确弹窗/活动页；None=不确定。"""
     if V.find_tpl(img, "exit_dialog.png", EXIT_DLG_BOX, 0.72) >= 0.72:
         return False
     if V.find_tpl(img, "ka_title.png", [0.42, 0.15, 0.58, 0.23], 0.85) >= 0.85:
+        return False
+    # 顶号弹窗：遮罩预判几乎零开销，疑似弹窗才做裁剪 OCR
+    if kicked_dialog(img) is not None:
         return False
     if V.find_tpl(img, "btn_adv.png", [0.815, 0.855, 0.975, 0.975], 0.85) > 0:
         return True
@@ -601,9 +639,17 @@ def scan_login(img):
       has_data : bool 有「可下载的数据」弹窗
       dl       : {cx,cy} 绿色下载按钮位置（无 OCR 命中时用实测固定点）
       brand    : bool 认出「饼干人王国」品牌字样
+      gate     : bool 停在「选择登录方式 + 同意用户协议」页（需人工点同意并登录，
+                 脚本绝不替用户勾协议/选账号，只识别出来停手）
+      kicked   : bool 顶号弹窗「您正在其他设备上进行游戏，游戏将终止。」
+      kicked_ok: {cx,cy} 顶号弹窗的「确认」按钮（认不出为 None）
     """
-    out = {"start": None, "loading": False, "has_data": False, "dl": None, "brand": False}
+    out = {"start": None, "loading": False, "has_data": False, "dl": None,
+           "brand": False, "gate": False, "kicked": False, "kicked_ok": None}
     has_ver = has_brand = False
+    has_agree = has_friend = False
+    kicked = False
+    kicked_ok = None
     start_word = dl_word = None
     loading = has_data = False
     login_mark = False
@@ -638,10 +684,25 @@ def scan_login(img):
         if (t == "下载" or ("下载" in t and len(t) <= 4 and "数据" not in t)) \
                 and it["cy"] > 0.55 and it["cx"] > 0.45:
             dl_word = it
+        # ★ 2026-12-16：模拟器重启后偶尔不自动登录，停在「选择登录方式」页：
+        #   底部「我已详细阅读并同意腾讯游戏用户协议…」+「与iOS好友玩/与安卓好友玩」
+        if "我已详细阅读并同意" in t or "用户协议" in t or "隐私保护指引" in t:
+            has_agree = True
+        if "好友玩" in t:
+            has_friend = True
+        # 顶号弹窗（主界面之上盖一层，按钮模板仍会误命中）
+        if "其他设备" in t and "游戏" in t:
+            kicked = True
+        if t.strip() == "确认" and 0.38 <= it["cx"] <= 0.62 and 0.62 <= it["cy"] <= 0.80:
+            kicked_ok = {"cx": it["cx"], "cy": it["cy"]}
     out["brand"] = has_brand
     # 登录页加载画面（version/server/适龄提示/同玩好友，但「点击开始」还没出现）：
     # 只等，不点固定点也不按返回（对齐手机版 backToMain 的登录页等待）
     out["loading"] = bool(loading) or (login_mark and not start_word and not has_data)
+    out["kicked"] = bool(kicked)
+    out["kicked_ok"] = kicked_ok
+    out["gate"] = bool(has_ver and has_agree and has_friend
+                       and not start_word and not has_data and not loading)
     if has_data:
         out["has_data"] = True
         out["dl"] = ({"cx": dl_word["cx"], "cy": dl_word["cy"]} if dl_word
@@ -649,7 +710,7 @@ def scan_login(img):
     if start_word:
         out["start"] = {"cx": start_word["cx"], "cy": start_word["cy"],
                         "score": start_word["score"], "src": "OCR点击开始"}
-    elif has_ver and has_brand and not loading and not has_data:
+    elif has_ver and has_brand and not loading and not has_data and not out["gate"]:
         # 登录页固定点：加载中绝不点，否则每轮空等 8 秒
         out["start"] = {"cx": 0.50, "cy": 0.925, "score": 0.9, "src": "登录页固定点"}
     return out
@@ -751,17 +812,37 @@ def _tap_start(dev, st, log):
     return ok
 
 
-def settle_into_game(dev, rounds=24, log=None):
+def _handle_kicked(dev, kd, log):
+    """顶号弹窗：有「确认」就点掉（OCR 定位，绝不盲点），否则只提示。"""
+    ok = (kd or {}).get("ok")
+    if ok:
+        log("顶号弹窗「正在其他设备上进行游戏」→ 点「确认」@(%.3f,%.3f)"
+            % (ok["cx"], ok["cy"]))
+        dev.tap(ok["cx"], ok["cy"], "OCR:顶号确认")
+        dev.sleep(1.2)
+    else:
+        log("顶号弹窗「正在其他设备上进行游戏」，但没认出「确认」→ 不盲点")
+
+
+def settle_into_game(dev, rounds=24, log=None, info=None):
     """把游戏收敛到主界面：公告 X → 结算层 → 下载弹窗 → 标题页「点击开始」→ 主界面。
 
     登录页横幅模板命中时走快路径（约 0.2 秒/轮），避免每轮 2 次整屏 OCR 耗光轮次。
     返回 True = 已确认主界面；False = 轮次内没收敛（调用方自行决定重试/停手）。
+    info: 可选 dict，卡在登录/协议页或顶号弹窗时写 info["blocked"] = "gate"/"kicked"。
     """
     log = log or dev.log
     x_key, x_n, x_total = "", 0, 0
     for _ in range(rounds):
         img = dev.cap()
         if img is None:
+            return False
+        kd = kicked_dialog(img)
+        if kd is not None:
+            _handle_kicked(dev, kd, log)
+            log("顶号：账号在其他设备登录，游戏将终止 → 停止收尾等人工处理")
+            if info is not None:
+                info["blocked"] = "kicked"
             return False
         if in_main_fast(img):
             log("已确认在主界面")
@@ -802,6 +883,21 @@ def settle_into_game(dev, rounds=24, log=None):
             continue
         # 登录页：一次 OCR 同时判定「点击开始 / 加载中 / 下载数据」，省掉多轮 OCR
         scan = scan_login(img)
+        if scan["kicked"]:
+            _handle_kicked(dev, {"ok": scan.get("kicked_ok")}, log)
+            log("顶号：账号在其他设备登录，游戏将终止 → 停止收尾等人工处理")
+            if info is not None:
+                info["blocked"] = "kicked"
+            return False
+        if scan["gate"]:
+            # ★ 2026-12-16：模拟器重启后偶发停在「选择登录方式 + 同意用户协议」gate 页。
+            #   旧逻辑点登录页固定点 (0.50,0.925) 空转 3 轮 → settle_main 失败 →
+            #   后续任务在 gate 页「认不出界面 → 按返回」刷 8/8。脚本不代用户勾协议/选登录，
+            #   这里识别后直接停手，交给用户手动点「与好友玩」并同意协议。
+            log("停在登录/协议页（未自动登录）→ 脚本不代登录/勾协议，停手等人工处理")
+            if info is not None:
+                info["blocked"] = "gate"
+            return False
         if scan["start"]:
             if _tap_start(dev, scan["start"], log):
                 dev.sleep(8)
@@ -1118,6 +1214,11 @@ def back_to_main(dev, max_tries=8, log=None):
             continue
         if in_main(img):
             return True
+        kd = kicked_dialog(img)
+        if kd is not None:
+            _handle_kicked(dev, kd, log)
+            log("顶号弹窗 → 停止回主界面（等人工处理账号）")
+            return False
         # ★ 2026-12-14：热带苏打群岛是活动主界面，没有冒险按钮。
         #   旧逻辑在这里反复记「认不出当前界面」+ 按返回，刷了 99 张失败图还出不去。
         #   改成点它右下角真实的「前往王国」按钮，正常回主界面。
@@ -1146,6 +1247,13 @@ def back_to_main(dev, max_tries=8, log=None):
             continue
         # 登录页一次 OCR：下载弹窗 / 点击开始 / 加载中（绝不按返回打断下载）
         scan = scan_login(img)
+        if scan["kicked"]:
+            _handle_kicked(dev, {"ok": scan.get("kicked_ok")}, log)
+            log("顶号弹窗 → 停止回主界面（等人工处理账号）")
+            return False
+        if scan["gate"]:
+            log("停在登录/协议页（未自动登录）→ 脚本不代登录/勾协议，停止返回等人工处理")
+            return False
         if scan["has_data"]:
             _tap_download(dev, scan, log)
             continue

@@ -155,6 +155,7 @@ class InstanceRunner:
         self._first_round = True
         self._boot_at = time.time()   # 本实例上次启动/重启时间（四小时定时重启计时）
         self._retry_at = {}           # 任务失败快速重试：key -> (到点时间戳, 已重试次数)
+        self._settle_block = ""       # 收尾被拦截："" / "gate"（登录协议页）/ "kicked"（顶号）
         self._stop = threading.Event()
         self._thread = None
         self._log_clean_day = ""
@@ -371,10 +372,26 @@ class InstanceRunner:
         return False
 
     def _settle(self):
-        """公告弹窗 / 标题页 / 加载页 / 资源下载：逐层识别收敛到游戏主界面。"""
+        """公告弹窗 / 标题页 / 加载页 / 资源下载：逐层识别收敛到游戏主界面。
+
+        返回 False 且 self._settle_block 非空 = 被登录/协议页或顶号弹窗拦住
+        （脚本不代登录，任务层跑下去只会空转刷失败图 → 调用方应跳过任务等人工）。
+        """
+        self._settle_block = ""
+        info = {}
         for i in range(3):
-            if nav.settle_into_game(self.dev):
+            if nav.settle_into_game(self.dev, info=info):
                 return True
+            if info.get("blocked"):
+                self._settle_block = info["blocked"]
+                if info["blocked"] == "gate":
+                    self.log("收尾被拦截：停在登录/协议页（模拟器重启后未自动登录）→ "
+                             "脚本不代勾协议/选登录方式，请手动点「与好友玩」并同意协议，"
+                             "或点面板「连接」重启游戏；期间不跑任务")
+                else:
+                    self.log("收尾被拦截：账号在其他设备登录（顶号弹窗）→ 已尝试点「确认」，"
+                             "请检查是否有其他设备在玩；期间不跑任务")
+                return False
             if i == 2:
                 break
             img = self.dev.cap()
@@ -535,7 +552,16 @@ class InstanceRunner:
                 self.log("游戏没进到前台 → 暂不执行任务")
                 self._sleep_break(60)
                 continue
-            self._settle()
+            if not self._settle() and self._settle_block:
+                if self._settle_block == "gate":
+                    self.status = "等待人工登录"
+                    self.log("停在登录/协议页 → 本轮不执行任务（需人工处理后自动恢复），120 秒后再收尾")
+                    self._sleep_break(120)
+                else:
+                    self.status = "等待处理顶号"
+                    self.log("账号顶号弹窗未解除 → 本轮不执行任务（请检查其他设备），120 秒后再收尾")
+                    self._sleep_break(120)
+                continue
             self._click_star_candy()
 
             self.stats["rounds"] += 1
