@@ -19,7 +19,7 @@ TASK_INTERVAL_MIN = {
     "chaos": 240, "lab": 30, "pavilion": 30, "bounty": 30,
     "mine": 10, "pass": 240,
     "soda": 30, "daily_hook": 30, "guide": 60, "star": 60, "farm": 30,
-    "star_tower": 30,
+    "star_tower": 30, "candy_arena": 30,
 }
 DEFAULT_INTERVAL_MIN = 30
 

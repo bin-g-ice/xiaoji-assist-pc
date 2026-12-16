@@ -3,6 +3,7 @@
 from .arena import ArenaTask
 from .balloon import BalloonTask
 from .bounty import BountyTask
+from .candy_arena import CandyArenaTask
 from .chaos import ChaosTask
 from .daily_hook import DailyHookTask
 from .farm import FarmTask
@@ -44,6 +45,7 @@ TASK_CLASSES = [
     SodaTask,
     StarTask,
     StarTowerTask,
+    CandyArenaTask,
     PassTask,
     PlazaTask,
 ]
