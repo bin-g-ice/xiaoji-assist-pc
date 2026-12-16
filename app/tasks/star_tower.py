@@ -1,0 +1,1342 @@
+# -*- coding: utf-8 -*-
+"""共鸣星星塔（赛季活动，每日清票一次；对齐手机版 功能/共鸣星星塔.js）：
+
+主界面 →「冒险」→ 底部「全新模式」→「共鸣星星塔」卡片 → 选塔界面
+→ 优先进「层数最低」的塔 → 塔详情页「挑战」→ 关卡地图
+→ 点星星是空（未三星）的关卡（当前屏没有就上下滑动查找；本塔没有就右侧箭头换塔）
+→ 关卡预览页「准备战斗」→ 编队页
+→ 点最左边属性共鸣按钮（固定位置，图标随属性组合变化，不能靠模板）
+→ 属性共鸣弹窗里套用「最上面的推荐」（当前屏看不到推荐就往下滑一点）
+→「战斗开始」→（未装载配料：勾「今日不再显示」+ 确认）
+→ 等结算：「达成星星任务」点击完成 →「属性强化」点击完成 → 结算页「离开」
+→ 右侧切塔箭头去下一个塔（打一票换一个塔）→ 重复直到票清空。
+票清空 / 赛季结束 → 今日不再执行（daily）。
+
+★ 安全闸（用户 2026-12-17：绝不能点到商店/乱消费）：
+  本模块所有点击/滑动都走 _gtap / _gswipe：动作前先用 _classify 识别当前界面，
+  只有处于白名单状态才真的执行；认不出/不在预期 → 记日志 + 存现场图 + 停手，绝不盲点。
+  等待结算时也只认明确界面：战斗中、配料弹窗、达成星星任务/属性强化浮层、
+  结算页（离开+前往王国等）。连续认不出就返回 "unknown" 停手，不再按固定坐标重试。
+★ 2026-12-17 事故复盘（两次误入商城）：
+  属性共鸣弹窗右上角的 X (0.905,0.080) 和编队页右上角「钻石货币栏」在同一位置！
+  弹窗关掉/关闭动画中再点一次 X（或 adb 超时回退导致同一坐标重复点），
+  就会点在编队页的钻石上 → 游戏直接打开商城。对策：
+  1) 弹窗关闭只用返回键（_close_synergy），任何情况下都不点那个坐标；
+  2) 点击走 _tap_once：socket 单次发送，失败也不再用子进程补点，避免同一坐标点两次；
+  3) 套用后先等弹窗自动关闭，最多等 ~3 秒，绝不抢着点 X。
+"""
+import re
+import time
+
+import cv2
+
+from .base import Task
+from ..core import nav, ocr, vision as V
+
+TPL = {
+    "card": "star_tower_card.png",
+    "challenge": "star_tower_challenge.png",
+    "prep": "star_tower_prep.png",
+    "start": "star_tower_start.png",
+    "next": "star_tower_next.png",
+    "star_gold": "star_tower_star_gold.png",
+    "star_dark": "star_tower_star_dark.png",
+}
+
+BOX = {
+    "card": [0.0, 0.16, 1.0, 0.48],
+    "challenge": [0.70, 0.80, 1.0, 0.99],
+    "prep": [0.70, 0.80, 1.0, 0.99],
+    "start": [0.72, 0.82, 1.0, 0.99],
+    "next": [0.92, 0.42, 1.0, 0.60],
+}
+
+# 关卡标签：「月遮塔第13层」「铁匠塔第50层」…
+LABEL_RE = re.compile(r"^(.+?塔)第(\d+)层$")
+TICKET_RE = re.compile(r"(\d{1,2})\s*/\s*(\d{1,2})")
+TIME_RE = re.compile(
+    r"剩余时间\s*[:：]?\s*(?:(?P<d>\d+)\s*天)?\s*(?P<h>\d+)\s*[:：]\s*(?P<m>\d+)(?:\s*[:：]\s*(?P<s>\d+))?")
+
+# 星星（空星关卡）判定：Canny 边缘模板匹配，跨 4 个塔不同底色的地图都实测有效
+# （月遮/铁匠/雪原/雷电：目标暗星 0.64~0.81，非目标 ≤0.16）
+DARK_THR = 0.40
+
+# 编队页最左侧属性共鸣按钮的「上方按钮」位置（实机量测：紫色发光圆钮中心）
+SYNERGY_BTN = (0.037, 0.479)
+
+# 状态中文名（只用于日志）
+STATE_CN = {
+    "main": "主界面", "adv": "冒险页", "tower_select": "选塔页", "tower_page": "塔详情页",
+    "map": "关卡地图", "preview": "关卡预览页", "team": "编队页", "synergy": "属性共鸣弹窗",
+    "battle": "战斗中", "warn": "未装载配料弹窗", "buyout": "次数用完提示",
+    "overlay": "结算浮层（达成星星任务/属性强化）", "result": "结算页", "unknown": "未识别界面",
+    "none": "无画面",
+}
+
+
+class StarTowerTask(Task):
+    key = "star_tower"
+    label = "共鸣星星塔"
+    daily = True
+
+    def __init__(self):
+        self._e_dark = None
+        self._e_gold = None
+        self._season_logged = False
+        self.completed_today = None
+
+    # ---------------- 基础 helpers ----------------
+    @staticmethod
+    def _ocr(img, box=None, scale=1.0):
+        try:
+            return ocr.read_text(img, box, scale=scale)
+        except Exception:
+            return []
+
+    @staticmethod
+    def _txt(its):
+        return "".join(it["text"] for it in (its or []))
+
+    @staticmethod
+    def _has(its, words, box=None):
+        for it in its or []:
+            t = it["text"]
+            if box is not None and not (box[0] <= it["cx"] <= box[2] and box[1] <= it["cy"] <= box[3]):
+                continue
+            for w in words:
+                if w in t:
+                    return it
+        return None
+
+    def _edges(self):
+        if self._e_dark is None:
+            def mk(name):
+                im = V.load_tpl(name)
+                if im is None:
+                    return None
+                return cv2.Canny(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), 30, 90)
+            self._e_dark = mk(TPL["star_dark"])
+            self._e_gold = mk(TPL["star_gold"])
+        return self._e_dark, self._e_gold
+
+    @staticmethod
+    def _norm_num(t):
+        return (t.replace("O", "0").replace("o", "0").replace("I", "1")
+                .replace("l", "1").replace("|", "1"))
+
+    def _labels(self, its):
+        out = []
+        for it in its or []:
+            t = self._norm_num(it["text"].strip())
+            m = LABEL_RE.match(t)
+            if m:
+                out.append({"tower": m.group(1), "floor": int(m.group(2)),
+                            "cx": it["cx"], "cy": it["cy"], "text": it["text"]})
+        return out
+
+    # ---------------- 界面识别 ----------------
+    def _on_adv(self, its):
+        n = 0
+        for it in its or []:
+            if it["cy"] < 0.88:
+                continue
+            t = it["text"]
+            for w in ("大事记", "全新模式", "全新扭蛋", "赛季", "成长", "特别收录"):
+                if w in t:
+                    n += 1
+                    break
+        hdr = any("冒险" in it["text"] and it["cy"] < 0.12 and it["cx"] < 0.22 for it in (its or []))
+        return n >= 2 or (hdr and n >= 1)
+
+    def _on_tower_select(self, its):
+        if self._has(its, ["请选择塔"]):
+            return True
+        labs = self._labels(its)
+        towers = {l["tower"] for l in labs if l["cy"] > 0.25}
+        hdr = any(it["text"].strip() == "共鸣星星塔" and it["cy"] < 0.10 for it in (its or []))
+        return hdr and len(towers) >= 2
+
+    def _on_tower_page(self, img, its=None):
+        its = its if its is not None else self._ocr(img)
+        hdr = any("共鸣星星塔" in it["text"] and it["cy"] < 0.10 for it in its)
+        season = any("星星塔季" in it["text"] for it in its)
+        p = V.find_tpl_pos(img, TPL["challenge"], BOX["challenge"], 0.85)
+        if p["score"] >= 0.85:
+            return True
+        return bool(hdr and season and self._has(its, ["挑战"], BOX["challenge"]))
+
+    def _on_map(self, img, its=None):
+        its = its if its is not None else self._ocr(img)
+        hdr = any("共鸣星星塔" in it["text"] and it["cy"] < 0.10 for it in its)
+        bottom = self._has(its, ["交换所", "前往王国"], [0.0, 0.88, 1.0, 1.0])
+        labs = self._labels(its)
+        return bool(bottom and (hdr or len(labs) >= 2))
+
+    def _on_team(self, img, its=None):
+        its = its if its is not None else self._ocr(img)
+        p = V.find_tpl_pos(img, TPL["start"], BOX["start"], 0.85)
+        if p["score"] >= 0.85:
+            return True
+        w = self._has(its, ["战斗开始"], BOX["start"])
+        team = self._has(its, ["队伍设置", "已组队饼干数量"])
+        return bool(w and team)
+
+    def _on_preview(self, img, its=None):
+        its = its if its is not None else self._ocr(img)
+        if self._on_team(img, its):
+            return False
+        p = V.find_tpl_pos(img, TPL["prep"], BOX["prep"], 0.85)
+        w = self._has(its, ["准备战斗"], BOX["prep"])
+        return bool(p["score"] >= 0.85 or w)
+
+    def _on_synergy(self, img, its=None):
+        its = its if its is not None else self._ocr(img)
+        title = any(it["text"].strip() == "属性共鸣" and it["cy"] < 0.18 for it in its)
+        if title and self._has(its, ["目前组合", "共鸣效果", "套用", "共鸣类型"]):
+            return True
+        return any("目前组合" in it["text"] for it in its)
+
+    def _in_star_ui(self, img):
+        if img is None:
+            return False
+        its = self._ocr(img)
+        s = self._txt(its)
+        if "共鸣星星塔" in s or "请选择塔" in s or "属性共鸣" in s:
+            return True
+        if "战斗开始" in s and ("队伍设置" in s or "已组队饼干数量" in s):
+            return True
+        if "达成星星任务" in s and "奖励信息" in s:
+            return True
+        return False
+
+    @staticmethod
+    def _overlay_kind(its):
+        for it in its or []:
+            t = it["text"]
+            if "达成星星任务" in t and 0.18 < it["cy"] < 0.42:
+                return "star"
+            if "属性强化" in t and it["cy"] < 0.18:
+                return "attr"
+        return ""
+
+    @staticmethod
+    def _find_leave(its):
+        for it in its or []:
+            t = it["text"].strip()
+            if t in ("离开", "离开！", "离开!") and it["cy"] > 0.84 and 0.55 < it["cx"] < 0.90:
+                return it
+        return None
+
+    def _on_result(self, its):
+        """结算页：整排有「离开」+ 旁边「前往王国/再一次/下一层/胜利」等。"""
+        if not self._find_leave(its):
+            return False
+        return bool(self._has(its, ["前往王国", "再一次", "下一层", "下一關", "下一关", "胜利"]))
+
+    def _in_battle(self, img):
+        its = self._ocr(img, [0.0, 0.68, 0.24, 0.99])
+        if self._has(its, ["自动战斗"]):
+            return True
+        for it in self._ocr(img, [0.30, 0.0, 0.70, 0.14]):
+            if re.search(r"\d{1,2}\s*[:：]\s*\d{2}", it["text"]):
+                return True
+        return False
+
+    def _warn_open(self, its, img=None):
+        if self._has(its, ["未装载配料", "未装配料", "确定要开始战斗", "未安装配料"]):
+            return True
+        if img is not None and V.find_tpl(img, "arena_warn.png", [0.34, 0.24, 0.66, 0.44], 0.80) >= 0.80:
+            return True
+        return False
+
+    @staticmethod
+    def _bought_out_open(its):
+        s = StarTowerTask._txt(its)
+        return ("购买完所有" in s or "已购买完" in s or "等候明天" in s
+                or "次数已用完" in s or "次数已全部用完" in s)
+
+    def _classify(self, img, its=None):
+        """识别当前界面 → 状态字符串（见 STATE_CN）。识别不出返回 "unknown"。"""
+        if img is None:
+            return "none"
+        its = its if its is not None else self._ocr(img)
+        if self._in_battle(img):
+            return "battle"
+        if self._warn_open(its, img):
+            return "warn"
+        if self._bought_out_open(its):
+            return "buyout"
+        if self._on_synergy(img, its):
+            return "synergy"
+        if self._on_team(img, its):
+            return "team"
+        if self._overlay_kind(its):
+            return "overlay"
+        if self._on_result(its):
+            return "result"
+        if self._on_map(img, its):
+            return "map"
+        if self._on_preview(img, its):
+            return "preview"
+        if self._on_tower_page(img, its):
+            return "tower_page"
+        if self._on_tower_select(its):
+            return "tower_select"
+        if self._on_adv(its):
+            return "adv"
+        try:
+            if nav.in_main(img):
+                return "main"
+        except Exception:
+            pass
+        return "unknown"
+
+    # ---------------- 安全闸 ----------------
+    def _safety_stop(self, dev, msg):
+        try:
+            dev.log("安全闸：" + msg + " → 不点击，停手")
+        except Exception:
+            pass
+        try:
+            dev.save_fail_shot("star_tower_safety_stop")
+        except Exception:
+            pass
+
+    def _tap_once(self, dev, x, y, src):
+        """只点一次（替代 dev.tap）：socket 单次发送；发送失败也不再用子进程/重连补点，
+        避免同一坐标被点两次（实测重复点会把弹窗关闭后的下一层按钮/货币栏误点开）。"""
+        try:
+            dev.claim(x, y, src)
+        except Exception:
+            pass
+        try:
+            dev.log("点击 %s @(%.3f,%.3f)" % (src or "固定点", x, y))
+        except Exception:
+            pass
+        w, h = int(getattr(dev, "w", 1920) or 1920), int(getattr(dev, "h", 1080) or 1080)
+        px, py = int(round(x * w)), int(round(y * h))
+        adb = getattr(dev, "adb", None)
+        ok = False
+        used_sock = False
+        if adb is None:
+            # 测试用假设备（没有 adb 层）→ 走 dev.tap 记录
+            try:
+                dev.tap(x, y, src)
+                ok = True
+            except Exception:
+                ok = False
+            return ok
+        try:
+            sock = getattr(adb, "_sock", None)
+            if (sock is not None and getattr(adb, "_sock_ok", False)
+                    and getattr(adb, "_sock_miss", 0) < 6):
+                used_sock = True
+                good, _ = sock.shell("input tap %d %d" % (px, py), 8)
+                ok = bool(good)
+        except Exception:
+            ok = False
+        if not used_sock and adb is not None:
+            try:
+                ok = bool(adb.tap_px(px, py))
+            except Exception:
+                ok = False
+        try:
+            dev.invalidate()
+        except Exception:
+            pass
+        if not ok:
+            try:
+                dev.log("点击命令未确认送达（不重复点，交由后续画面判断）")
+            except Exception:
+                pass
+        return ok
+
+    def _gtap(self, dev, x, y, src, why, allow, img=None, its=None):
+        """带安全闸的点击：只有当前界面属于 allow 才点，否则记日志停手返回 False。"""
+        if img is None:
+            img = dev.cap()
+        if img is None:
+            self._safety_stop(dev, "想点「%s」但截不到画面" % why)
+            return False
+        st = self._classify(img, its)
+        if st not in allow:
+            self._safety_stop(dev, "想点「%s」但当前界面是「%s」，不在预期[%s]"
+                              % (why, STATE_CN.get(st, st), "/".join(STATE_CN.get(a, a) for a in allow)))
+            return False
+        if not (0.0 < x < 1.0 and 0.0 < y < 1.0):
+            self._safety_stop(dev, "想点「%s」但坐标越界 (%.3f,%.3f)" % (why, x, y))
+            return False
+        # 右上角货币/钻石栏区域（编队页点这里会开商城）一律禁止点
+        if x > 0.74 and y < 0.13:
+            self._safety_stop(dev, "想点「%s」@(%.3f,%.3f) 位于右上角货币栏，禁止点击" % (why, x, y))
+            return False
+        self._tap_once(dev, x, y, src)
+        return True
+
+    def _gswipe(self, dev, x1, y1, x2, y2, ms, why, allow, img=None, its=None):
+        """带安全闸的滑动：只有当前界面属于 allow 才滑。"""
+        if img is None:
+            img = dev.cap()
+        if img is None:
+            self._safety_stop(dev, "想滑动「%s」但截不到画面" % why)
+            return False
+        st = self._classify(img, its)
+        if st not in allow:
+            self._safety_stop(dev, "想滑动「%s」但当前界面是「%s」，不在预期[%s]"
+                              % (why, STATE_CN.get(st, st), "/".join(STATE_CN.get(a, a) for a in allow)))
+            return False
+        dev.swipe(x1, y1, x2, y2, ms)
+        return True
+
+    # ---------------- 数值读取 ----------------
+    def _read_tickets(self, img):
+        """顶部星塔票「6/12」→ 剩余张数；读不出返回 -1。"""
+        for it in self._ocr(img, [0.48, 0.0, 0.80, 0.12]):
+            m = TICKET_RE.search(it["text"])
+            if not m:
+                continue
+            if it["cy"] > 0.115 or not (0.48 < it["cx"] < 0.80):
+                continue
+            left, total = int(m.group(1)), int(m.group(2))
+            if 0 <= left <= 99 and 0 < total <= 99 and left <= total:
+                return left
+        return -1
+
+    @staticmethod
+    def _season_left(its):
+        """解析「剩余时间20天17:25:20」→ 剩余秒数；读不出返回 None。"""
+        for it in its or []:
+            t = it["text"].replace(" ", "")
+            if "剩余时间" not in t:
+                continue
+            m = TIME_RE.search(t)
+            if not m:
+                continue
+            d = int(m.group("d") or 0)
+            h, mi, sec = int(m.group("h")), int(m.group("m")), int(m.group("s") or 0)
+            if d == 0 and h > 24:
+                continue
+            return d * 86400 + h * 3600 + mi * 60 + sec
+        return None
+
+    def _season_gate(self, its, log):
+        """赛季时间到点 → 标记今日完成并返回 True。"""
+        sl = self._season_left(its)
+        if sl is None:
+            return False
+        if sl <= 0:
+            log("共鸣星星塔赛季剩余时间已到 → 今日不再执行")
+            self.completed_today = True
+            return True
+        if not self._season_logged:
+            self._season_logged = True
+            log("共鸣星星塔赛季剩余时间约 %d天%d小时" % (sl // 86400, (sl % 86400) // 3600))
+        return False
+
+    # ---------------- 地图扫描 ----------------
+    def _scan_map(self, img, its=None):
+        """返回 (塔名, 空星关卡候选列表, 可见关卡标签数)。
+
+        空星关卡 = 节点上方星星里有「暗/空星」（Canny 边缘模板 ≥ DARK_THR）。
+        可见但 3 星全亮的关卡、或锁定关卡（没有星星槽）都不会进候选。
+        """
+        its = its if its is not None else self._ocr(img)
+        tower = ""
+        for it in its:
+            t = it["text"].strip()
+            if (0.07 <= it["cy"] <= 0.17 and it["cx"] < 0.32 and t.endswith("塔")
+                    and "第" not in t and t != "共鸣星星塔"):
+                tower = t
+                break
+        labs = [l for l in self._labels(its) if l["cy"] < 0.93]
+        if not tower and labs:
+            tower = labs[0]["tower"]
+        e_dark, _ = self._edges()
+        cands = []
+        if e_dark is None or not labs:
+            return tower, cands, len(labs)
+        h, w = img.shape[:2]
+        eimg = None
+        th, tw = e_dark.shape[:2]
+        for l in labs:
+            cx, cy = l["cx"], l["cy"]
+            box = [cx - 0.06, cy - 0.215, cx + 0.06, cy - 0.115]
+            if box[0] < 0.004 or box[2] > 0.996 or box[1] < 0.012 or box[3] > 0.995:
+                continue   # 星星槽在屏幕外/被顶部栏挡住
+            if eimg is None:
+                eimg = cv2.Canny(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 30, 90)
+            x0, y0 = int(box[0] * w), int(box[1] * h)
+            x1, y1 = int(box[2] * w), int(box[3] * h)
+            roi = eimg[y0:y1, x0:x1]
+            if roi.shape[0] < th or roi.shape[1] < tw:
+                continue
+            ds = float(cv2.matchTemplate(roi, e_dark, cv2.TM_CCOEFF_NORMED).max())
+            if ds >= DARK_THR:
+                cands.append({"floor": l["floor"], "cx": cx, "cy": cy,
+                              "tower": l["tower"], "dark": ds})
+        return tower, cands, len(labs)
+
+    def _find_target(self, dev, log, max_swipes=6):
+        """在当前塔地图上找空星关卡；当前屏没有就上下滑动查找。返回 (cand, tower)。"""
+        img = dev.cap()
+        if img is None:
+            return None, ""
+        tower, cands, n = self._scan_map(img)
+        if cands:
+            c = min(cands, key=lambda x: x["floor"])
+            log("地图 %s：看到空星关卡 第%d层（暗星分 %.2f）" % (tower or "?", c["floor"], c["dark"]))
+            return c, tower
+        log("地图 %s：当前屏没有空星关卡 → 上下滑动查找" % (tower or "?"))
+        for i in range(max_swipes):
+            if i < 2:
+                # 内容往上拖 → 看更靠近第 1 层的低层关卡
+                sx1, sy1, sx2, sy2 = 0.50, 0.64, 0.50, 0.45
+            else:
+                # 内容往下拖 → 看更高层数
+                sx1, sy1, sx2, sy2 = 0.50, 0.42, 0.50, 0.62
+            im0 = dev.cap()
+            if im0 is None:
+                break
+            if not self._gswipe(dev, sx1, sy1, sx2, sy2, 700, "地图上下滑动找空星关卡",
+                                ("map",), img=im0):
+                break
+            dev.sleep(1.1)
+            im = dev.cap()
+            if im is None:
+                continue
+            its2 = self._ocr(im)
+            st2 = self._classify(im, its2)
+            if st2 != "map":
+                if st2 == "unknown" and nav.dismiss_net_dialog(dev, im, log):
+                    dev.sleep(0.8)
+                    continue
+                log("滑动后界面变成「%s」→ 停止滑动" % STATE_CN.get(st2, st2))
+                break
+            t2, cands, n = self._scan_map(im, its2)
+            if t2:
+                tower = t2
+            if cands:
+                c = min(cands, key=lambda x: x["floor"])
+                log("地图 %s：滑动后看到空星关卡 第%d层（暗星分 %.2f）" % (tower, c["floor"], c["dark"]))
+                return c, tower
+        return None, tower
+
+    def _choose_tower(self, dev, img, its, log):
+        labs = [l for l in self._labels(its) if 0.20 < l["cy"] < 0.88]
+        if not labs:
+            labs = [l for l in self._labels(self._ocr(img)) if 0.20 < l["cy"] < 0.88]
+        if not labs:
+            return ""
+        labs.sort(key=lambda l: (l["floor"], l["cx"], l["cy"]))
+        l = labs[0]
+        log("请选择塔 → 选层数最低：%s第%d层 @(%.3f,%.3f)"
+            % (l["tower"], l["floor"], l["cx"], l["cy"]))
+        if not self._gtap(dev, l["cx"], l["cy"] - 0.10, "OCR:选塔" + l["tower"],
+                          "选塔 %s第%d层" % (l["tower"], l["floor"]),
+                          ("tower_select",), img=img, its=its):
+            return ""
+        return l["tower"]
+
+    # ---------------- 入口 ----------------
+    def _tap_adv(self, dev, img=None, its=None):
+        if img is None:
+            img = dev.cap()
+        if img is None:
+            return False
+        if its is None:
+            its = self._ocr(img)
+        p = V.find_tpl_pos(img, "btn_adv_new.png", [0.74, 0.82, 1.0, 1.0], 0.82)
+        if p["score"] >= 0.82:
+            return self._gtap(dev, p["cx"], p["cy"], "模板:冒险", "主界面「冒险」",
+                              ("main",), img=img, its=its)
+        p = V.find_tpl_pos(img, "btn_adv.png", [0.815, 0.855, 0.975, 0.975], 0.85)
+        if p["score"] >= 0.85:
+            return self._gtap(dev, p["cx"], p["cy"], "模板:冒险", "主界面「冒险」",
+                              ("main",), img=img, its=its)
+        h = self._has(its, ["冒险"], [0.78, 0.84, 1.0, 1.0])
+        if h:
+            return self._gtap(dev, h["cx"], h["cy"], "OCR:冒险", "主界面「冒险」",
+                              ("main",), img=img, its=its)
+        return False
+
+    def _tap_card(self, dev, log):
+        """在「冒险 → 全新模式」抽屉里找「共鸣星星塔」卡片并点进去。
+
+        返回 "ok"（已进入星塔界面）/ "season_end" / False。
+        """
+        for sw in range(4):
+            img = dev.cap()
+            if img is None:
+                return False
+            if nav.dismiss_net_dialog(dev, img, log):
+                dev.sleep(0.8)
+                continue
+            its = self._ocr(img)
+            if not self._on_adv(its):
+                if self._on_tower_select(its):
+                    return "ok"
+                log("不在「冒险」抽屉界面 → 停止找卡片")
+                return False
+            if not any("全新模式" in it["text"] and it["cy"] < 0.20 for it in its):
+                tab = self._has(its, ["全新模式"], [0.10, 0.88, 0.95, 1.0])
+                if not tab:
+                    log("冒险页底部没有看到「全新模式」页签")
+                    return False
+                if not self._gtap(dev, tab["cx"], tab["cy"], "OCR:全新模式页签",
+                                  "「全新模式」页签", ("adv",), img=img, its=its):
+                    return False
+                dev.sleep(1.6)
+                continue
+            tp = V.find_tpl_pos(img, TPL["card"], BOX["card"], 0.85)
+            tit = self._has(its, ["共鸣星星塔"], [0.0, 0.16, 1.0, 0.48])
+            if tp["score"] >= 0.85:
+                cx, cy, src = tp["cx"], tp["cy"] + 0.22, "模板:共鸣星星塔卡片"
+            elif tit:
+                cx, cy, src = tit["cx"], tit["cy"] + 0.22, "OCR:共鸣星星塔卡片"
+            else:
+                # 当前屏没看到 → 左右滑动换一批卡片
+                if sw % 2 == 0:
+                    sx1, sx2 = 0.78, 0.22
+                else:
+                    sx1, sx2 = 0.22, 0.78
+                if not self._gswipe(dev, sx1, 0.52, sx2, 0.52, 600,
+                                    "全新模式卡片左右滑动", ("adv",), img=img, its=its):
+                    return False
+                dev.sleep(1.4)
+                continue
+            cx = min(0.95, max(0.05, cx))
+            cy = min(0.90, max(0.15, cy))
+            log("全新模式 → 点「共鸣星星塔」卡片 @(%.3f,%.3f)（%s）" % (cx, cy, src))
+            if not self._gtap(dev, cx, cy, src, "「共鸣星星塔」卡片", ("adv",), img=img, its=its):
+                return False
+            dev.sleep(2.8)
+            for _ in range(8):
+                im2 = dev.cap()
+                if im2 is not None and self._in_star_ui(im2):
+                    return "ok"
+                if im2 is not None and nav.dismiss_net_dialog(dev, im2, log):
+                    dev.sleep(0.8)
+                    continue
+                dev.sleep(0.8)
+            log("点了共鸣星星塔卡片 → 等待活动界面超时")
+            return False
+
+        self.completed_today = True
+        log("全新模式里左右滑动都没有「共鸣星星塔」卡片（赛季结束/活动下线）→ 今日不再执行")
+        return "season_end"
+
+    def _to_map(self, dev, log, max_step=14):
+        """从任意界面安全地走到共鸣星星塔关卡地图（只点已确认的界面）。
+
+        成功返回 (img, its)；失败返回 (None, None)（若赛季结束则 completed_today=True）。
+        """
+        self._season_logged = False
+        unknown_n = 0
+        for _ in range(max_step + 10):
+            img = dev.cap()
+            if img is None:
+                dev.sleep(0.8)
+                continue
+            its = self._ocr(img)
+            st = self._classify(img, its)
+            if st == "map":
+                return img, its
+            if st == "tower_select":
+                if self._season_gate(its, log):
+                    return None, None
+                if not self._choose_tower(dev, img, its, log):
+                    log("选塔页没有读到可点的塔名 → 停手")
+                    return None, None
+                dev.sleep(2.0)
+                continue
+            if st == "tower_page":
+                if self._season_gate(its, log):
+                    return None, None
+                if not self._tap_challenge(dev, img, its):
+                    log("塔详情页没有可点的「挑战」按钮 → 停手")
+                    dev.save_fail_shot("star_tower_challenge")
+                    return None, None
+                dev.sleep(2.4)
+                continue
+            if st == "adv":
+                r = self._tap_card(dev, log)
+                if r != "ok":
+                    return None, None
+                dev.sleep(0.8)
+                continue
+            if st == "main":
+                if not self._tap_adv(dev, img, its):
+                    log("主界面没有可点的「冒险」入口 → 停手")
+                    return None, None
+                dev.sleep(2.4)
+                continue
+            if st == "preview":
+                log("当前停在关卡预览页（未开战）→ 返回键退回")
+                dev.back()
+                dev.sleep(1.3)
+                continue
+            if st == "synergy":
+                self._close_synergy(dev, img, log)
+                continue
+            if st == "team":
+                log("当前停在编队页（未开战）→ 返回键退回")
+                dev.back()
+                dev.sleep(1.3)
+                continue
+            if st == "unknown":
+                # 加载/转场帧常认不出：先等等看，连续多帧都认不出才交给通用返回
+                unknown_n += 1
+                if unknown_n <= 6:
+                    if unknown_n == 1:
+                        log("当前画面像是过渡帧/未识别 → 等 1 秒再看（不点击）")
+                    dev.sleep(1.0)
+                    continue
+                unknown_n = 0
+                log("连续多帧未识别当前界面 → 交由通用返回回主界面（不点固定坐标）")
+                if not nav.back_to_main(dev):
+                    log("回不到主界面 → 停手")
+                    return None, None
+                dev.sleep(0.8)
+                continue
+            unknown_n = 0
+            # warn / buyout / overlay / result / battle：流程中界面，不从这里硬闯
+            log("当前停在「%s」界面（流程中）→ 不盲点，停手" % STATE_CN.get(st, st))
+            dev.save_fail_shot("star_tower_stop_" + st)
+            return None, None
+        return None, None
+
+    # ---------------- 各步骤动作 ----------------
+    def _tap_challenge(self, dev, img=None, its=None):
+        for _ in range(4):
+            im = img if img is not None else dev.cap()
+            img = None
+            if im is None:
+                return False
+            its2 = its if its is not None else self._ocr(im)
+            its = None
+            p = V.find_tpl_pos(im, TPL["challenge"], BOX["challenge"], 0.85)
+            if p["score"] >= 0.85:
+                if not self._gtap(dev, p["cx"], p["cy"], "模板:挑战", "塔详情页「挑战」",
+                                  ("tower_page",), img=im, its=its2):
+                    return False
+                dev.log("塔详情页 → 点「挑战」@(%.3f,%.3f)（%.2f）" % (p["cx"], p["cy"], p["score"]))
+                dev.sleep(2.4)
+                return True
+            h = self._has(its2, ["挑战"], BOX["challenge"])
+            if h:
+                if not self._gtap(dev, h["cx"], h["cy"], "OCR:挑战", "塔详情页「挑战」",
+                                  ("tower_page",), img=im, its=its2):
+                    return False
+                dev.log("塔详情页 → 点「挑战」@(%.3f,%.3f)" % (h["cx"], h["cy"]))
+                dev.sleep(2.4)
+                return True
+            dev.sleep(0.8)
+        return False
+
+    def _tap_next_tower(self, dev, log, prev_tower=""):
+        """地图右侧切塔箭头（打一票换一个塔）。"""
+        for _ in range(2):
+            img = dev.cap()
+            if img is None:
+                return False
+            its = self._ocr(img)
+            if self._classify(img, its) != "map":
+                log("不在关卡地图 → 不点切塔箭头")
+                return False
+            p = V.find_tpl_pos(img, TPL["next"], BOX["next"], 0.85)
+            if p["score"] >= 0.85:
+                if not self._gtap(dev, p["cx"], p["cy"], "模板:右侧切塔箭头", "右侧切塔箭头",
+                                  ("map",), img=img, its=its):
+                    return False
+            else:
+                h = None
+                for it in its:
+                    t = it["text"].strip()
+                    if it["cx"] > 0.87 and 0.50 < it["cy"] < 0.64 and t.endswith("塔"):
+                        h = it
+                        break
+                if not h:
+                    log("地图右侧没有识别到切塔箭头/塔名")
+                    dev.sleep(0.8)
+                    continue
+                if not self._gtap(dev, h["cx"], h["cy"] - 0.065, "OCR:右侧塔名" + h["text"],
+                                  "右侧切塔箭头", ("map",), img=img, its=its):
+                    return False
+            dev.sleep(1.7)
+            chk = dev.cap()
+            if chk is None:
+                return False
+            tower, _, _ = self._scan_map(chk)
+            if not prev_tower or tower != prev_tower:
+                log("右侧切塔：%s → %s" % (prev_tower or "?", tower or "?"))
+                return True
+            log("点了切塔箭头但塔没变（仍是 %s）→ 再试一次" % (tower or "?"))
+        return False
+
+    def _synergy_pairs(self, its):
+        """属性共鸣弹窗里「推荐」标签 + 下方绿色「套用」按钮配对，按最上面优先排序。"""
+        recs, applies = [], []
+        for it in its or []:
+            t = it["text"].strip()
+            if t == "推荐" and 0.72 < it["cx"] < 0.92 and 0.30 < it["cy"] < 0.85:
+                recs.append(it)
+            elif t == "套用" and 0.72 < it["cx"] < 0.94 and 0.34 < it["cy"] < 0.86:
+                applies.append(it)
+        pairs = []
+        for r in recs:
+            for a in applies:
+                if abs(a["cx"] - r["cx"]) < 0.06 and 0.022 <= (a["cy"] - r["cy"]) <= 0.075:
+                    pairs.append((r["cy"], r, a))
+        pairs.sort(key=lambda x: x[0])
+        return [{"rx": r["cx"], "ry": r["cy"], "ax": a["cx"], "ay": a["cy"]}
+                for _, r, a in pairs]
+
+    def _still_popup(self, img, its=None):
+        """弹窗是否真的还在（严判：标题「属性共鸣」+「目前组合」，避免关闭动画帧误判）。"""
+        its = its if its is not None else self._ocr(img)
+        title = any(it["text"].strip() == "属性共鸣" and it["cy"] < 0.18 for it in its)
+        if not title:
+            return False
+        return bool(self._has(its, ["目前组合", "共鸣效果", "共鸣类型"])
+                    or any(it["text"].strip() in ("套用", "推荐", "套用中") for it in its))
+
+    def _close_synergy(self, dev, img, log):
+        """关闭属性共鸣弹窗 —— 只用返回键。
+
+        ★ 绝不点弹窗右上角的 X：那个坐标 (0.905,0.080) 与编队页右上角钻石货币栏重叠，
+          弹窗一关，再点这个 X 就是点钻石 → 游戏直接打开商城（2026-12-17 两次事故）。
+        """
+        for _ in range(3):
+            cur = dev.cap()
+            if cur is None:
+                break
+            its = self._ocr(cur)
+            if not self._still_popup(cur, its):
+                log("属性共鸣弹窗已关闭（未再点击）")
+                dev.sleep(0.6)
+                return True
+            st = self._classify(cur, its)
+            if st != "synergy":
+                log("当前界面是「%s」不是弹窗 → 不按返回键" % STATE_CN.get(st, st))
+                return False
+            dev.back()
+            log("属性共鸣弹窗 → 按返回键关闭")
+            dev.sleep(1.1)
+        cur = dev.cap()
+        if cur is not None and self._still_popup(cur):
+            log("按返回键 3 次弹窗还在 → 不盲点，停手")
+            return False
+        return True
+
+    @staticmethod
+    def _gray_small(img):
+        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        return cv2.resize(g, (120, 68)).astype("float32")
+
+    def _apply_synergy(self, dev, log):
+        """编队页点左侧属性共鸣按钮 → 弹窗里套用最上面的「推荐」（每一关都要重新套用）。
+
+        弹窗列表很长且会记住上次滚动位置：先拖回最上面，再一屏一屏往下找；
+        实测慢速滑（约 900ms）才稳定滚动，500ms 的快速滑会被弹回。
+        """
+        img = dev.cap()
+        if img is None:
+            return False
+        if not self._gtap(dev, SYNERGY_BTN[0], SYNERGY_BTN[1], "图色:准备页左侧属性共鸣按钮",
+                          "编队页左侧属性共鸣按钮", ("team",), img=img):
+            return False
+        dev.sleep(1.1)
+        opened = False
+        for _ in range(4):
+            im2 = dev.cap()
+            if im2 is not None and self._on_synergy(im2):
+                opened = True
+                break
+            dev.sleep(0.45)
+        if not opened:
+            log("左侧属性共鸣弹窗未打开 → 跳过套用，直接战斗开始")
+            return False
+        log("属性共鸣弹窗已打开 → 找「推荐」并套用最上面一行")
+        # 1) 先拖回列表最上面（弹窗会记住上次滚动位置）
+        for _ in range(4):
+            cur = dev.cap()
+            if cur is None or not self._on_synergy(cur):
+                break
+            g0 = self._gray_small(cur)
+            if not self._gswipe(dev, 0.50, 0.42, 0.50, 0.76, 700, "属性共鸣列表拖回顶部",
+                                ("synergy",), img=cur):
+                return False
+            dev.sleep(0.8)
+            cur2 = dev.cap()
+            if cur2 is None or not self._on_synergy(cur2):
+                break
+            if float(abs(self._gray_small(cur2) - g0).mean()) < 0.6:
+                break   # 画面不再变化 → 已经到顶
+        # 2) 从顶部一行行往下找「推荐」：最上面优先
+        last_sig = None
+        for i in range(18):
+            img = dev.cap()
+            if img is None:
+                break
+            its = self._ocr(img)
+            if not self._on_synergy(img, its):
+                log("属性共鸣弹窗已关闭（套用后自动关闭）")
+                return True
+            pairs = self._synergy_pairs(its)
+            if pairs:
+                p = pairs[0]
+                log("套用最上面的「推荐」@(%.3f,%.3f)（推荐标签 y=%.3f）"
+                    % (p["ax"], p["ay"], p["ry"]))
+                if not self._gtap(dev, p["ax"], p["ay"], "OCR:套用推荐", "属性共鸣「套用」",
+                                  ("synergy",), img=img, its=its):
+                    return False
+                # 套用成功后弹窗通常自动关闭：先等它自己关，绝不抢着点右上角 X
+                closed = False
+                chk = None
+                for _ in range(5):
+                    dev.sleep(0.7)
+                    chk = dev.cap()
+                    if chk is not None and not self._still_popup(chk):
+                        closed = True
+                        break
+                if not closed:
+                    log("套用后弹窗仍在 → 用返回键关闭")
+                    self._close_synergy(dev, chk if chk is not None else img, log)
+                return True
+            sig = self._gray_small(img)
+            if last_sig is not None and float(abs(sig - last_sig).mean()) < 0.5:
+                log("属性共鸣列表已滑到底（画面不再变化）仍没有可点的「推荐」")
+                break
+            last_sig = sig
+            log("当前屏没有可点的「推荐」→ 向下滑一点再找（第 %d 次）" % (i + 1))
+            if not self._gswipe(dev, 0.50, 0.72, 0.50, 0.44, 900, "属性共鸣列表下滑找推荐",
+                                ("synergy",), img=img, its=its):
+                return False
+            dev.sleep(1.1)
+        log("整张列表都没有可套用的「推荐」→ 关闭弹窗，按当前队伍战斗")
+        img = dev.cap()
+        if img is not None and self._on_synergy(img):
+            self._close_synergy(dev, img, log)
+        return False
+
+    # ---------------- 战斗弹窗/结算 ----------------
+    def _confirm_warn(self, dev, img, its, allow=("warn",)):
+        log = dev.log
+        no_more = confirm = None
+        for it in its or []:
+            t = it["text"]
+            if "今日不再" in t:
+                no_more = it
+            if t.strip() in ("确认", "确定") and 0.46 < it["cy"] < 0.93:
+                confirm = it
+        if no_more:
+            bx = min(0.95, no_more["cx"] + 0.068)
+            by = min(0.95, no_more["cy"] + 0.017)
+            log("配料弹窗 → 勾「今日不再显示」@(%.3f,%.3f)" % (bx, by))
+            if not self._gtap(dev, bx, by, "图色:今日不再显示勾选框", "「今日不再显示」勾选框",
+                              allow, img=img, its=its):
+                return
+            dev.sleep(0.4)
+            vim = dev.cap()
+            gp = V.green_pixels(vim, bx, by, 0.018, 0.022) if vim is not None else 0
+            if gp < 12:
+                vit = self._ocr(vim) if vim is not None else []
+                if not self._gtap(dev, bx, by, "图色:今日不再显示勾选框", "补勾「今日不再显示」",
+                                  allow, img=vim, its=vit):
+                    return
+                dev.sleep(0.4)
+            else:
+                log("「今日不再显示」已勾上（绿点 %d）" % gp)
+        if confirm:
+            log("配料弹窗 → 点「%s」" % confirm["text"])
+            self._gtap(dev, confirm["cx"], confirm["cy"], "OCR:配料确认",
+                       "配料弹窗「%s」" % confirm["text"], allow, img=img, its=its)
+        else:
+            p = V.find_tpl_pos(img, "btn_green_confirm.png", [0.42, 0.66, 0.78, 0.88], 0.78)
+            if p["score"] >= 0.78:
+                self._gtap(dev, p["cx"], p["cy"], "模板:配料确认", "配料弹窗确认按钮",
+                           allow, img=img, its=its)
+            else:
+                log("配料弹窗确认按钮 OCR 与模板均未读出 → 不盲点")
+        dev.sleep(1.2)
+
+    def _find_prompt(self, its, img=None):
+        for it in its or []:
+            t = it["text"]
+            if ("点击完成" in t or "点击继续" in t or "点击画面" in t) \
+                    and 0.30 < it["cx"] < 0.70 and 0.82 < it["cy"] < 0.995:
+                return it
+        if img is not None:
+            for it in self._ocr(img, [0.30, 0.80, 0.70, 0.995], scale=2.0):
+                t = it["text"]
+                if "点击" in t and ("完成" in t or "继续" in t or "画面" in t):
+                    return it
+        return None
+
+    def _wait_settle(self, dev, log, sec=260):
+        """等结算并点完：达成星星任务→点击完成、属性强化→点击完成、离开。
+
+        只认明确界面；认不出 → 不点击，连续多次认不出就停手返回 "unknown"。
+        """
+        deadline = time.time() + sec
+        nav.reset_cont_stick()
+        clicks = 0
+        unknown = 0
+        while time.time() < deadline:
+            dev.sleep(1.5)
+            img = dev.cap()
+            if img is None:
+                continue
+            its = self._ocr(img)
+            st = self._classify(img, its)
+            if st == "battle":
+                unknown = 0
+                continue
+            if st == "warn":
+                unknown = 0
+                log("出现「未装载配料」确认框 → 勾今日不再显示并确认")
+                self._confirm_warn(dev, img, its, ("warn",))
+                continue
+            if st == "buyout":
+                log("提示今日次数已用完 → 点确认")
+                self._confirm_warn(dev, img, its, ("buyout",))
+                return "no_ticket"
+            if st == "overlay":
+                unknown = 0
+                kind = self._overlay_kind(its)
+                prompt = self._find_prompt(its, img)
+                if prompt is not None and 0.35 < prompt["cx"] < 0.65 and 0.82 < prompt["cy"] < 0.99:
+                    x, y = prompt["cx"], prompt["cy"]
+                    src = "OCR:" + prompt["text"]
+                else:
+                    x, y = 0.501, (0.929 if kind == "star" else 0.888)
+                    src = "图色:结算继续提示"
+                log("结算层（%s）→ 点「点击完成」@(%.3f,%.3f) [%s]"
+                    % ("达成星星任务" if kind == "star" else "属性强化", x, y, src))
+                if not self._gtap(dev, x, y, src, "结算层「点击完成」",
+                                  ("overlay",), img=img, its=its):
+                    return "stuck"
+                clicks += 1
+                dev.sleep(1.4)
+                nav.reset_cont_stick()
+                continue
+            if st == "result":
+                leave = self._find_leave(its)
+                if not leave:
+                    unknown += 1
+                else:
+                    unknown = 0
+                    log("结算页 → 点「离开」@(%.3f,%.3f)" % (leave["cx"], leave["cy"]))
+                    if not self._gtap(dev, leave["cx"], leave["cy"], "OCR:离开", "结算页「离开」",
+                                      ("result",), img=img, its=its):
+                        return "stuck"
+                    dev.sleep(1.8)
+                    return "left"
+            elif st in ("map", "adv", "tower_select", "tower_page", "main"):
+                log("结算流程后已回到「%s」（不再点击）" % STATE_CN.get(st, st))
+                return "left"
+            elif st == "synergy":
+                self._close_synergy(dev, img, log)
+                continue
+            elif st == "team":
+                log("等待结算时回到了编队页 → 视为开战未成功")
+                return "team"
+            elif st == "unknown":
+                if nav.is_modal(img) and nav.net_dialog_open(img):
+                    if nav.dismiss_net_dialog(dev, img, log):
+                        dev.sleep(1.0)
+                    continue
+                if nav.dismiss_exit_dialog(dev, img):
+                    continue
+                unknown += 1
+                if unknown == 1:
+                    log("当前界面未识别 → 不点击，先观察")
+                if unknown >= 6:
+                    log("连续 6 次未识别到战斗/结算界面 → 停手（不盲点）")
+                    dev.save_fail_shot("star_tower_settle_unknown")
+                    return "unknown"
+                continue
+            else:
+                unknown += 1
+            if clicks >= 12:
+                log("结算层推进 %d 次后仍未看到「离开」→ 停手" % clicks)
+                return "stuck"
+            if unknown >= 6:
+                log("连续 6 次没看到「离开」按钮 → 停手（不盲点）")
+                dev.save_fail_shot("star_tower_settle_unknown")
+                return "unknown"
+        return "timeout"
+
+    def _start_battle(self, dev, log):
+        """编队页点「战斗开始」并处理配料确认等弹窗。返回 started / no_ticket / fail。"""
+        started = False
+        for _ in range(5):
+            img = dev.cap()
+            if img is None:
+                dev.sleep(0.8)
+                continue
+            its = self._ocr(img)
+            st = self._classify(img, its)
+            if st == "warn":
+                log("出现「未装载配料」确认框 → 勾今日不再显示并确认")
+                self._confirm_warn(dev, img, its, ("warn",))
+                continue
+            if st == "buyout":
+                self._confirm_warn(dev, img, its, ("buyout",))
+                return "no_ticket"
+            if st == "unknown":
+                dev.sleep(0.9)
+                continue
+            if st != "team":
+                log("编队页已不在（当前=%s）→ 不开战" % STATE_CN.get(st, st))
+                return "fail"
+            p = V.find_tpl_pos(img, TPL["start"], BOX["start"], 0.85)
+            if p["score"] >= 0.85:
+                log("编队页 → 点「战斗开始」@(%.3f,%.3f)（%.2f）" % (p["cx"], p["cy"], p["score"]))
+                if not self._gtap(dev, p["cx"], p["cy"], "模板:战斗开始", "编队页「战斗开始」",
+                                  ("team",), img=img, its=its):
+                    return "fail"
+                started = True
+                break
+            h = self._has(its, ["战斗开始"], BOX["start"])
+            if h:
+                log("编队页 → 点「战斗开始」@(%.3f,%.3f)" % (h["cx"], h["cy"]))
+                if not self._gtap(dev, h["cx"], h["cy"], "OCR:战斗开始", "编队页「战斗开始」",
+                                  ("team",), img=img, its=its):
+                    return "fail"
+                started = True
+                break
+            dev.sleep(0.9)
+        if not started:
+            dev.save_fail_shot("star_tower_start_missing")
+            return "fail"
+        deadline = time.time() + 25
+        while time.time() < deadline:
+            dev.sleep(1.4)
+            img = dev.cap()
+            if img is None:
+                continue
+            its = self._ocr(img)
+            st = self._classify(img, its)
+            if st == "warn":
+                log("出现「未装载配料」确认框 → 勾今日不再显示并确认")
+                self._confirm_warn(dev, img, its, ("warn",))
+                continue
+            if st == "buyout":
+                log("提示今日次数已用完 → 点确认")
+                self._confirm_warn(dev, img, its, ("buyout",))
+                return "no_ticket"
+            if st in ("battle", "overlay", "result"):
+                return "started"
+            if st != "team":
+                return "started"
+        img = dev.cap()
+        if img is not None and self._on_team(img, self._ocr(img)):
+            log("点了战斗开始 25 秒仍停在编队页")
+            dev.save_fail_shot("star_tower_start_stuck")
+            return "fail"
+        return "started"
+
+    def _enter_level(self, dev, log, c):
+        """地图点空星关卡 → 预览页「准备战斗」→ 编队页 → 属性共鸣套用推荐 → 战斗开始。"""
+        img = dev.cap()
+        if img is None:
+            return "fail"
+        its = self._ocr(img)
+        if self._classify(img, its) != "map":
+            log("不在关卡地图 → 不点关卡")
+            return "fail"
+        if not self._gtap(dev, c["cx"], c["cy"] - 0.085, "图色:空星关卡第%d层" % c["floor"],
+                          "地图空星关卡 %s第%d层" % (c.get("tower", "?"), c["floor"]),
+                          ("map",), img=img, its=its):
+            return "fail"
+        dev.sleep(1.8)
+        stage = ""
+        for _ in range(12):
+            im2 = dev.cap()
+            if im2 is None:
+                dev.sleep(0.6)
+                continue
+            if nav.dismiss_net_dialog(dev, im2, log):
+                dev.sleep(0.8)
+                continue
+            its2 = self._ocr(im2)
+            st2 = self._classify(im2, its2)
+            if st2 == "team":
+                stage = "team"
+                break
+            if st2 == "preview":
+                stage = "preview"
+                break
+            dev.sleep(0.7)
+        if not stage:
+            log("点了第%d层关卡 → 关卡预览页未出现" % c["floor"])
+            dev.save_fail_shot("star_tower_level_page")
+            return "fail"
+        if stage == "preview":
+            ok = False
+            for _ in range(5):
+                im2 = dev.cap()
+                if im2 is None:
+                    break
+                p = V.find_tpl_pos(im2, TPL["prep"], BOX["prep"], 0.82)
+                its2 = self._ocr(im2)
+                h = self._has(its2, ["准备战斗"], BOX["prep"])
+                if p["score"] >= 0.82:
+                    if not self._gtap(dev, p["cx"], p["cy"], "模板:准备战斗", "预览页「准备战斗」",
+                                      ("preview",), img=im2, its=its2):
+                        return "fail"
+                    log("关卡预览 → 点「准备战斗」@(%.3f,%.3f)（%.2f）" % (p["cx"], p["cy"], p["score"]))
+                    ok = True
+                    break
+                if h:
+                    if not self._gtap(dev, h["cx"], h["cy"], "OCR:准备战斗", "预览页「准备战斗」",
+                                      ("preview",), img=im2, its=its2):
+                        return "fail"
+                    log("关卡预览 → 点「准备战斗」@(%.3f,%.3f)" % (h["cx"], h["cy"]))
+                    ok = True
+                    break
+                dev.sleep(0.7)
+            if not ok:
+                log("关卡预览页没有可点的「准备战斗」按钮")
+                dev.save_fail_shot("star_tower_prep_missing")
+                return "fail"
+            dev.sleep(2.2)
+            onteam = False
+            for _ in range(10):
+                im2 = dev.cap()
+                if im2 is not None and self._on_team(im2):
+                    onteam = True
+                    break
+                dev.sleep(0.7)
+            if not onteam:
+                log("点了准备战斗 → 编队页未出现")
+                dev.save_fail_shot("star_tower_team_missing")
+                return "fail"
+        self._apply_synergy(dev, log)
+        # 套用/关弹窗后应回到编队页；返回键多退了一页（预览页）就补点「准备战斗」，否则停手
+        for _ in range(8):
+            cur = dev.cap()
+            if cur is None:
+                dev.sleep(0.6)
+                continue
+            cur_its = self._ocr(cur)
+            st = self._classify(cur, cur_its)
+            if st == "team":
+                break
+            if st == "synergy":
+                self._close_synergy(dev, cur, log)
+                continue
+            if st == "preview":
+                p = V.find_tpl_pos(cur, TPL["prep"], BOX["prep"], 0.82)
+                if p["score"] >= 0.82 and self._gtap(dev, p["cx"], p["cy"], "模板:准备战斗",
+                                                    "预览页「准备战斗」", ("preview",),
+                                                    img=cur, its=cur_its):
+                    log("返回键退到了预览页 → 补点「准备战斗」回编队页")
+                    dev.sleep(2.4)
+                    continue
+            dev.sleep(0.7)
+        else:
+            log("套用推荐后没有回到编队页 → 停手（不盲点、不开战）")
+            dev.save_fail_shot("star_tower_team_lost")
+            return "fail"
+        return self._start_battle(dev, log)
+
+    # ---------------- 主流程 ----------------
+    def run(self, dev):
+        log = dev.log
+        self.completed_today = None
+        img, its = self._to_map(dev, log)
+        if img is None:
+            if self.completed_today is True:
+                return True
+            log("没有到达共鸣星星塔关卡地图 → 本轮停手")
+            return False
+
+        # 读票（塔详情页 / 地图顶部都有）
+        tk = self._read_tickets(img)
+        log("共鸣星星塔当前票：%s" % (str(tk) if tk >= 0 else "未读出"))
+        if tk == 0:
+            log("共鸣星星塔今日票已清空 → 今日完成")
+            self.completed_today = True
+            nav.back_to_main(dev)
+            return True
+
+        done = 0
+        max_rounds = 30
+        for rnd in range(max_rounds):
+            img, its = self._to_map(dev, log)
+            if img is None:
+                if done > 0:
+                    return True
+                if self.completed_today is True:
+                    return True
+                log("第 %d 轮开始时没有到达关卡地图 → 停手" % (rnd + 1))
+                return False
+            tk = self._read_tickets(img)
+            if tk == 0:
+                log("星塔票已清空（已打 %d 场）→ 今日完成" % done)
+                self.completed_today = True
+                break
+
+            # 找空星关卡：本塔找不到就滑动；滑动找不到就右侧箭头换塔（最多看 4 个塔）
+            c = None
+            cur_tower = ""
+            for _tw in range(4):
+                c, cur_tower = self._find_target(dev, log)
+                if c:
+                    break
+                log("地图 %s：滑动查找后仍无空星关卡 → 右侧箭头换下一个塔" % (cur_tower or "?"))
+                if not self._tap_next_tower(dev, log, cur_tower):
+                    log("切塔失败 → 停手")
+                    return False
+                dev.sleep(1.2)
+            if not c:
+                log("四个塔都没有看到空星关卡（可能都已三星）→ 今日结束")
+                self.completed_today = True
+                break
+
+            res = self._enter_level(dev, log, c)
+            if res == "no_ticket":
+                log("提示今日次数已用完 → 今日完成")
+                self.completed_today = True
+                break
+            if res != "started":
+                log("星塔 %s第%d层 开战未成功 → 停手（不标记完成，稍后重试）"
+                    % (c["tower"], c["floor"]))
+                return False
+
+            st = self._wait_settle(dev, log, 260)
+            if st == "no_ticket":
+                log("提示今日次数已用完 → 今日完成")
+                self.completed_today = True
+                break
+            if st != "left":
+                log("星塔 %s第%d层 等结算未完成（%s）→ 停手（不标记完成，稍后重试）"
+                    % (c["tower"], c["floor"], st))
+                return False
+            done += 1
+            log("第 %d 场打完（%s第%d层）→ 已点离开" % (done, c["tower"], c["floor"]))
+            dev.sleep(1.6)
+            # 离开后：若在关卡地图直接继续；若回到冒险页/选塔页则安全地重新走进地图
+            mimg, mits = self._to_map(dev, log)
+            if mimg is None:
+                if self.completed_today is True:
+                    break
+                log("离开结算后没有回到关卡地图 → 停手")
+                return False
+            tk2 = self._read_tickets(mimg)
+            if tk2 == 0:
+                log("星塔票已清空（共打 %d 场）→ 今日完成" % done)
+                self.completed_today = True
+                break
+            # 打一票换一个塔：点右侧跳转箭头去下一个塔
+            self._tap_next_tower(dev, log, c["tower"])
+            dev.sleep(1.0)
+
+        else:
+            log("已达到最大轮数 %d → 结束本轮" % max_rounds)
+
+        log("共鸣星星塔本轮结束：共打 %d 场" % done)
+        nav.back_to_main(dev)
+        return True

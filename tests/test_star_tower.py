@@ -1,0 +1,285 @@
+# -*- coding: utf-8 -*-
+"""共鸣星星塔（新任务）识别回归测试。
+
+用真实过程截图作为 fixture 验证：
+  - 冒险·全新模式 → 共鸣星星塔卡片识别；
+  - 选塔页选出「层数最低」的塔；
+  - 塔详情页 / 关卡地图 / 预览页 / 编队页 / 属性共鸣弹窗 / 结算层识别；
+  - 关卡地图用 Canny 边缘模板找「空星（暗星）」关卡（月遮塔第13层、铁匠塔第58层）；
+  - 属性共鸣「推荐+套用」配对，最上面优先；首屏推荐被底部裁掉时配对为空（触发下滑）；
+  - 旧配置自动补上新任务 key（只补一次）。
+"""
+import os
+import sys
+
+import cv2
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from app.config import ensure_new_tasks
+from app.core import vision as V
+from app.tasks.star_tower import StarTowerTask
+
+FIX = os.path.dirname(os.path.abspath(__file__))
+
+
+def _img(name):
+    p = os.path.join(FIX, name)
+    data = np.fromfile(p, dtype=np.uint8)
+    return cv2.imdecode(data, cv2.IMREAD_COLOR)
+
+
+class FakeDev:
+    def __init__(self):
+        self.taps = []
+        self.logs = []
+        self.fails = []
+        self.swipes = []
+
+    def cap(self):
+        return None
+
+    def tap(self, x, y, src=""):
+        self.taps.append((round(x, 3), round(y, 3), src))
+
+    def swipe(self, *a, **k):
+        self.swipes.append(a)
+
+    def sleep(self, s):
+        pass
+
+    def log(self, msg):
+        self.logs.append(msg)
+
+    def save_fail_shot(self, tag, img=None):
+        self.fails.append(tag)
+
+
+def test_adv_card():
+    t = StarTowerTask()
+    img = _img("fixtures_st_adv.jpg")
+    its = t._ocr(img)
+    assert t._on_adv(its), "冒险抽屉没识别"
+    sc = V.find_tpl(img, "star_tower_card.png", [0.0, 0.16, 1.0, 0.48], 0.85)
+    assert sc >= 0.85, "共鸣星星塔卡片标题模板未命中：%.2f" % sc
+    assert t._has(its, ["共鸣星星塔"], [0.0, 0.16, 1.0, 0.48]), "OCR 没找到共鸣星星塔标题"
+    left = t._season_left(its)
+    assert left is not None and 19 * 86400 < left < 21 * 86400, "剩余时间解析异常：%r" % left
+
+
+def test_select_lowest_tower():
+    t = StarTowerTask()
+    img = _img("fixtures_st_select.jpg")
+    its = t._ocr(img)
+    assert t._on_tower_select(its), "选塔页没识别"
+    assert t._in_star_ui(img), "选塔页未归入共鸣星星塔界面"
+    d = FakeDev()
+    name = t._choose_tower(d, img, its, d.log)
+    assert name == "雪原药草师塔", "应选第1层的塔，实际：%r" % name
+    assert d.taps, "选塔没有点击"
+    x, y, _ = d.taps[0]
+    assert abs(x - 0.418) < 0.02 and abs(y - 0.319) < 0.03, "选塔落点异常：%r" % (d.taps[0],)
+
+
+def test_tower_page():
+    t = StarTowerTask()
+    img = _img("fixtures_st_tower.jpg")
+    its = t._ocr(img)
+    assert t._on_tower_page(img, its), "塔详情页没识别"
+    assert not t._on_map(img, its), "塔详情页被误判成关卡地图"
+    assert t._read_tickets(img) == 6, "票数应读出 6"
+    assert V.find_tpl(img, "star_tower_challenge.png", [0.70, 0.80, 1.0, 0.99], 0.85) >= 0.85
+
+
+def test_map_scan_yuezhe():
+    t = StarTowerTask()
+    img = _img("fixtures_st_map_yz.jpg")
+    its = t._ocr(img)
+    assert t._on_map(img, its), "月遮塔地图没识别"
+    assert t._read_tickets(img) == 6
+    tower, cands, n = t._scan_map(img, its)
+    assert tower == "月遮塔", "塔名读出：%r" % tower
+    assert len(cands) == 1, "应只有 1 个空星关卡，实际：%r" % cands
+    c = cands[0]
+    assert c["floor"] == 13, "空星关卡应为第13层，实际第%d层" % c["floor"]
+    assert c["dark"] >= 0.40, "暗星分过低：%.2f" % c["dark"]
+
+
+def test_map_scan_tiejiang():
+    t = StarTowerTask()
+    img = _img("fixtures_st_map_tj.jpg")
+    tower, cands, n = t._scan_map(img)
+    assert tower == "铁匠塔", "塔名读出：%r" % tower
+    assert len(cands) == 1, "应只有 1 个空星关卡，实际：%r" % cands
+    assert cands[0]["floor"] == 58, "空星关卡应为第58层，实际第%d层" % cands[0]["floor"]
+
+
+def test_preview_and_team():
+    t = StarTowerTask()
+    prev = _img("fixtures_st_preview.jpg")
+    pits = t._ocr(prev)
+    assert t._on_preview(prev, pits), "关卡预览页没识别"
+    assert not t._on_team(prev, pits), "关卡预览页被误判成编队页"
+    assert V.find_tpl(prev, "star_tower_prep.png", [0.70, 0.80, 1.0, 0.99], 0.85) >= 0.85
+
+    team = _img("fixtures_st_team.jpg")
+    assert t._on_team(team), "编队页没识别"
+    assert not t._on_preview(team), "编队页被误判成预览页"
+    assert V.find_tpl(team, "star_tower_start.png", [0.72, 0.82, 1.0, 0.99], 0.85) >= 0.85
+    assert t._read_tickets(team) == 7
+
+
+def test_synergy_pairs_and_scroll():
+    t = StarTowerTask()
+    img = _img("fixtures_st_synergy.jpg")
+    its = t._ocr(img)
+    assert t._on_synergy(img, its), "属性共鸣弹窗没识别"
+    pairs = t._synergy_pairs(its)
+    assert pairs, "应识别到「推荐+套用」配对"
+    p = pairs[0]
+    assert abs(p["ax"] - 0.827) < 0.015, "套用按钮 x 异常：%r" % p
+    assert 0.44 <= p["ay"] <= 0.52, "最上面推荐的套用 y 异常：%r" % p
+    assert p["ry"] < pairs[-1]["ry"], "配对顺序应按最上面推荐优先：%r" % pairs
+
+    top = _img("fixtures_st_synergy_top.jpg")
+    tits = t._ocr(top)
+    assert t._on_synergy(top, tits)
+    assert t._synergy_pairs(tits) == [], "首屏推荐被底部裁掉时不应产出可点配对（应触发下滑）"
+
+
+def test_settle_overlays():
+    t = StarTowerTask()
+    res = _img("fixtures_st_result.jpg")
+    its = t._ocr(res)
+    assert t._overlay_kind(its) == "star", "达成星星任务浮层没识别"
+    pr = t._find_prompt(its)
+    assert pr is not None and abs(pr["cx"] - 0.5) < 0.08, "结算「点击完成」提示没读出"
+    lv = t._find_leave(its)
+    assert lv is not None and 0.74 < lv["cx"] < 0.80 and lv["cy"] > 0.86
+
+    attr = _img("fixtures_st_attr.jpg")
+    aits = t._ocr(attr)
+    assert t._overlay_kind(aits) == "attr", "属性强化浮层没识别"
+    apr = t._find_prompt(aits)
+    assert apr is not None and 0.84 < apr["cy"] < 0.94, "属性强化「点击完成」提示没读出"
+
+
+def test_season_time_parse():
+    f = StarTowerTask._season_left
+    assert f([{"text": "剩余时间20天17:25:20"}]) == 20 * 86400 + 17 * 3600 + 25 * 60 + 20
+    assert f([{"text": "剩余时间：20天17:25"}]) == 20 * 86400 + 17 * 3600 + 25 * 60
+    assert f([{"text": "剩余时间 0天00:00:00"}]) == 0
+    assert f([{"text": "共鸣星星塔"}]) is None
+
+
+def test_config_migration():
+    cfg = {"instances": [{"tasks": ["chaos", "bounty"]}]}
+    assert ensure_new_tasks(cfg) is True
+    assert "star_tower" in cfg["instances"][0]["tasks"]
+    assert ensure_new_tasks(cfg) is False
+    # 用户之后手动关掉，不会在下次启动时被重新打开
+    cfg["instances"][0]["tasks"].remove("star_tower")
+    assert ensure_new_tasks(cfg) is False
+    assert "star_tower" not in cfg["instances"][0]["tasks"]
+
+
+class CapDev(FakeDev):
+    """固定画面设备：用于验证安全闸（不在预期界面时绝不点击）。"""
+
+    def __init__(self, img):
+        FakeDev.__init__(self)
+        self.img = img
+        self.backs = 0
+
+    def cap(self):
+        return self.img
+
+    def back(self):
+        self.backs += 1
+
+
+def test_classify_states():
+    t = StarTowerTask()
+    cases = [("fixtures_st_adv.jpg", "adv"), ("fixtures_st_select.jpg", "tower_select"),
+             ("fixtures_st_tower.jpg", "tower_page"), ("fixtures_st_map_yz.jpg", "map"),
+             ("fixtures_st_map_tj.jpg", "map"), ("fixtures_st_preview.jpg", "preview"),
+             ("fixtures_st_team.jpg", "team"), ("fixtures_st_synergy.jpg", "synergy"),
+             ("fixtures_st_result.jpg", "overlay"), ("fixtures_st_attr.jpg", "overlay")]
+    for fn, want in cases:
+        img = _img(fn)
+        got = t._classify(img)
+        assert got == want, "%s 应判为 %s，实际 %s" % (fn, want, got)
+
+
+def test_safety_gate_blocks_wrong_screen():
+    t = StarTowerTask()
+    # 场景：选塔页（不是主界面）→ 想点「冒险」必须被安全闸拦住，一次都不许点
+    d = CapDev(_img("fixtures_st_select.jpg"))
+    ok = t._gtap(d, 0.5, 0.5, "模板:冒险", "主界面「冒险」", ("main",), img=d.img)
+    assert ok is False and d.taps == [], "不在预期界面仍然点击了：%r" % (d.taps,)
+    assert any("安全闸" in m for m in d.logs) and "star_tower_safety_stop" in d.fails
+    # 滑动同理
+    ok = t._gswipe(d, 0.5, 0.6, 0.5, 0.4, 600, "地图滑动", ("map",), img=d.img)
+    assert ok is False and d.swipes == []
+    # 在正确界面（选塔页）才放行
+    ok = t._gtap(d, 0.4, 0.3, "OCR:选塔", "选塔", ("tower_select",), img=d.img)
+    assert ok is True and len(d.taps) == 1
+
+
+def test_wait_settle_never_clicks_unknown():
+    t = StarTowerTask()
+    # 1) 已经回到地图/冒险页 → 直接视为结束，不补任何点击
+    for fn in ("fixtures_st_map_yz.jpg", "fixtures_st_adv.jpg"):
+        d = CapDev(_img(fn))
+        st = t._wait_settle(d, d.log, 5)
+        assert st == "left" and d.taps == [], "%s 上不应该有点击：%r" % (fn, d.taps)
+    # 2) 认不出的画面（纯灰）→ 只观察不点击，连续多次后停手
+    gray = np.full((540, 960, 3), 120, dtype=np.uint8)
+    d = CapDev(gray)
+    st = t._wait_settle(d, d.log, 30)
+    assert st == "unknown" and d.taps == [] and d.swipes == [], \
+        "未知画面居然发生了点击/滑动：%r %r" % (d.taps, d.swipes)
+
+
+def test_enter_level_blocked_when_not_map():
+    t = StarTowerTask()
+    d = CapDev(_img("fixtures_st_team.jpg"))
+    r = t._enter_level(d, d.log, {"floor": 15, "cx": 0.5, "cy": 0.75, "tower": "雪原药草师塔"})
+    assert r == "fail" and d.taps == [], "不在关卡地图仍点了关卡：%r" % (d.taps,)
+
+
+def test_never_taps_currency_bar_or_popup_x():
+    """安全闸 2：右上角货币/钻石栏一律禁点；关属性共鸣弹窗只用返回键、绝不点 X。"""
+    t = StarTowerTask()
+    team = _img("fixtures_st_team.jpg")
+    d = CapDev(team)
+    ok = t._gtap(d, 0.905, 0.080, "模板:关闭属性共鸣", "关闭属性共鸣弹窗", ("team",), img=team)
+    assert ok is False and d.taps == [], "右上角货币栏被点了：%r" % (d.taps,)
+    assert any("货币栏" in m for m in d.logs), d.logs[-3:]
+
+    # _close_synergy：弹窗一直在时只按返回键，3 次后停手不点任何坐标
+    syn = _img("fixtures_st_synergy.jpg")
+    d2 = CapDev(syn)
+    r = t._close_synergy(d2, syn, d2.log)
+    assert r is False and d2.taps == [] and d2.backs == 3, (r, d2.taps, d2.backs)
+
+
+def run_all():
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
+    failed = 0
+    for fn in tests:
+        try:
+            fn()
+            print("PASS", fn.__name__)
+        except Exception as e:
+            failed += 1
+            print("FAIL", fn.__name__, "::", e)
+    print("%d/%d PASS" % (len(tests) - failed, len(tests)))
+    return failed
+
+
+if __name__ == "__main__":
+    sys.exit(1 if run_all() else 0)

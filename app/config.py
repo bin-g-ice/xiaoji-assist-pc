@@ -20,6 +20,7 @@ TASK_ORDER = [
     ("trade", "海上贸易中心"),
     ("arena", "王国竞技场"),
     ("chaos", "怪物大骚动"),
+    ("star_tower", "共鸣星星塔"),
     ("lab", "糖糖地精研究室"),
     ("pavilion", "相约之亭"),
     ("bounty", "每日悬赏"),
@@ -77,7 +78,34 @@ def load_config():
             pass
     cfg.setdefault("cycle_interval", 600)
     cfg.setdefault("instances", [])
+    try:
+        if ensure_new_tasks(cfg):
+            save_config(cfg)
+    except Exception:
+        pass
     return cfg
+
+
+# 新增任务：老配置里的实例 tasks 列表不含新 key，首次加载时默认补上（只补一次，
+# 之后用户手动关掉不会被再次打开）。
+NEW_DEFAULT_TASKS = ["star_tower"]
+
+
+def ensure_new_tasks(cfg):
+    """把新任务 key 补进各实例 tasks（幂等，靠 cfg["added_tasks"] 记账）。"""
+    added = cfg.setdefault("added_tasks", [])
+    valid = {k for k, _ in TASK_ORDER}
+    changed = False
+    for k in NEW_DEFAULT_TASKS:
+        if k in added or k not in valid:
+            continue
+        for inst in cfg.get("instances") or []:
+            ts = inst.setdefault("tasks", [])
+            if k not in ts:
+                ts.append(k)
+        added.append(k)
+        changed = True
+    return changed
 
 
 def save_config(cfg):

@@ -18,6 +18,7 @@ from .production import ProductionTask
 from .push import PushTask
 from .soda import SodaTask
 from .star import StarTask
+from .star_tower import StarTowerTask
 from .trade import TradeTask
 from .train import TrainTask
 from .wish import WishTask
@@ -42,6 +43,7 @@ TASK_CLASSES = [
     FarmTask,
     SodaTask,
     StarTask,
+    StarTowerTask,
     PassTask,
     PlazaTask,
 ]
