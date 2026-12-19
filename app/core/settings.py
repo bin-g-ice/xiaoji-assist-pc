@@ -19,6 +19,7 @@ DEFAULTS = {
     "pass_choice": 3,
     "bounty_buy": False,
     "bounty_level": 1,
+    "yanshi_level": 0,
     "arena_mode": "all",
     "arena_rounds": 20,        # 单项「竞技场刷场」局数，0 = 不限
     "pavilion_target": "",

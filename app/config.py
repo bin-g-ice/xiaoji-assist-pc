@@ -22,6 +22,8 @@ TASK_ORDER = [
     ("chaos", "怪物大骚动"),
     ("star_tower", "共鸣星星塔"),
     ("candy_arena", "糖果擂台赛"),
+    ("yanshi", "实证战场"),
+    ("rift_guardian", "裂隙守护者"),
     ("lab", "糖糖地精研究室"),
     ("pavilion", "相约之亭"),
     ("bounty", "每日悬赏"),
@@ -89,7 +91,7 @@ def load_config():
 
 # 新增任务：老配置里的实例 tasks 列表不含新 key，首次加载时默认补上（只补一次，
 # 之后用户手动关掉不会被再次打开）。
-NEW_DEFAULT_TASKS = ["star_tower", "candy_arena"]
+NEW_DEFAULT_TASKS = ["star_tower", "candy_arena", "yanshi", "rift_guardian"]
 
 
 def ensure_new_tasks(cfg):

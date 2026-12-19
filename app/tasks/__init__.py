@@ -23,6 +23,8 @@ from .star_tower import StarTowerTask
 from .trade import TradeTask
 from .train import TrainTask
 from .wish import WishTask
+from .yanshi import YanshiTask
+from .rift_guardian import RiftGuardianTask
 
 TASK_CLASSES = [
     FreeRewardTask,
@@ -46,6 +48,8 @@ TASK_CLASSES = [
     StarTask,
     StarTowerTask,
     CandyArenaTask,
+    YanshiTask,
+    RiftGuardianTask,
     PassTask,
     PlazaTask,
 ]

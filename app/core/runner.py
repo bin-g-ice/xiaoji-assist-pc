@@ -19,7 +19,8 @@ TASK_INTERVAL_MIN = {
     "chaos": 240, "lab": 30, "pavilion": 30, "bounty": 30,
     "mine": 10, "pass": 240,
     "soda": 30, "daily_hook": 30, "guide": 60, "star": 60, "farm": 30,
-    "star_tower": 30, "candy_arena": 30,
+    # 赛季活动票会随时间恢复，轮询放慢到 60 分钟（2026-12-18 用户要求）
+    "star_tower": 60, "candy_arena": 60, "yanshi": 60, "rift_guardian": 60,
 }
 DEFAULT_INTERVAL_MIN = 30
 
