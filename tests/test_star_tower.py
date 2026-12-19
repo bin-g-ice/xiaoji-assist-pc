@@ -21,6 +21,7 @@ if ROOT not in sys.path:
 
 from app.config import ensure_new_tasks
 from app.core import vision as V
+import app.tasks.star_tower as star_tower_mod
 from app.tasks.star_tower import StarTowerTask
 
 FIX = os.path.dirname(os.path.abspath(__file__))
@@ -265,6 +266,22 @@ def test_never_taps_currency_bar_or_popup_x():
     d2 = CapDev(syn)
     r = t._close_synergy(d2, syn, d2.log)
     assert r is False and d2.taps == [] and d2.backs == 3, (r, d2.taps, d2.backs)
+
+
+def test_zero_tickets_marks_today_done():
+    """票清空 = 当天打完：写 daily 完成标记，恢复的票等第二天再打。"""
+    t = StarTowerTask()
+    d = FakeDev()
+    t._to_map = lambda dev, log: (object(), [])
+    t._read_tickets = lambda img: 0
+    old = star_tower_mod.nav.back_to_main
+    star_tower_mod.nav.back_to_main = lambda dev, *a, **k: True
+    try:
+        assert t.run(d) is True
+    finally:
+        star_tower_mod.nav.back_to_main = old
+    assert t.completed_today is True, "0 票必须写当日完成标记"
+    assert any("明天再来" in m for m in d.logs), d.logs
 
 
 def run_all():

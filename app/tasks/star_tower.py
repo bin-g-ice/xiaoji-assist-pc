@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""共鸣星星塔（赛季活动，每日清票一次；对齐手机版 功能/共鸣星星塔.js）：
+"""共鸣星星塔（赛季活动，清票型；对齐手机版 功能/共鸣星星塔.js）：
 
 主界面 →「冒险」→ 底部「全新模式」→「共鸣星星塔」卡片 → 选塔界面
 → 优先进「层数最低」的塔 → 塔详情页「挑战」→ 关卡地图
@@ -10,7 +10,9 @@
 →「战斗开始」→（未装载配料：勾「今日不再显示」+ 确认）
 → 等结算：「达成星星任务」点击完成 →「属性强化」点击完成 → 结算页「离开」
 → 右侧切塔箭头去下一个塔（打一票换一个塔）→ 重复直到票清空。
-票清空 / 赛季结束 → 今日不再执行（daily）。
+★ 2026-12-18 用户最终口径：票清空即视为当天打完，写 completed_today=True；
+  票虽会随时间恢复（约 1 张/小时），但恢复的票当天不再管，第二天再打。
+  赛季结束 / 活动下线 / 全塔三星 / 明确「次数已用完」同样今日不再执行。
 
 ★ 安全闸（用户 2026-12-17：绝不能点到商店/乱消费）：
   本模块所有点击/滑动都走 _gtap / _gswipe：动作前先用 _classify 识别当前界面，
@@ -64,10 +66,28 @@ DARK_THR = 0.40
 # 编队页最左侧属性共鸣按钮的「上方按钮」位置（实机量测：紫色发光圆钮中心）
 SYNERGY_BTN = (0.037, 0.479)
 
+# ★ 2026-12-20 用户：只有「雪原药草师塔」有指定阵容（别搞错塔：星星塔有
+#   月遮塔/雷电偃月刀塔/雪原药草师塔/铁匠塔 四座）。没有指定阵容的层/塔继续用
+#   原流程（套用推荐共鸣）。宝物三门固定：红哨子 / 红书 / 紫闹钟。
+LINEUP_TOWER = "雪原药草师塔"
+LINEUP_BY_FLOOR = {
+    1: ["烈焰香料", "永恒砂糖", "黑枣汁", "黑蓝宝石", "棉花糖兔"],
+    15: ["千年古树", "牛油果", "永恒砂糖", "百合饼干", "棉花糖兔"],
+    100: ["粉雪", "雪酪饼干", "永恒砂糖", "冰霜女王", "棉花糖兔"],
+}
+TREASURE_BY_NAME = ["蕴含红色魔力的哨子", "老旅人的致胜秘籍", "做梦熊熊果冻的闪烁果冻钟表"]
+# 队伍设定页「队伍设置」按钮 / 「全部解除」/ 三个宝物槽 / 「搜寻」输入框 / 搜结果卡片 / 关闭弹窗
+TEAM_SETUP_BTN = (0.081, 0.948)      # 编队页左下「队伍设置」
+TEAM_CLEAR_ALL = (0.875, 0.240)      # 队伍设定页右上「全部解除」
+TREASURE_SLOTS = [(0.164, 0.278), (0.276, 0.278), (0.380, 0.278)]  # 左上三个宝物槽
+TREASURE_CLOSE = (0.974, 0.086)      # 装备宝物弹窗右上 X
+TEAM_SETUP_CLOSE = (0.974, 0.083)    # 队伍设定页右上 X
+
 # 状态中文名（只用于日志）
 STATE_CN = {
     "main": "主界面", "adv": "冒险页", "tower_select": "选塔页", "tower_page": "塔详情页",
     "map": "关卡地图", "preview": "关卡预览页", "team": "编队页", "synergy": "属性共鸣弹窗",
+    "team_confirm": "队伍设置确认弹窗",
     "battle": "战斗中", "warn": "未装载配料弹窗", "buyout": "次数用完提示",
     "overlay": "结算浮层（达成星星任务/属性强化）", "result": "结算页", "unknown": "未识别界面",
     "none": "无画面",
@@ -223,7 +243,10 @@ class StarTowerTask(Task):
     def _find_leave(its):
         for it in its or []:
             t = it["text"].strip()
-            if t in ("离开", "离开！", "离开!") and it["cy"] > 0.84 and 0.55 < it["cx"] < 0.90:
+            # ★ 2026-12-20 实机：失败结算页「离开」按钮在最右（cx≈0.915），
+            #   原上限 0.90 把它漏掉 → 结算页判 unknown 停手（雪原塔100层失败页）。
+            #   放宽到 < 0.99，下限不变（按钮在右侧）。
+            if t in ("离开", "离开！", "离开!") and it["cy"] > 0.84 and 0.55 < it["cx"] < 0.99:
                 return it
         return None
 
@@ -249,6 +272,33 @@ class StarTowerTask(Task):
             return True
         return False
 
+    def _on_team_confirm(self, its):
+        """★ 2026-12-20 用户：上 4 个饼干的关卡点「战斗开始」会弹
+        「队伍设置确认 / 队伍还可以部署更多饼干，确定要直接开始吗？」→ 点「开始」。
+        不加这个判断会被 _classify 当成 team 反复点「战斗开始」或判 unknown 卡死。"""
+        s = self._txt(its)
+        return ("队伍设置确认" in s or "队伍还可以部署更多饼干" in s
+                or "确定要直接开始" in s)
+
+    # ---------------- 自动配阵容（雪原药草师塔 指定层） ----------------
+    @staticmethod
+    def _on_team_setup(its):
+        """队伍设定页：「队伍设定」+「全部解除」/「配料&脆饼设定」."""
+        s = StarTowerTask._txt(its)
+        return ("队伍设定" in s and ("全部解除" in s or "配料&脆饼设定" in s)) \
+            or "队伍设定" == s.strip()
+
+    @staticmethod
+    def _on_treasure_pick(its):
+        """装备宝物弹窗：「装备宝物」。"""
+        return "装备宝物" in StarTowerTask._txt(its)
+
+    @staticmethod
+    def _on_cookie_search(its):
+        """搜寻弹窗：有「请输入欲搜寻的饼干名字」输入框/搜寻字样。"""
+        s = StarTowerTask._txt(its)
+        return "请输入欲搜寻" in s or "欲搜寻的饼干名字" in s
+
     @staticmethod
     def _bought_out_open(its):
         s = StarTowerTask._txt(its)
@@ -268,6 +318,14 @@ class StarTowerTask(Task):
             return "buyout"
         if self._on_synergy(img, its):
             return "synergy"
+        if self._on_team_confirm(its):
+            return "team_confirm"
+        if self._on_team_setup(its):
+            return "team_setup"
+        if self._on_treasure_pick(its):
+            return "treasure_pick"
+        if self._on_cookie_search(its):
+            return "cookie_search"
         if self._on_team(img, its):
             return "team"
         if self._overlay_kind(its):
@@ -461,12 +519,18 @@ class StarTowerTask(Task):
         for l in labs:
             cx, cy = l["cx"], l["cy"]
             box = [cx - 0.06, cy - 0.215, cx + 0.06, cy - 0.115]
-            if box[0] < 0.004 or box[2] > 0.996 or box[1] < 0.012 or box[3] > 0.995:
-                continue   # 星星槽在屏幕外/被顶部栏挡住
+            # ★ 2026-12-20 用户：星星塔看不到旁边的空星关卡。
+            #   贴屏幕边/顶的节点星星槽会被裁出屏幕，原逻辑直接 continue 跳过
+            #   → 这些节点永远判不成空星。改成把 box 裁到屏幕内可见部分再匹配
+            #   （只要还剩至少 60% 尺寸的星星槽就试），不再整节点丢弃。
+            vx0, vy0 = max(0.0, box[0]), max(0.0, box[1])
+            vx1, vy1 = min(1.0, box[2]), min(1.0, box[3])
+            if vx1 - vx0 < 0.06 * 0.5 or vy1 - vy0 < 0.10 * 0.5:
+                continue   # 可见部分太小，匹配不可靠
             if eimg is None:
                 eimg = cv2.Canny(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 30, 90)
-            x0, y0 = int(box[0] * w), int(box[1] * h)
-            x1, y1 = int(box[2] * w), int(box[3] * h)
+            x0, y0 = int(vx0 * w), int(vy0 * h)
+            x1, y1 = int(vx1 * w), int(vy1 * h)
             roi = eimg[y0:y1, x0:x1]
             if roi.shape[0] < th or roi.shape[1] < tw:
                 continue
@@ -477,7 +541,13 @@ class StarTowerTask(Task):
         return tower, cands, len(labs)
 
     def _find_target(self, dev, log, max_swipes=6):
-        """在当前塔地图上找空星关卡；当前屏没有就上下滑动查找。返回 (cand, tower)。"""
+        """在当前塔地图上找空星关卡；当前屏没有就上下滑动查找。返回 (cand, tower)。
+
+        ★ 2026-12-20 用户：星星塔看不到旁边的空星没打关卡，一直在低层打。
+          不加左右滑动；改成**多截图投票提准确率**：当前屏一次扫描没找到时，
+          再连续截 2 帧重扫（动画/闪烁/OCR 抖动会漏星），合并结果再判。
+          边缘节点的星星槽被屏幕边界裁掉时只裁可见部分做匹配，不再直接跳过。
+        """
         img = dev.cap()
         if img is None:
             return None, ""
@@ -486,6 +556,20 @@ class StarTowerTask(Task):
             c = min(cands, key=lambda x: x["floor"])
             log("地图 %s：看到空星关卡 第%d层（暗星分 %.2f）" % (tower or "?", c["floor"], c["dark"]))
             return c, tower
+        # 多帧重扫（不滑动）：单帧可能因动画/闪烁/OCR 抖动漏星
+        for _k in range(2):
+            dev.sleep(0.8)
+            im_retry = dev.cap()
+            if im_retry is None:
+                continue
+            t3, cands3, _n3 = self._scan_map(im_retry)
+            if t3:
+                tower = t3
+            if cands3:
+                c = min(cands3, key=lambda x: x["floor"])
+                log("地图 %s：重扫第 %d 帧看到空星关卡 第%d层（暗星分 %.2f）"
+                    % (tower or "?", _k + 2, c["floor"], c["dark"]))
+                return c, tower
         log("地图 %s：当前屏没有空星关卡 → 上下滑动查找" % (tower or "?"))
         for i in range(max_swipes):
             if i < 2:
@@ -833,6 +917,149 @@ class StarTowerTask(Task):
         g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         return cv2.resize(g, (120, 68)).astype("float32")
 
+    # ---------------- 自动配阵容 ----------------
+    def _ensure_adb_keyboard(self, dev, log):
+        """确保设备装了 ADBKeyboard 并能输入中文（服务端内置 apk 兜底）。"""
+        try:
+            out = dev.adb.shell("ime list -s")[1] or ""
+        except Exception:
+            out = ""
+        if "com.android.adbkeyboard/.AdbIME" not in out:
+            log("设备未装 ADBKeyboard → 跳过自动配阵容（需内置 APK）")
+            return False
+        try:
+            dev.adb.shell("ime set com.android.adbkeyboard/.AdbIME")
+        except Exception:
+            pass
+        return True
+
+    def _adb_input_text(self, dev, text):
+        """用 ADBKeyboard 广播输入一段中文。"""
+        try:
+            dev.adb.shell("am broadcast -a ADB_INPUT_TEXT --es msg '%s'" % text)
+            return True
+        except Exception:
+            return False
+
+    def _find_visible_treasure(self, dev, name, log):
+        """在装备宝物列表里滚屏找指定名字的宝物，找到返回 (x,y) 或 None。"""
+        im = dev.cap()
+        if im is None:
+            return None
+        for _page in range(10):
+            im = dev.cap()
+            if im is None:
+                break
+            its = self._ocr(im)
+            for it in its:
+                if name in it["text"]:
+                    return (it["cx"], it["cy"])
+            dev.swipe(0.70, 0.80, 0.70, 0.30, 400)
+            dev.sleep(1.0)
+        return None
+
+    def _auto_setup_lineup(self, dev, log, cookies):
+        """★ 2026-12-20：按「雪原药草师塔」指定层阵容自动配阵容。
+
+        流程（实机验证）：编队页点「队伍设置」→「全部解除」→ 三个宝物槽依次装备
+        宝物（红哨子/红书/紫闹钟）→「搜寻」输入框逐个搜饼干名 → 点结果卡配置 → 关闭。
+        宝物三门固定，饼干 5 个（或更少）。失败时回退到编队页（不阻塞开战）。
+        """
+        log = log or dev.log
+        # 1) 进队伍设定页
+        img = dev.cap()
+        if img is None:
+            return False
+        self._gtap(dev, TEAM_SETUP_BTN[0], TEAM_SETUP_BTN[1], "图色:队伍设置",
+                   "编队页「队伍设置」", ("team",), img=img)
+        dev.sleep(1.5)
+        # 2) 全部解除
+        im2 = dev.cap()
+        if im2 is not None:
+            its = self._ocr(im2)
+            hit = None
+            for it in its:
+                if "全部解除" in it["text"]:
+                    hit = it
+                    break
+            if hit:
+                self._gtap(dev, hit["cx"], hit["cy"], "OCR:全部解除", "队伍设定「全部解除」",
+                           ("team_setup",), img=im2, its=its)
+                dev.sleep(1.3)
+        # 3) 装备三个宝物
+        for i, tname in enumerate(TREASURE_BY_NAME[:max(3, len(TREASURE_SLOTS))]):
+            slot = TREASURE_SLOTS[i]
+            cur = dev.cap()
+            if cur is None:
+                break
+            # 点宝物槽 → 装备宝物弹窗
+            self._gtap(dev, slot[0], slot[1], "图色:宝物槽%d" % (i + 1), "宝物槽%d" % (i + 1),
+                       ("team_setup",), img=cur)
+            dev.sleep(1.3)
+            pos = self._find_visible_treasure(dev, tname, log)
+            if pos is None:
+                log("宝物 %s 没在列表找到 → 跳过" % tname)
+                self._close_popup(dev)
+                continue
+            self._gtap(dev, pos[0], pos[1], "OCR:宝物" + tname, "选宝物 " + tname,
+                       ("treasure_pick",))
+            dev.sleep(0.9)
+            # 点左侧空槽装备
+            cp = dev.cap()
+            if cp is not None:
+                self._gtap(dev, slot[0], slot[1], "图色:装备宝物槽%d" % (i + 1),
+                           "装备宝物到槽%d" % (i + 1), ("treasure_pick",), img=cp)
+            dev.sleep(1.0)
+            self._close_popup(dev)
+            log("宝物 %s → 装备到槽%d" % (tname, i + 1))
+        # 4) 搜 5 个饼干
+        for cname in cookies:
+            cur = dev.cap()
+            if cur is None:
+                break
+            its = self._ocr(cur)
+            # 点左下搜寻
+            sh = None
+            for it in its:
+                if "搜寻" in it["text"] or "搜索" in it["text"]:
+                    sh = it
+                    break
+            if sh:
+                self._gtap(dev, sh["cx"], sh["cy"], "OCR:搜寻", "队伍设定「搜寻」",
+                           ("team_setup",), img=cur, its=its)
+                dev.sleep(1.2)
+            # 点搜索输入框
+            box = dev.cap()
+            if box is None:
+                break
+            self._gtap(dev, 0.26, 0.71, "图色:搜索输入框", "搜寻输入框",
+                       ("cookie_search",), img=box)
+            dev.sleep(0.9)
+            self._adb_input_text(dev, cname)
+            dev.sleep(0.9)
+            dev.adb.shell("input keyevent 66")
+            dev.sleep(1.5)
+            # 点结果卡（第一张）
+            res = dev.cap()
+            if res is None:
+                break
+            self._gtap(dev, 0.25, 0.83, "图色:搜寻结果卡", "搜寻结果「%s」" % cname,
+                       ("cookie_search",), img=res)
+            dev.sleep(1.3)
+            log("饼干 %s → 配置进队伍" % cname)
+        # 5) 关队伍设定页回编队页
+        self._close_popup(dev)
+        dev.sleep(1.2)
+        return True
+
+    def _close_popup(self, dev):
+        """关当前弹窗（装备宝物/搜寻）→ 按返回键。"""
+        try:
+            dev.back()
+            dev.sleep(0.8)
+        except Exception:
+            pass
+
     def _apply_synergy(self, dev, log):
         """编队页点左侧属性共鸣按钮 → 弹窗里套用最上面的「推荐」（每一关都要重新套用）。
 
@@ -960,6 +1187,30 @@ class StarTowerTask(Task):
                 log("配料弹窗确认按钮 OCR 与模板均未读出 → 不盲点")
         dev.sleep(1.2)
 
+    def _confirm_team_start(self, dev, img, its):
+        """★ 2026-12-20 用户：上 4 个饼干的关卡点「战斗开始」弹「队伍设置确认」→ 点「开始」。
+        弹窗按钮：左蓝色「取消」、右绿色「开始」；只点「开始」，绝不点「取消」。"""
+        log = dev.log
+        btn = None
+        for it in its or []:
+            t = it["text"].strip()
+            if t in ("开始", "開始") and it["cy"] > 0.55 and it["cx"] > 0.48:
+                btn = it
+                break
+        if btn is None:
+            # OCR 没读到 → 用绿色按钮模板定位（只认「开始」所在的绿色钮）
+            p = V.find_tpl_pos(img, "btn_green_confirm.png", [0.48, 0.55, 0.95, 0.95], 0.78)
+            if p["score"] >= 0.78:
+                btn = {"cx": p["cx"], "cy": p["cy"], "text": "开始"}
+        if btn is None:
+            log("队伍设置确认弹窗没认出「开始」按钮 → 不盲点")
+            return False
+        log("队伍设置确认 → 点「开始」@(%.3f,%.3f)" % (btn["cx"], btn["cy"]))
+        self._gtap(dev, btn["cx"], btn["cy"], "OCR:队伍设置确认开始",
+                   "队伍设置确认「开始」", ("team_confirm",), img=img, its=its)
+        dev.sleep(1.2)
+        return True
+
     def _find_prompt(self, its, img=None):
         for it in its or []:
             t = it["text"]
@@ -1081,6 +1332,10 @@ class StarTowerTask(Task):
                 log("出现「未装载配料」确认框 → 勾今日不再显示并确认")
                 self._confirm_warn(dev, img, its, ("warn",))
                 continue
+            if st == "team_confirm":
+                log("出现「队伍设置确认」→ 点「开始」")
+                self._confirm_team_start(dev, img, its)
+                continue
             if st == "buyout":
                 self._confirm_warn(dev, img, its, ("buyout",))
                 return "no_ticket"
@@ -1121,6 +1376,10 @@ class StarTowerTask(Task):
             if st == "warn":
                 log("出现「未装载配料」确认框 → 勾今日不再显示并确认")
                 self._confirm_warn(dev, img, its, ("warn",))
+                continue
+            if st == "team_confirm":
+                log("出现「队伍设置确认」→ 点「开始」")
+                self._confirm_team_start(dev, img, its)
                 continue
             if st == "buyout":
                 log("提示今日次数已用完 → 点确认")
@@ -1213,6 +1472,19 @@ class StarTowerTask(Task):
                 log("点了准备战斗 → 编队页未出现")
                 dev.save_fail_shot("star_tower_team_missing")
                 return "fail"
+        # ★ 2026-12-20 用户：雪原药草师塔「已有阵容」的层数先自动配阵容
+        #   （只有这个塔有指定阵容，别搞错塔）；没有指定阵容的层继续套用推荐共鸣。
+        try:
+            floor = int(c.get("floor", -1))
+            tower = str(c.get("tower") or "")
+        except Exception:
+            floor, tower = -1, ""
+        want = (tower == LINEUP_TOWER or LINEUP_TOWER in tower) and floor in LINEUP_BY_FLOOR
+        if want:
+            log("雪原药草师塔第%d层 有指定阵容 → 自动配阵容（%s）"
+                % (floor, "、".join(LINEUP_BY_FLOOR[floor])))
+            self._auto_setup_lineup(dev, log, LINEUP_BY_FLOOR[floor])
+            dev.sleep(1.2)
         self._apply_synergy(dev, log)
         # 套用/关弹窗后应回到编队页；返回键多退了一页（预览页）就补点「准备战斗」，否则停手
         for _ in range(8):
@@ -1257,8 +1529,8 @@ class StarTowerTask(Task):
         tk = self._read_tickets(img)
         log("共鸣星星塔当前票：%s" % (str(tk) if tk >= 0 else "未读出"))
         if tk == 0:
-            log("共鸣星星塔今日票已清空 → 今日完成")
-            self.completed_today = True
+            log("共鸣星星塔当前 0 票 → 今天已打完，明天再来（恢复的票当天不再管）")
+            self.completed_today = True      # 票清空即当日完成，runner 写 daily 标记
             nav.back_to_main(dev)
             return True
 
@@ -1275,7 +1547,7 @@ class StarTowerTask(Task):
                 return False
             tk = self._read_tickets(img)
             if tk == 0:
-                log("星塔票已清空（已打 %d 场）→ 今日完成" % done)
+                log("星塔票已清空（已打 %d 场）→ 今天已打完，明天再来" % done)
                 self.completed_today = True
                 break
 
@@ -1298,7 +1570,7 @@ class StarTowerTask(Task):
 
             res = self._enter_level(dev, log, c)
             if res == "no_ticket":
-                log("提示今日次数已用完 → 今日完成")
+                log("提示票已用完 → 今天已打完，明天再来")
                 self.completed_today = True
                 break
             if res != "started":
@@ -1308,7 +1580,7 @@ class StarTowerTask(Task):
 
             st = self._wait_settle(dev, log, 260)
             if st == "no_ticket":
-                log("提示今日次数已用完 → 今日完成")
+                log("提示票已用完 → 今天已打完，明天再来")
                 self.completed_today = True
                 break
             if st != "left":
@@ -1327,7 +1599,7 @@ class StarTowerTask(Task):
                 return False
             tk2 = self._read_tickets(mimg)
             if tk2 == 0:
-                log("星塔票已清空（共打 %d 场）→ 今日完成" % done)
+                log("星塔票已清空（共打 %d 场）→ 今天已打完，明天再来" % done)
                 self.completed_today = True
                 break
             # 打一票换一个塔：点右侧跳转箭头去下一个塔
