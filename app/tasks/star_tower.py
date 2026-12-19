@@ -942,69 +942,99 @@ class StarTowerTask(Task):
             return False
 
     def _find_visible_treasure(self, dev, name, log):
-        """在装备宝物列表里滚屏找指定名字的宝物，找到返回 (x,y) 或 None。"""
-        im = dev.cap()
-        if im is None:
-            return None
-        for _page in range(10):
+        """在装备宝物列表里找指定名字的宝物。找到返回 (x,y) 或 None。
+
+        ★ 2026-12-20 实机：宝物格子**没有文字**（只有图标+等级），点开一个格子后
+          才会在左侧面板显示该宝物名字。所以按「点格子 → 读名字 → 匹配」来找，
+          靠 OCR 读列表本身是读不到名字的。用网格坐标逐格点（4列×4行）。
+        """
+        cols = [0.527, 0.637, 0.745, 0.852]
+        rows = [0.253, 0.458, 0.657, 0.842]
+        for _page in range(8):
             im = dev.cap()
             if im is None:
                 break
-            its = self._ocr(im)
-            for it in its:
-                if name in it["text"]:
-                    return (it["cx"], it["cy"])
+            for y in rows:
+                for x in cols:
+                    dev.tap(x, y, "图色:宝物格子")
+                    dev.sleep(0.55)
+                    cur = dev.cap()
+                    if cur is None:
+                        continue
+                    its = self._ocr(cur)
+                    for it in its:
+                        if name in it["text"] or (len(name) >= 4 and name[:4] in it["text"]):
+                            return (it["cx"], it["cy"])
             dev.swipe(0.70, 0.80, 0.70, 0.30, 400)
             dev.sleep(1.0)
         return None
 
     def _auto_setup_lineup(self, dev, log, cookies):
-        """★ 2026-12-20：按「雪原药草师塔」指定层阵容自动配阵容。
+        """★ 2026-12-20 用户：按「雪原药草师塔」指定层阵容自动配阵容。
 
-        流程（实机验证）：编队页点「队伍设置」→「全部解除」→ 三个宝物槽依次装备
-        宝物（红哨子/红书/紫闹钟）→「搜寻」输入框逐个搜饼干名 → 点结果卡配置 → 关闭。
-        宝物三门固定，饼干 5 个（或更少）。失败时回退到编队页（不阻塞开战）。
+        流程（实机验证）：编队页点「队伍设置」→ 等队伍设定页加载 → 点「全部解除」
+        → 三个宝物槽依次装备宝物（红哨子/红书/紫闹钟）→「搜寻」输入框逐个搜饼干名
+        → 点结果卡配置 → 关闭。
+
+        ★ 2026-12-20 修复：原来点完「队伍设置」只 sleep 1.5 秒就 OCR，那时页面还在
+          过渡帧，读不到「全部解除」→ 跳过这一步 → 直接点宝物槽、在编队页乱点。
+          改成轮询等待（最多 ~10 秒）直到队伍设定页真正就绪且能读到「全部解除」。
         """
         log = log or dev.log
-        # 1) 进队伍设定页
+        # 1) 编队页点「队伍设置」
         img = dev.cap()
         if img is None:
             return False
         self._gtap(dev, TEAM_SETUP_BTN[0], TEAM_SETUP_BTN[1], "图色:队伍设置",
                    "编队页「队伍设置」", ("team",), img=img)
-        dev.sleep(1.5)
-        # 2) 全部解除
-        im2 = dev.cap()
-        if im2 is not None:
-            its = self._ocr(im2)
-            hit = None
-            for it in its:
-                if "全部解除" in it["text"]:
-                    hit = it
-                    break
-            if hit:
-                self._gtap(dev, hit["cx"], hit["cy"], "OCR:全部解除", "队伍设定「全部解除」",
-                           ("team_setup",), img=im2, its=its)
-                dev.sleep(1.3)
-        # 3) 装备三个宝物
-        for i, tname in enumerate(TREASURE_BY_NAME[:max(3, len(TREASURE_SLOTS))]):
+        # 2) 轮询等队伍设定页就绪（读到「全部解除」才算）
+        setup_img = None
+        setup_its = None
+        for _ in range(12):
+            dev.sleep(1.0)
+            cur = dev.cap()
+            if cur is None:
+                continue
+            its = self._ocr(cur)
+            if any("全部解除" in it["text"] for it in its):
+                setup_img, setup_its = cur, its
+                break
+            if self._on_team_setup(its):
+                setup_img, setup_its = cur, its
+        if setup_img is None:
+            log("队伍设定页 10 秒内没就绪（没读到「全部解除」）→ 放弃配置回编队页")
+            self._close_popup(dev)
+            return False
+        # 3) 点「全部解除」——必须点（清空原有队伍，否则新阵容会叠加到旧阵容上）
+        hit = None
+        for it in setup_its or []:
+            if "全部解除" in it["text"]:
+                hit = it
+                break
+        if hit is None:
+            log("队伍设定页没读到「全部解除」→ 放弃配置")
+            self._close_popup(dev)
+            return False
+        log("队伍设定 → 点「全部解除」@(%.3f,%.3f)" % (hit["cx"], hit["cy"]))
+        self._gtap(dev, hit["cx"], hit["cy"], "OCR:全部解除", "队伍设定「全部解除」",
+                   ("team_setup",), img=setup_img, its=setup_its)
+        dev.sleep(1.3)
+        # 4) 装备三个宝物
+        for i in range(min(3, len(TREASURE_SLOTS))):
+            tname = TREASURE_BY_NAME[i]
             slot = TREASURE_SLOTS[i]
             cur = dev.cap()
             if cur is None:
                 break
-            # 点宝物槽 → 装备宝物弹窗
-            self._gtap(dev, slot[0], slot[1], "图色:宝物槽%d" % (i + 1), "宝物槽%d" % (i + 1),
-                       ("team_setup",), img=cur)
-            dev.sleep(1.3)
+            self._gtap(dev, slot[0], slot[1], "图色:宝物槽%d" % (i + 1),
+                       "宝物槽%d" % (i + 1), ("team_setup",), img=cur)
+            dev.sleep(1.5)
             pos = self._find_visible_treasure(dev, tname, log)
             if pos is None:
                 log("宝物 %s 没在列表找到 → 跳过" % tname)
                 self._close_popup(dev)
                 continue
-            self._gtap(dev, pos[0], pos[1], "OCR:宝物" + tname, "选宝物 " + tname,
-                       ("treasure_pick",))
-            dev.sleep(0.9)
-            # 点左侧空槽装备
+            # _find_visible_treasure 已点开并选中该宝物 → 直接点左侧空槽装备
             cp = dev.cap()
             if cp is not None:
                 self._gtap(dev, slot[0], slot[1], "图色:装备宝物槽%d" % (i + 1),
@@ -1012,23 +1042,21 @@ class StarTowerTask(Task):
             dev.sleep(1.0)
             self._close_popup(dev)
             log("宝物 %s → 装备到槽%d" % (tname, i + 1))
-        # 4) 搜 5 个饼干
+        # 5) 搜 5 个饼干
         for cname in cookies:
             cur = dev.cap()
             if cur is None:
                 break
             its = self._ocr(cur)
-            # 点左下搜寻
             sh = None
             for it in its:
-                if "搜寻" in it["text"] or "搜索" in it["text"]:
+                if "搜寻" in it["text"]:
                     sh = it
                     break
             if sh:
                 self._gtap(dev, sh["cx"], sh["cy"], "OCR:搜寻", "队伍设定「搜寻」",
                            ("team_setup",), img=cur, its=its)
                 dev.sleep(1.2)
-            # 点搜索输入框
             box = dev.cap()
             if box is None:
                 break
@@ -1039,7 +1067,6 @@ class StarTowerTask(Task):
             dev.sleep(0.9)
             dev.adb.shell("input keyevent 66")
             dev.sleep(1.5)
-            # 点结果卡（第一张）
             res = dev.cap()
             if res is None:
                 break
@@ -1047,7 +1074,7 @@ class StarTowerTask(Task):
                        ("cookie_search",), img=res)
             dev.sleep(1.3)
             log("饼干 %s → 配置进队伍" % cname)
-        # 5) 关队伍设定页回编队页
+        # 6) 关队伍设定页回编队页
         self._close_popup(dev)
         dev.sleep(1.2)
         return True
