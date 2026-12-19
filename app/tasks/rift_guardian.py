@@ -134,10 +134,15 @@ class RiftGuardianTask(Task):
 
     # ---------------- 读数（公开给回归测试） ----------------
     def read_header(self, img):
-        its = self._ocr(img, [0.0, 0.0, 1.0, 0.10], scale=2.0)
+        # ★ 2026-12-20 用户：开场识别太慢导致上来就失败。
+        #   原来是整条顶部 [0,0,1,0.10] 全宽 OCR（实测 2.06s/次，每帧都跑）。
+        #   拆成左右两个小框各一次 OCR：左框 WAVE+模式 0.42s，右框怪数 0.38s，
+        #   合计 ~0.8s，快 2.6 倍；两框内容互补，结果与全宽等价。
+        its = self._ocr(img, [0.0, 0.0, 0.30, 0.10], scale=2.0)
+        its2 = self._ocr(img, [0.70, 0.0, 1.0, 0.10], scale=2.0)
         wave = monsters = -1
         mode = ""
-        for it in its:
+        for it in its + its2:
             t = self._norm(it["text"])
             if "WAVE" in t.upper():
                 v = self._first_int(t, ("WAVE",))
@@ -429,7 +434,18 @@ class RiftGuardianTask(Task):
         if len(sels) < 3:
             log("BOSS 奖励页没认出三个「选择」→ 停手")
             return False
-        b = sels[min(idx, len(sels) - 1)]
+        # ★ 2026-12-20 用户：没有「可组合！」时应该选最右，有时点到了中间。
+        #   原写法 sels[idx] 依赖「三个选择都在且顺序对」；OCR 多认/少认一个
+        #   就会索引错位点到中间。改成按 x 固定取：0=最左 1=中间 2=最右，
+        #   不再用下标。
+        if idx >= 2:
+            b = max(sels, key=lambda it: it["cx"])
+        elif idx == 0:
+            b = min(sels, key=lambda it: it["cx"])
+        else:
+            b = min(sels, key=lambda it: abs(it["cx"] - 0.50))
+        log("BOSS 奖励选择 @(%.3f,%.3f)（%s）"
+            % (b["cx"], b["cy"], "最右" if idx >= 2 else ("最左" if idx == 0 else "中间")))
         dev.tap(b["cx"], b["cy"], "OCR:BOSS奖励选择")
         dev.sleep(1.5)
         return True
@@ -495,18 +511,25 @@ class RiftGuardianTask(Task):
         return True
 
     def _tap_sync_pair(self, dev, img, levels, log, target):
-        """攻速/攻击力等级同步：每次点当前等级更低的那一项，绿色就继续。"""
+        """攻速/攻击力等级同步：每次点当前等级更低的那一项，绿色就继续。
+
+        ★ 2026-12-20 用户补充：攻速到 10 级就不再升级，只升级攻击力
+          （攻速到顶后攻击力继续往上点，不再等同步）。
+        """
         s0, a0 = levels["speed"], levels["attack"]
+        SPEED_CAP = 10
         clicked = 0
         cur_img = img
         counts = {"speed": 0, "attack": 0}
         while clicked < 12:
             s, a = levels["speed"], levels["attack"]
-            if s >= target and a >= target:
+            # 攻速封顶 10：达到后不再点，强制只升攻击力
+            speed_done = s >= min(target, SPEED_CAP)
+            if speed_done and a >= target:
                 break
-            if s < target and a < target:
+            if not speed_done and a < target:
                 key = "speed" if s <= a else "attack"
-            elif s < target:
+            elif not speed_done:
                 key = "speed"
             elif a < target:
                 key = "attack"
@@ -581,7 +604,8 @@ class RiftGuardianTask(Task):
         # ② 炮塔紧急响应：先只看顶部怪数和炮塔次数，不等右下/强化 OCR
         boss_now = wave > 0 and wave % 10 == 0 and st["boss_wave"] != wave
         now = time.monotonic()
-        monster_now = ((not boss_now) and head["monsters"] > 50
+        # ★ 2026-12-20 用户：怪物数改成 45 放炮（原来 50 太晚，等不及就被打崩）
+        monster_now = ((not boss_now) and head["monsters"] > 45
                        and now - st["last_tower"] >= 5.0)
         if boss_now or monster_now:
             tower = self.read_tower(img)
@@ -608,7 +632,7 @@ class RiftGuardianTask(Task):
                 log("boss 炮塔点击后次数没变 → 先继续强化，稍后再试")
             elif tower > 0 and monster_now:
                 st["last_tower"] = now
-                log("怪物数 %d>50 → 释放一次炮塔（%d/5）"
+                log("怪物数 %d>45 → 释放一次炮塔（%d/5）"
                     % (head["monsters"], tower))
                 dev.tap(0.066, 0.886, "OCR:炮塔图标-怪物阈值")
                 dev.sleep(0.4)
@@ -734,6 +758,7 @@ class RiftGuardianTask(Task):
         battle_steps = 0
         unknown = 0
         rounds = 0
+        challenge_tries = 0   # ★ 2026-12-20：连续点挑战没进战斗的死循环保护
 
         for _ in range(1800):
             img = dev.cap()
@@ -856,6 +881,15 @@ class RiftGuardianTask(Task):
                     dev.sleep(0.5)
                     continue
                 p = V.find_tpl_pos(img, TPL["challenge"], BOX["challenge"], 0.84)
+                challenge_tries += 1
+                if challenge_tries > 6:
+                    # ★ 2026-12-20 实机：16448 那个号困难没解锁回普通后点挑战 100+ 次
+                    #   都没进战斗（一直在活动页），死循环 16 分钟。加上限，停手存图。
+                    log("连续 %d 次点「挑战」都没进战斗 → 停手（可能被弹窗挡了）"
+                        % challenge_tries)
+                    dev.save_fail_shot("rg_challenge_stuck")
+                    nav.back_to_main(dev)
+                    return False
                 if p["score"] >= 0.84:
                     log("活动页 → 点「挑战」开始游戏（票 %d/5）" % ev["ticket"])
                     dev.tap(p["cx"], p["cy"], "模板:挑战")
@@ -879,6 +913,7 @@ class RiftGuardianTask(Task):
                     dev.save_fail_shot("rg_battle_timeout")
                     nav.back_to_main(dev)
                     return False
+                challenge_tries = 0   # 进了战斗 → 重置连续挑战计数
                 self._battle_tick(dev, img, st, log)
                 dev.sleep(0.12)
                 continue

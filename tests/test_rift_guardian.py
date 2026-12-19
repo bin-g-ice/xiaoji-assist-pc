@@ -358,6 +358,33 @@ def test_summon_cost_60_gate_then_prob_max():
         rg.V.green_pixels, rg.V.greenness, rg.V.find_tpl = old_gp, old_gr, old_ft
 
 
+def test_speed_capped_at_10_then_attack_only():
+    """★ 2026-12-20 用户：攻速到 10 级不再升级，只升级攻击力。"""
+    import app.tasks.rift_guardian as rg
+
+    t = RiftGuardianTask()
+    dev = _FakeDev()
+    old = rg.V.green_pixels
+    rg.V.green_pixels = lambda *a, **k: 999
+    try:
+        # 攻速已经 10 → 只点攻击力
+        levels = {"speed": 10, "attack": 5, "cooldown": 1, "prob": 1}
+        assert t._tap_sync_pair(dev, object(), levels, lambda *a: None, 99) is True
+        srcs = [s for _, _, s in dev.taps]
+        assert all("attack" in s for s in srcs), srcs
+        assert levels["speed"] == 10 and levels["attack"] == 17, levels
+
+        # 攻速 9 → 先补攻速到 10，之后只升攻击力
+        dev2 = _FakeDev()
+        levels2 = {"speed": 9, "attack": 9, "cooldown": 1, "prob": 1}
+        t._tap_sync_pair(dev2, object(), levels2, lambda *a: None, 99)
+        srcs2 = [s for _, _, s in dev2.taps]
+        assert levels2["speed"] == 10, levels2
+        assert all("speed" not in s for s in srcs2[2:]), srcs2
+    finally:
+        rg.V.green_pixels = old
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

@@ -472,8 +472,48 @@ class ParrotCollector:
                 self.dev.tap(t[0], t[1], "图色:道具交换所页签")
         self.dev.sleep(1.4)
 
-    def _free_refresh(self):
-        """有免费刷新就点（不消耗货币）；次数用完就采当前货架。"""
+    def _read_restock_sec(self, img):
+        """读当前商店页的「距离补货 HH:MM:SS」倒计时，返回秒；读不出返回 0。"""
+        if img is None:
+            return 0
+        best = 0
+        try:
+            its = ocr.read_text(img)
+        except Exception:
+            its = []
+        for r in CD.merge_time_rows(its, 0, 1):
+            t = str(r.get("text") or "")
+            if not t or ("补货" not in t and "剩余" not in t):
+                continue
+            sec0 = CD.parse_restock_seconds(t)
+            if sec0 > 0 and (not best or sec0 < best):
+                best = sec0
+        try:
+            zits = ocr.read_text(img, [0.60, 0.45, 1.0, 0.65], scale=2.0)
+            zsec = 0
+            for r in CD.merge_time_rows(zits, 0, 1):
+                t = str(r.get("text") or "")
+                if not t or ("补货" not in t and "剩余" not in t):
+                    continue
+                sec0 = CD.parse_restock_seconds(t)
+                if sec0 > 0 and (not zsec or sec0 < zsec):
+                    zsec = sec0
+            best = CD.pick_timer(best, zsec) or best
+        except Exception:
+            pass
+        return best
+
+    def _free_refresh(self, tab="item"):
+        """有免费刷新就点（不消耗货币）；次数用完就采当前货架。
+
+        ★ 2026-12-20 用户：海上贸易补货时间没到就进去了。
+          根因：只在手机版沙滩交易所.js 里读了「距离补货」倒计时并写
+          parrot_refresh_item / parrot_refresh_coin；PC 端移植漏了这一步，
+          trade.py 读两个 cd key 永远是 0 → 走 1 小时兜底，每小时硬进一次。
+          这里没有免费刷新按钮时读补货倒计时写入对应 cd key（读不出则
+          设 10 分钟后再来），trade 的「跟着商店补货走」才真正生效。
+        """
+        cd_key = "parrot_refresh_coin" if tab == "coin" else "parrot_refresh_item"
         img = self.dev.cap()
         tpl = self.TPL.get("free_refresh", "parrot_free_refresh.png")
         p = find_tpl_pos(img, tpl, self.FREE_BOX, self.THR) \
@@ -491,7 +531,16 @@ class ParrotCollector:
                 except Exception:
                     pass
         if at is None:
-            self.log("未发现「免费刷新」按钮（次数可能已用完）→ 采集当前货架")
+            # 免费刷新用完 → 读「距离补货」倒计时设置冷却，避免没到点又进来
+            sec = self._read_restock_sec(img)
+            cd = CD.Cooldown(self.dev.serial)
+            if sec > 0:
+                cd.set_sec(cd_key, sec)
+                self.log("未发现「免费刷新」按钮（次数已用完），距补货 %s → 到点再来"
+                         % CD.fmt(sec * 1000))
+            else:
+                cd.set_sec(cd_key, 600)
+                self.log("未发现「免费刷新」按钮且补货时间读不出 → 10 分钟后再来")
             return
         self.log("点免费刷新 @(%.3f,%.3f)" % (at[0], at[1]))
         self.dev.tap(at[0], at[1], at[2])
@@ -786,7 +835,7 @@ class ParrotCollector:
     def _buy_coin_all(self):
         """金币交换所全买。返回 bought / empty / noopen。"""
         # ① 免费刷新先用掉（不花货币，刷新后可能补出更多货）
-        self._free_refresh()
+        self._free_refresh("coin")
         # ② 点「购买多个」
         mp = self.B.get("multi_btn", [0.667, 0.518])
         img = self.dev.cap()
@@ -861,7 +910,7 @@ class ParrotCollector:
             return False
         try:
             self._go_item_tab()
-            self._free_refresh()
+            self._free_refresh("item")
             items = self._scan()
             merged = merge_shop(self.key, self.label, items)
             self.log("海滩交易所采集完成：本次 %d 件，清单共 %d 件"
