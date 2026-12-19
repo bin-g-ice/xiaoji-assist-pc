@@ -195,7 +195,8 @@ class BalloonTask(Task):
                     log("热气球界面认不出 → 可能在加载，等 2 秒重试 (%d)" % (ur + 1))
                     dev.sleep(2.0)
                 else:
-                    log("热气球界面认不出 → 先收结算层再重试 (%d)" % (ur + 1))
+                    # ★ 2026-12-20：重试中间态，别触发兜底失败截图
+                    log("热气球界面暂未显示 → 可能在加载，先收结算层重试 (%d)" % (ur + 1))
                     nav.settle_done(dev, 1)
                     dev.sleep(1.2)
                     reimg = dev.cap()
