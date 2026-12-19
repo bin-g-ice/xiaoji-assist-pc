@@ -954,14 +954,36 @@ class WishTask(Task):
                 if len(ready) < len(self.cards):
                     log("跳过 %d 个还在刷新的槽位，只点开 %d 个有愿望的"
                         % (len(self.cards) - len(ready), len(ready)))
-                for cx in ready:
+                # ★ 2026-12-17 用户：要把待完成的卡一次性全展开，别一张一张展开。
+                #   实机：连续快点多张卡时游戏只展开最后点的那张（前一张的展开动画被
+                #   打断），看着就是「一个一个展开」，其余槽位一直判成刷新等待。
+                #   改成逐张点开、每张等展开动画完成（约 0.9s），全部点完再统一截帧判定。
+                for k, cx in enumerate(ready):
                     dev.tap(cx, self.card_y, "图色:许愿树卡片")
+                    if k + 1 < len(ready):
+                        dev.sleep(0.9)
                 dev.sleep(1.6)
 
                 scan = dev.cap()
                 if scan is None:
                     log("截不到画面，结束")
                     break
+                # 兜底：点了却没展开的卡（既没绿键也没有刷新倒计时）单独补点，确保全部展开
+                for _retry in range(2):
+                    if scan is None:
+                        break
+                    wscan = self._slot_waits(scan)
+                    miss = [cx1 for cx1 in ready
+                            if V.greenness(scan, cx1 + 0.004, self.btn_y) < GREEN
+                            and cx1 not in wscan]
+                    if not miss:
+                        break
+                    log("有 %d 张卡没展开 → 逐张补点" % len(miss))
+                    for cx1 in miss:
+                        dev.tap(cx1, self.card_y, "图色:许愿树卡片")
+                        dev.sleep(1.0)
+                    dev.sleep(1.2)
+                    scan = dev.cap()
                 states = []
                 any_unread = False
                 for cx1 in self.cards:
@@ -1023,11 +1045,20 @@ class WishTask(Task):
                         self._refresh(dev, cx)
                         refreshed += 1
                         continue
+                    # ★ 2026-12-20 用户：左边三个一直没动，一直在交一个，应该同时处理四个才下一轮。
+                    #   根因：同一秒内连点 4 个交付按钮，中间没有等待，游戏动画没走完就点下一个，
+                    #   点击被吞 → 下一轮读到同样的数字又点一遍，死循环。
+                    #   改：点前先确认按钮还是绿的（动画/弹层期间不点），点后等一下再找下一个。
+                    cur = dev.cap()
+                    if cur is not None and V.greenness(cur, cx + 0.004, self.btn_y) < GREEN:
+                        log("槽位%d 交付按钮已变灰（可能已交）→ 跳过" % (idx + 1))
+                        continue
                     dev.tap(cx + 0.004, self.btn_y, "图色:许愿树交付")
                     tried_slots.add(idx)
                     delivered += 1
                     alive += 1
                     log("槽位%d 交付（累计 %d）" % (idx + 1, delivered))
+                    dev.sleep(1.1)
 
                 chk = dev.cap()
                 if chk is not None:
@@ -1038,6 +1069,27 @@ class WishTask(Task):
                         for bs in tried_slots:
                             bad_slots[bs] = bad_slots.get(bs) or {}
                         log("本轮被拦下的槽位 → 下一轮刷新（共 %d 个）" % len(tried_slots))
+
+                # ★ 2026-12-20：交付后验证。被点过的槽位如果还是绿键且数字没变
+                #   → 说明游戏没受理（动画/吞点击），标成 bad_slot，下一轮刷新单条，
+                #   避免同一张卡被无限重复点。
+                if tried_slots and chk is not None and not self._shortage_open(chk):
+                    for idx in sorted(tried_slots):
+                        cx1 = self.cards[idx]
+                        still_green = V.greenness(chk, cx1 + 0.004, self.btn_y) >= GREEN
+                        if not still_green:
+                            continue
+                        held1 = read_held_numbers(chk, cx1)
+                        prev = states[idx]["held"]
+                        same = (held1.get("nums") == prev.get("nums")
+                                and bool(held1.get("nums")))
+                        if same:
+                            log("槽位%d 交付后数字没变 → 下一轮刷新单条" % (idx + 1))
+                            bad_slots[idx] = bad_slots.get(idx) or {}
+                            bad_slots[idx]["refreshed"] = False
+                        else:
+                            log("槽位%d 交付成功（持有量 %s → %s）"
+                                % (idx + 1, prev.get("nums"), held1.get("nums")))
 
                 self._dismiss_overlay(dev)
 
@@ -1052,6 +1104,13 @@ class WishTask(Task):
                 if self._finished(dev) and not stop_when_done:
                     log("每日奖励已领完，继续交（设置没勾「领完就停」）")
                 if round_done:
+                    # ★ 2026-12-17：四张卡都不亮绿、又读不到刷新倒计时 → 别再空转 30 轮，
+                    #   10 分钟后再回来试（不标记今日完成）
+                    if not waits and alive == 0 and refreshed == refreshed0:
+                        log("四个槽位都不可交、也读不到刷新倒计时 → 10 分钟后再试")
+                        from ..core import cooldown as CD
+                        CD.Cooldown(dev.serial).set_sec("wish", 600)
+                        break
                     # 交给下一轮开头：读刷新倒计时 → 安排到点回来交
                     continue
                 if alive == 0 and refreshed == refreshed0:

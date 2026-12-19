@@ -63,11 +63,23 @@ def test_no_text_returns_false():
     assert not run([])
 
 
+def test_wish_source_has_delivery_guard():
+    """2026-12-20：交付点击前查绿键、点后 sleep、整批后验数字变化，防同秒连点被吞。"""
+    import inspect
+    from app.tasks import wish as W
+    src = inspect.getsource(W.WishTask)
+    assert "dev.sleep(1.1)" in src, "交付点击后必须有等待，防游戏动画未结束吞点击"
+    assert "交付按钮已变灰" in src, "交付点击前必须确认按钮仍是绿色"
+    assert "交付后数字没变" in src, "整批交付后必须验证数字是否变化"
+
+
 if __name__ == "__main__":
     test_single_keyword_detects()
     print("PASS single_keyword_detects")
     test_shortage_word_in_dialog_area()
     print("PASS shortage_word_in_dialog_area")
+    test_wish_source_has_delivery_guard()
+    print("PASS wish_source_has_delivery_guard")
     test_floaty_log_not_mistaken()
     print("PASS floaty_log_not_mistaken")
     test_unrelated_shortage_not_mistaken()
