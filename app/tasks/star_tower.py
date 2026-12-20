@@ -1896,7 +1896,9 @@ class StarTowerTask(Task):
             log("%s第%d层 有指定阵容 → 自动配阵容（%s%s）"
                 % (tk, floor, "、".join(cookies),
                    "，月遮塔200第二场阵容2" if int(lineup_idx) == 1 else ""))
-            self._auto_setup_lineup(dev, log, cookies)
+            if not self._auto_setup_lineup(dev, log, cookies):
+                log("固定阵容配置失败 → 取消开战（不用错误阵容硬打）")
+                return "fail"
             dev.sleep(1.2)
             # ★ 2026-12-21 用户：有固定打法的层数不要再套用推荐共鸣（已经按表配好了）
             log("已按固定阵容配好 → 跳过「属性共鸣」推荐套用")
