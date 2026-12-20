@@ -395,7 +395,13 @@ def test_fixed_lineup_skips_synergy():
     d = CapDev(object())
     d.taps = []
     t._ocr = lambda img, box=None, scale=1.0: []
-    t._classify = lambda img, its=None: "team"
+    seen = {"n": 0}
+
+    def _cls(img, its=None):
+        seen["n"] += 1
+        return "map" if seen["n"] == 1 else "team"
+
+    t._classify = _cls
     t._gtap = lambda dev, x, y, src, why, allow, img=None, its=None: (
         d.taps.append((x, y, why)), True)[1]
     called = []
