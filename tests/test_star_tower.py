@@ -106,7 +106,7 @@ def test_map_scan_yuezhe():
     assert len(cands) == 1, "应只有 1 个空星关卡，实际：%r" % cands
     c = cands[0]
     assert c["floor"] == 13, "空星关卡应为第13层，实际第%d层" % c["floor"]
-    assert c["dark"] >= 0.40, "暗星分过低：%.2f" % c["dark"]
+    assert c["state"] == "open" and c["dark"] >= 2, "13层应为暗星（未满三星）：%r" % c
 
 
 def test_map_scan_tiejiang():
@@ -115,7 +115,70 @@ def test_map_scan_tiejiang():
     tower, cands, n = t._scan_map(img)
     assert tower == "铁匠塔", "塔名读出：%r" % tower
     assert len(cands) == 1, "应只有 1 个空星关卡，实际：%r" % cands
-    assert cands[0]["floor"] == 58, "空星关卡应为第58层，实际第%d层" % cands[0]["floor"]
+    c = cands[0]
+    assert c["floor"] == 58, "空星关卡应为第58层，实际第%d层" % c["floor"]
+    assert c["state"] == "open" and c["gold"] == 2, "58层应是 2 金星+1 暗星（未满三星）：%r" % c
+    # 其他层都是 3 金星满三星的关卡 → 不能进候选
+    assert all(x["floor"] != 76 for x in cands)
+
+
+def test_map_scan_excludes_locked_nodes():
+    """★ 2026-12-21 用户：头顶完全没星的节点是还没开启的关卡，不能当候选。
+    月遮塔（100 未满=3暗星可打；111/123/143 无星锁定）、
+    雷电偃月刀塔（109 三暗星可打；其余无星锁定）、
+    雪原药草师塔（100 三暗星可打；106/112/127 无星锁定）。"""
+    cases = [
+        ("fixtures_st_map_yz2.jpg", "月遮塔", 100, (111, 123, 143)),
+        ("fixtures_st_map_ld.jpg", "雷电偃月刀塔", 109, (128, 139, 150, 158, 166, 184)),
+        ("fixtures_st_map_xy.jpg", "雪原药草师塔", 100, (106, 112, 127)),
+    ]
+    t = StarTowerTask()
+    for fn, want_tower, want_floor, locked in cases:
+        img = _img(fn)
+        tower, cands, _n = t._scan_map(img)
+        assert tower == want_tower, "%s 塔名读出：%r" % (fn, tower)
+        floors = [c["floor"] for c in cands]
+        assert floors == [want_floor], "%s 应只有第%d层可重打（未满三星），实际：%r" % (fn, want_floor, floors)
+        for lf in locked:
+            assert lf not in floors, "%s 第%d层头顶没星（未开启）不能进候选" % (fn, lf)
+
+
+def test_lineup_all_towers_and_yz200_special():
+    """★ 2026-12-21 用户：4 座塔完整打法 + 宁静黑盐 + 月遮塔200两套阵容打两次。"""
+    import app.tasks.star_tower as st
+    for tk in ("雪原药草师塔", "铁匠塔", "月遮塔", "雷电偃月刀塔"):
+        assert tk in st.LINEUP and len(st.LINEUP[tk]) >= 15, "%s 打法未补齐" % tk
+    assert st.LINEUP["铁匠塔"][25][0] == "宁静黑盐", "铁匠塔应写宁静黑盐（不是宁静盐）"
+    assert "宁静盐" not in str(st.LINEUP), "打法表里不应再出现笔误「宁静盐」"
+    t = StarTowerTask()
+    a = t._lineup_cookies("月遮塔", 200, 0)
+    b = t._lineup_cookies("月遮塔", 200, 1)
+    assert a == st.YZ200_LINEUPS[0] and b == st.YZ200_LINEUPS[1] and a != b, "月遮塔200应有两套阵容"
+    assert t._lineup_cookies("月遮塔", 200, 0) != t._lineup_cookies("月遮塔", 100, 0)
+    assert t._tower_key("雷电塔") == "雷电偃月刀塔"
+    assert t._tower_key("雪原药师塔") == "雪原药草师塔"
+    assert t._lineup_cookies("雷电偃月刀塔", 200, 0)[1] == "洋菜"
+    assert st.COOKIE_ALIAS["洋菜"] == "洋菜饼干"
+    # 月遮塔200 未满 → 需两场（第一场阵容1、第二场阵容2）；满星只是刷200 → 单场
+    assert t._is_yz200_special({"tower": "月遮塔", "floor": 200, "state": "open"}, 0) is True
+    assert t._is_yz200_special({"tower": "月遮塔", "floor": 200, "state": "full"}, 0) is False
+    assert t._is_yz200_special({"tower": "月遮塔", "floor": 200, "state": "open"}, 1) is False
+    assert t._is_yz200_special({"tower": "铁匠塔", "floor": 200, "state": "open"}, 0) is False
+
+
+def test_scan_tower_bottom_up_order():
+    """从下往上找：同一屏有多个未满关卡时应选层数最低的；整塔没找到才 at_top。"""
+    t = StarTowerTask()
+    img = _img("fixtures_st_map_tj.jpg")
+    its = t._ocr(img)
+    tower, nodes = t._scan_nodes(img, its)
+    assert tower == "铁匠塔"
+    opens = sorted([n["floor"] for n in nodes if n["state"] == "open"])
+    assert opens == [58], opens
+    # 3 金星 = full；没星 = locked（两种都不能当候选）
+    states = {n["floor"]: n["state"] for n in nodes}
+    assert states.get(76) == "full" and states.get(50) == "full"
+
 
 
 def test_preview_and_team():

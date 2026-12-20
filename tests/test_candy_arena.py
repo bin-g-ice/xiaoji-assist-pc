@@ -144,6 +144,19 @@ def test_tap_challenge_blocked_when_not_main():
     assert any("不在糖果擂台赛主界面" in m for m in d.logs), d.logs[-3:]
 
 
+def test_card_title_ocr_typo_and_left_edge():
+    """★ 2026-12-21 排查：卡片半露在左缘时 OCR 把「糖」认成「唐」→ 不能判成活动下线。"""
+    t = CandyArenaTask()
+    its = [{"text": "唐果擂台赛", "cx": 0.06, "cy": 0.29},
+           {"text": "S8赛季", "cx": 0.05, "cy": 0.35}]
+    tit = t._find_card_title(its)
+    assert tit is not None and abs(tit["cx"] - 0.06) < 1e-6, "OCR 错字「唐果擂台赛」应认出：%r" % (tit,)
+    # 不在卡片区域的文本不算
+    assert t._find_card_title([{"text": "糖果擂台赛", "cx": 0.5, "cy": 0.62}]) is None
+    # 正常标题仍识别
+    assert t._find_card_title([{"text": "糖果擂台赛", "cx": 0.604, "cy": 0.292}]) is not None
+
+
 def test_adv_card_click_point():
     t = CandyArenaTask()
     d = CapDev(_img("fixtures_ca_adv.jpg"))

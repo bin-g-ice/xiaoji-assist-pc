@@ -59,16 +59,28 @@ TICKET_RE = re.compile(r"(\d{1,2})\s*/\s*(\d{1,2})")
 TIME_RE = re.compile(
     r"剩余时间\s*[:：]?\s*(?:(?P<d>\d+)\s*天)?\s*(?P<h>\d+)\s*[:：]\s*(?P<m>\d+)(?:\s*[:：]\s*(?P<s>\d+))?")
 
-# 星星（空星关卡）判定：Canny 边缘模板匹配，跨 4 个塔不同底色的地图都实测有效
-# （月遮/铁匠/雪原/雷电：目标暗星 0.64~0.81，非目标 ≤0.16）
-DARK_THR = 0.40
+# ★ 2026-12-21 用户：节点头顶「完全没星」= 还没开启（锁定）的关卡，不能点；
+#   头顶有星（3 个星槽）但没满 3 星（暗星/最右星没亮）= 已开启但要重打；
+#   3 颗金星 = 已满三星，跳过。
+#   （旧实现用单一 Canny 暗星模板：月遮/雪原的暗星底色不同会漏判成 0.31~0.45，
+#    而且贴边没星的节点会被当成候选 → 乱点未开启关卡。现改成逐节点判定：）
+#   星星行区域（相对关卡标签中心，1920x1080 下的像素偏移）
+STAR_ROI_PX = (-72, -242, 72, -150)
+STAR_GOLD_HUE = (17, 36)          # 金星 HSV 范围（实测金星 17~36）
+STAR_GOLD_MIN_PX = 150            # 单颗金星连通域最小面积（实测 ~400）
+STAR_GOLD_WH = (20, 48)           # 单颗金星宽高范围（实测 29~32）
+DARK_STAR_DIFF = 30               # 暗星比局部背景暗多少（灰度差）
+DARK_STAR_AREA = (200, 900)       # 暗星斑块面积范围
+DARK_STAR_WH = (28, 48)           # 暗星斑块宽高范围
+DARK_STAR_MIN_N = 2               # 无金星时至少 2 颗暗星才算已开启（防止背景装饰误判）
 
 # 编队页最左侧属性共鸣按钮的「上方按钮」位置（实机量测：紫色发光圆钮中心）
 SYNERGY_BTN = (0.037, 0.479)
 
-# ★ 2026-12-20 用户：星星塔打法（来源：星星塔全打法.txt）。按塔+层查阵容，
-#   别搞错塔（星星塔有 月遮塔/雷电偃月刀塔/雪原药草师塔/铁匠塔 四座）。
-#   没有指定阵容的层/塔继续用原流程（套用推荐共鸣）。
+# ★ 2026-12-21 用户：星星塔完整打法（来源：星星塔全打法.txt，4 座塔全量）。
+#   按塔+层查阵容，别搞错塔：月遮塔 / 雷电偃月刀塔 / 雪原药草师塔 / 铁匠塔。
+#   「宁静盐」是笔误，游戏里叫「宁静黑盐」；「洋菜」=「洋菜饼干」→ 见 COOKIE_ALIAS。
+#   没有指定阵容的层继续用原流程（套用推荐共鸣）。
 #   宝物三门固定：红哨子 / 红书 / 紫闹钟。
 LINEUP = {
     "雪原药草师塔": {
@@ -96,25 +108,82 @@ LINEUP = {
     "铁匠塔": {
         1: ["烈焰香料", "永恒砂糖", "火龙果", "火精灵", "棉花糖兔"],
         13: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "棉花糖兔"],
-        25: ["宁静盐", "莓果饼干", "白离饼干", "永恒砂糖", "棉花糖兔"],
+        25: ["宁静黑盐", "莓果饼干", "白离饼干", "永恒砂糖", "棉花糖兔"],
         39: ["烈焰香料", "永恒砂糖", "火龙果", "火精灵", "棉花糖兔"],
         50: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "棉花糖兔"],
-        58: ["宁静盐", "莓果饼干", "永恒砂糖", "棉花糖兔"],
+        58: ["宁静黑盐", "莓果饼干", "永恒砂糖", "棉花糖兔"],
         67: ["烈焰香料", "永恒砂糖", "火龙果", "火精灵", "棉花糖兔"],
         76: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "棉花糖兔"],
-        91: ["宁静盐", "莓果饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
-        100: ["宁静盐", "莓果饼干", "白离饼干", "永恒砂糖", "棉花糖兔"],
+        91: ["宁静黑盐", "莓果饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        100: ["宁静黑盐", "莓果饼干", "白离饼干", "永恒砂糖", "棉花糖兔"],
         109: ["烈焰香料", "永恒砂糖", "火精灵", "棉花糖兔"],
         122: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "棉花糖兔"],
-        129: ["宁静盐", "莓果饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        129: ["宁静黑盐", "莓果饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
         138: ["烈焰香料", "永恒砂糖", "火龙果", "火精灵", "棉花糖兔"],
         150: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "棉花糖兔"],
-        158: ["宁静盐", "莓果饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        158: ["宁静黑盐", "莓果饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
         171: ["烈焰香料", "麻辣饼干", "火龙果", "火精灵", "棉花糖兔"],
         181: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "黑珍珠饼干"],
-        189: ["宁静盐", "莓果饼干", "白离饼干", "红宝石饼干", "棉花糖兔"],
+        189: ["宁静黑盐", "莓果饼干", "白离饼干", "红宝石饼干", "棉花糖兔"],
         200: ["烈焰香料", "洋菜饼干", "海妖精", "火精灵", "火龙果"],
     },
+    "月遮塔": {
+        1: ["法式焦糖", "永恒砂糖", "百合饼干", "纯香草饼干", "烤布蕾饼干"],
+        13: ["黑可可饼干", "永恒砂糖", "恶魔饼干", "百合饼干", "棉花糖兔"],
+        26: ["巴斯克起司饼干", "永恒砂糖", "黄金起司饼干", "烟熏起司饼干", "棉花糖兔"],
+        38: ["法式焦糖", "永恒砂糖", "百合饼干", "纯香草饼干", "烤布蕾饼干"],
+        50: ["宁静黑盐", "黑可可", "巧克力淋酱饼干", "百合饼干", "棉花糖兔"],
+        57: ["宁静黑盐", "永恒砂糖", "黄金起司", "烟熏起司", "棉花糖兔"],
+        66: ["法式焦糖", "永恒砂糖", "百合饼干", "纯香草饼干", "烤布蕾饼干"],
+        81: ["宁静黑盐", "巧克力淋酱饼干", "百合饼干", "棉花糖兔"],
+        88: ["巴斯克起司饼干", "永恒砂糖", "黄金起司", "烟熏起司", "棉花糖兔"],
+        100: ["巴斯克起司饼干", "永恒砂糖", "黄金起司", "烟熏起司", "棉花糖兔"],
+        111: ["烈焰香料", "永恒砂糖", "百合饼干", "纯香草饼干", "烤布蕾饼干"],
+        123: ["宁静黑盐", "巧克力淋酱饼干", "百合饼干", "棉花糖兔"],
+        131: ["巴斯克起司饼干", "永恒砂糖", "黄金起司饼干", "烟熏起司饼干", "意大利宽面"],
+        143: ["费南雪", "永恒砂糖", "百合饼干", "纯香草饼干", "烤布蕾饼干"],
+        150: ["宁静黑盐", "巧克力淋酱饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        159: ["巴斯克起司饼干", "永恒砂糖", "黄金起司饼干", "烟熏起司饼干", "意大利宽面"],
+        166: ["法式焦糖", "永恒砂糖", "费南雪", "纯香草饼干", "烤布蕾饼干"],
+        173: ["宁静黑盐", "巧克力淋酱饼干", "黑巧克力", "黑可可", "棉花糖兔"],
+        189: ["巴斯克起司饼干", "百合饼干", "黄金起司饼干", "烟熏起司饼干", "意大利宽面"],
+        200: ["费南雪", "永恒砂糖", "百合饼干", "棉花糖兔", "烤布蕾饼干"],
+    },
+    "雷电偃月刀塔": {
+        1: ["雷神", "永恒砂糖", "黑柠檬", "扭扭糖", "棉花糖兔"],
+        16: ["查尔斯", "黑魔女", "百合饼干", "黑白棋", "棉花糖兔"],
+        31: ["烈焰香料", "永恒砂糖", "洋菜饼干", "薄荷饼干", "风箭手饼干"],
+        45: ["雷神", "永恒砂糖", "魔法师饼干", "扭扭糖", "棉花糖兔"],
+        50: ["查尔斯", "黑魔女", "百合饼干", "黑白棋", "棉花糖兔"],
+        55: ["烈焰香料", "永恒砂糖", "洋菜饼干", "薄荷饼干", "风箭手饼干"],
+        67: ["雷神", "永恒砂糖", "黑柠檬", "扭扭糖", "棉花糖兔"],
+        75: ["查尔斯", "黑魔女", "百合饼干", "黑白棋", "棉花糖兔"],
+        93: ["薄荷饼干", "永恒砂糖", "百合饼干", "风箭手饼干"],
+        100: ["雷神", "永恒砂糖", "黑柠檬", "扭扭糖", "棉花糖兔"],
+        109: ["雷神", "永恒砂糖", "黑柠檬", "扭扭糖", "棉花糖兔"],
+        118: ["烈焰香料", "黑魔女", "百合饼干", "黑白棋", "棉花糖兔"],
+        128: ["烈焰香料", "永恒砂糖", "洋菜饼干", "薄荷饼干", "风箭手饼干"],
+        139: ["雷神", "永恒砂糖", "黑柠檬", "扭扭糖", "棉花糖兔"],
+        150: ["查尔斯", "黑魔女", "百合饼干", "黑白棋", "棉花糖兔"],
+        158: ["薄荷饼干", "永恒砂糖", "百合饼干", "风箭手饼干"],
+        166: ["雷神", "永恒砂糖", "黑柠檬", "扭扭糖", "布丁"],
+        184: ["烈焰香料", "黑魔女", "百合饼干", "黑白棋", "棉花糖兔"],
+        194: ["慕斯饼干", "永恒砂糖", "洋菜饼干", "薄荷饼干", "风箭手饼干"],
+        200: ["雷神", "洋菜", "黑柠檬", "扭扭糖", "风箭手饼干"],
+    },
+}
+# ★ 2026-12-21 用户：月遮塔 200 层特殊——两个阵容打两次
+#   （打完一次离开后继续进来再配队一次）。其他塔 200 层都通了要优先看它通没通，
+#   没通就回来打两次。
+YZ200_LINEUPS = [
+    ["费南雪", "永恒砂糖", "百合饼干", "棉花糖兔", "烤布蕾饼干"],
+    ["宁静黑盐", "巧克力淋酱饼干", "黑巧克力", "黑可可", "棉花糖兔"],
+]
+# 选塔页/地图标题与打法表的塔名别名（OCR 偶尔读出简称/错字）
+TOWER_ALIAS = {
+    "雪原药师塔": "雪原药草师塔", "雪原药草塔": "雪原药草师塔",
+    "雷电塔": "雷电偃月刀塔", "雷电偃月塔": "雷电偃月刀塔",
+    "月遮之塔": "月遮塔", "铁匠之塔": "铁匠塔",
 }
 TREASURE_BY_NAME = ["蕴含红色魔力的哨子", "老旅人的致胜秘籍", "做梦熊熊果冻的闪烁果冻钟表"]
 # 队伍设定页「队伍设置」按钮 / 「全部解除」/ 宝物槽 / 「搜寻」输入框 / 搜结果卡片
@@ -133,8 +202,13 @@ SEARCH_BTN = (0.037, 0.905)
 SEARCH_INPUT = (0.26, 0.71)
 SEARCH_CLEAR_X = (0.531, 0.719)
 SEARCH_RESULT = (0.255, 0.86)
-# 搜索名别名（打法表里写简称的）
-COOKIE_ALIAS = {"粉雪": "粉雪饼干"}
+# 搜索名别名（打法表里写简称的/笔误）
+COOKIE_ALIAS = {"粉雪": "粉雪饼干", "洋菜": "洋菜饼干", "宁静盐": "宁静黑盐"}
+# 地图上可安全点击/重打的节点标签 y 范围：星星行要完整入屏（cy 下限 0.225）；
+# 上限放到 0.92：节点图标在标签上方 ~0.085（点 cy-0.085，落点 ≤0.835 仍在底部按钮栏之上），
+# ★ 2026-12-21 实机踩坑：上限原来 0.86，滑到底部时 0.86~0.92 的未满三星关卡
+#   一往上滑就被推出屏幕下缘 → 整塔判成「没有可打关卡」→ 一直切塔。
+NODE_CY_BAND = (0.225, 0.92)
 TREASURE_CLOSE = (0.974, 0.086)      # 装备宝物弹窗右上 X
 TEAM_SETUP_CLOSE = (0.974, 0.083)    # 队伍设定页右上 X
 
@@ -159,6 +233,9 @@ class StarTowerTask(Task):
         self._e_gold = None
         self._season_logged = False
         self.completed_today = None
+        # ★ 2026-12-21 月遮塔200层：两套阵容打两次
+        self._yz200_state = None       # 已知的月遮塔200层状态（full/open/None）
+        self._pending_special = None   # 月遮塔200第一场打完 → 第二场（阵容2）待打
 
     # ---------------- 基础 helpers ----------------
     @staticmethod
@@ -553,118 +630,309 @@ class StarTowerTask(Task):
         return False
 
     # ---------------- 地图扫描 ----------------
-    def _scan_map(self, img, its=None):
-        """返回 (塔名, 空星关卡候选列表, 可见关卡标签数)。
+    @staticmethod
+    def _tower_key(tower):
+        """OCR 出来的塔名 → LINEUP 里的标准塔名（别名/包含匹配）；认不出返回 ""。"""
+        t = str(tower or "").strip()
+        if not t:
+            return ""
+        t = TOWER_ALIAS.get(t, t)
+        if t in LINEUP:
+            return t
+        for k in LINEUP:
+            if t in k or k in t:
+                return k
+        if t.endswith("塔") and len(t) >= 2:
+            # 「雪原药草师塔」被 OCR 认成「雪原药革师塔」之类：按开头两字粗配
+            for k in LINEUP:
+                if t[:2] == k[:2]:
+                    return k
+        return ""
 
-        空星关卡 = 节点上方星星里有「暗/空星」（Canny 边缘模板 ≥ DARK_THR）。
-        可见但 3 星全亮的关卡、或锁定关卡（没有星星槽）都不会进候选。
+    def _lineup_cookies(self, tower, floor, idx=0):
+        """取指定塔/层阵容（idx=0 第一套；月遮塔200层 idx=1 第二套）。无配置返回 None。"""
+        tk = self._tower_key(tower)
+        if not tk:
+            return None
+        try:
+            fl = int(floor)
+        except Exception:
+            return None
+        if tk == "月遮塔" and fl == 200 and int(idx) == 1:
+            return YZ200_LINEUPS[1]
+        return LINEUP.get(tk, {}).get(fl)
+
+    def _star_state(self, gray, hsv, cx_px, cy_px):
+        """判一个节点头顶的星星状态 → (state, 金星数, 暗星斑块数)。
+
+        state:
+          "full"    3 颗金星（满三星，不用打）
+          "open"    头顶有星但没满（暗星 / 最右星没亮）→ 已开启，要重打
+          "locked"  头顶完全没星 → 还没开启的关卡，不能点
+          "unknown" 星星行没完整入屏（贴边被裁）→ 等滑到屏幕中间再判
         """
-        its = its if its is not None else self._ocr(img)
-        tower = ""
-        for it in its:
+        h, w = gray.shape[:2]
+        sx, sy = w / 1920.0, h / 1080.0
+        x0, x1 = int(cx_px + STAR_ROI_PX[0] * sx), int(cx_px + STAR_ROI_PX[2] * sx)
+        y0, y1 = int(cy_px + STAR_ROI_PX[1] * sy), int(cy_px + STAR_ROI_PX[3] * sy)
+        if x0 < 0 or y0 < 0 or x1 > w or y1 > h or x1 - x0 < 20 or y1 - y0 < 20:
+            return "unknown", 0, 0
+        roi_g = gray[y0:y1, x0:x1]
+        roi_s = hsv[y0:y1, x0:x1]
+        # 金星：黄色连通域（实测金星面积 ~400，宽高 29~32；背景碎金点面积 ~100）
+        gold = ((roi_s[:, :, 0] >= STAR_GOLD_HUE[0]) & (roi_s[:, :, 0] <= STAR_GOLD_HUE[1])
+                & (roi_s[:, :, 1] > 140) & (roi_s[:, :, 2] > 170)).astype("uint8")
+        n, _lab, st, _cent = cv2.connectedComponentsWithStats(gold)
+        gold_n = 0
+        for i in range(1, n):
+            a = int(st[i, cv2.CC_STAT_AREA])
+            bw, bh = int(st[i, cv2.CC_STAT_WIDTH]), int(st[i, cv2.CC_STAT_HEIGHT])
+            if STAR_GOLD_MIN_PX <= a <= 900 \
+                    and STAR_GOLD_WH[0] <= bw <= STAR_GOLD_WH[1] \
+                    and STAR_GOLD_WH[0] <= bh <= STAR_GOLD_WH[1]:
+                gold_n += 1
+        # 暗星：比局部背景暗 30 灰阶的 ~40x40 星形斑块（各塔底色不同，用局部对比而不是固定颜色）
+        bg = cv2.medianBlur(roi_g, 41)
+        diff = bg.astype("int16") - roi_g.astype("int16")
+        m = (diff > DARK_STAR_DIFF).astype("uint8")
+        n2, _lab2, st2, _cent2 = cv2.connectedComponentsWithStats(m)
+        dark_n = 0
+        for i in range(1, n2):
+            a = int(st2[i, cv2.CC_STAT_AREA])
+            bw, bh = int(st2[i, cv2.CC_STAT_WIDTH]), int(st2[i, cv2.CC_STAT_HEIGHT])
+            if DARK_STAR_AREA[0] <= a <= DARK_STAR_AREA[1] \
+                    and DARK_STAR_WH[0] <= bw <= DARK_STAR_WH[1] \
+                    and DARK_STAR_WH[0] <= bh <= DARK_STAR_WH[1]:
+                dark_n += 1
+        if gold_n >= 3:
+            return "full", gold_n, dark_n
+        if gold_n >= 1 or dark_n >= DARK_STAR_MIN_N:
+            return "open", gold_n, dark_n
+        return "locked", gold_n, dark_n
+
+    def _header_tower(self, its):
+        for it in its or []:
             t = it["text"].strip()
             if (0.07 <= it["cy"] <= 0.17 and it["cx"] < 0.32 and t.endswith("塔")
                     and "第" not in t and t != "共鸣星星塔"):
-                tower = t
-                break
+                return t
+        return ""
+
+    def _scan_nodes(self, img, its=None):
+        """识别当前屏所有能判定星级的关卡节点 → (塔名, 节点列表)。"""
+        its = its if its is not None else self._ocr(img)
+        tower = self._header_tower(its)
         labs = [l for l in self._labels(its) if l["cy"] < 0.93]
         if not tower and labs:
             tower = labs[0]["tower"]
-        e_dark, _ = self._edges()
-        cands = []
-        if e_dark is None or not labs:
-            return tower, cands, len(labs)
         h, w = img.shape[:2]
-        eimg = None
-        th, tw = e_dark.shape[:2]
+        gray = hsv = None
+        nodes = []
         for l in labs:
-            cx, cy = l["cx"], l["cy"]
-            box = [cx - 0.06, cy - 0.215, cx + 0.06, cy - 0.115]
-            # ★ 2026-12-20 用户：星星塔看不到旁边的空星关卡。
-            #   贴屏幕边/顶的节点星星槽会被裁出屏幕，原逻辑直接 continue 跳过
-            #   → 这些节点永远判不成空星。改成把 box 裁到屏幕内可见部分再匹配
-            #   （只要还剩至少 60% 尺寸的星星槽就试），不再整节点丢弃。
-            vx0, vy0 = max(0.0, box[0]), max(0.0, box[1])
-            vx1, vy1 = min(1.0, box[2]), min(1.0, box[3])
-            if vx1 - vx0 < 0.06 * 0.5 or vy1 - vy0 < 0.10 * 0.5:
-                continue   # 可见部分太小，匹配不可靠
-            if eimg is None:
-                eimg = cv2.Canny(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), 30, 90)
-            x0, y0 = int(vx0 * w), int(vy0 * h)
-            x1, y1 = int(vx1 * w), int(vy1 * h)
-            roi = eimg[y0:y1, x0:x1]
-            if roi.shape[0] < th or roi.shape[1] < tw:
-                continue
-            ds = float(cv2.matchTemplate(roi, e_dark, cv2.TM_CCOEFF_NORMED).max())
-            if ds >= DARK_THR:
-                cands.append({"floor": l["floor"], "cx": cx, "cy": cy,
-                              "tower": l["tower"], "dark": ds})
-        return tower, cands, len(labs)
+            if gray is None:
+                gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+            state, gn, dn = self._star_state(gray, hsv, l["cx"] * w, l["cy"] * h)
+            if state == "unknown":
+                continue      # 贴边没完整入屏的节点不算候选（也不能当锁定）
+            nodes.append({"floor": l["floor"], "cx": l["cx"], "cy": l["cy"],
+                          "tower": l["tower"] or tower, "state": state,
+                          "gold": gn, "dark": dn})
+        return tower, nodes
 
-    def _find_target(self, dev, log, max_swipes=6):
-        """在当前塔地图上找空星关卡；当前屏没有就上下滑动查找。返回 (cand, tower)。
+    def _scan_map(self, img, its=None):
+        """返回 (塔名, 未满三星的可重打候选列表, 本屏可见关卡数)。
 
-        ★ 2026-12-20 用户：星星塔看不到旁边的空星没打关卡，一直在低层打。
-          不加左右滑动；改成**多截图投票提准确率**：当前屏一次扫描没找到时，
-          再连续截 2 帧重扫（动画/闪烁/OCR 抖动会漏星），合并结果再判。
-          边缘节点的星星槽被屏幕边界裁掉时只裁可见部分做匹配，不再直接跳过。
+        候选 = 已开启但没满三星（头顶有星、不是 3 金星）；
+        头顶没星的未开启关卡（locked）不会进候选。
         """
+        tower, nodes = self._scan_nodes(img, its)
+        cands = [n for n in nodes if n["state"] == "open"
+                 and NODE_CY_BAND[0] <= n["cy"] <= NODE_CY_BAND[1]]
+        return tower, cands, len(nodes)
+
+    @staticmethod
+    def _map_sig(img):
+        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        return cv2.resize(g, (96, 54)).astype("float32")
+
+    def _map_scroll(self, dev, log, direction, why="地图滑动"):
+        """地图上下滑一格：up=手指往上拖（看更低层/第1层方向），
+        down=手指往下拖（看更高层）。返回滑动后的截图；出错/离开地图返回 None。"""
+        if direction == "up":
+            x1, y1, x2, y2 = 0.50, 0.68, 0.50, 0.40
+        else:
+            x1, y1, x2, y2 = 0.50, 0.36, 0.50, 0.64
+        pre = dev.cap()
+        if pre is None or self._classify(pre) != "map":
+            return None
+        if not self._gswipe(dev, x1, y1, x2, y2, 650, why, ("map",), img=pre):
+            return None
+        dev.sleep(1.1)
+        cur = dev.cap()
+        if cur is not None and self._classify(cur) != "map":
+            if nav.dismiss_net_dialog(dev, cur, log):
+                dev.sleep(0.8)
+                cur = dev.cap()
+        return cur
+
+    def _scan_tower(self, dev, log, max_swipes=24):
+        """当前塔地图：先滑到最底部，再**从下往上**逐屏找未满三星的已开启关卡。
+
+        ★ 2026-12-21 用户：
+          - 每个塔从最下面往上查找；
+          - 头顶没星的未开启关卡不能点（_star_state 判 locked 直接忽略）；
+          - 有未满三星（最右星没亮）的关卡就重打（从下往上第一个即最低层）；
+          - 整塔都没有未满三星才算扫完 → 再看 200 层是否已开放（重复刷 200）。
+        返回 info = {"tower","cand","nodes","floor200","at_top"}。
+        （旧逻辑一屏没认到就切塔 → 现在必须整塔从下往上扫完才切。）
+        """
+        info = {"tower": "", "cand": None, "nodes": {}, "floor200": None, "at_top": False}
         img = dev.cap()
-        if img is None:
-            return None, ""
-        tower, cands, n = self._scan_map(img)
-        if cands:
-            c = min(cands, key=lambda x: x["floor"])
-            log("地图 %s：看到空星关卡 第%d层（暗星分 %.2f）" % (tower or "?", c["floor"], c["dark"]))
-            return c, tower
-        # 多帧重扫（不滑动）：单帧可能因动画/闪烁/OCR 抖动漏星
-        for _k in range(2):
-            dev.sleep(0.8)
-            im_retry = dev.cap()
-            if im_retry is None:
-                continue
-            t3, cands3, _n3 = self._scan_map(im_retry)
-            if t3:
-                tower = t3
-            if cands3:
-                c = min(cands3, key=lambda x: x["floor"])
-                log("地图 %s：重扫第 %d 帧看到空星关卡 第%d层（暗星分 %.2f）"
-                    % (tower or "?", _k + 2, c["floor"], c["dark"]))
-                return c, tower
-        log("地图 %s：当前屏没有空星关卡 → 上下滑动查找" % (tower or "?"))
-        for i in range(max_swipes):
-            if i < 2:
-                # 内容往上拖 → 看更靠近第 1 层的低层关卡
-                sx1, sy1, sx2, sy2 = 0.50, 0.64, 0.50, 0.45
-            else:
-                # 内容往下拖 → 看更高层数
-                sx1, sy1, sx2, sy2 = 0.50, 0.42, 0.50, 0.62
-            im0 = dev.cap()
-            if im0 is None:
+        if img is None or self._classify(img) != "map":
+            return info
+        # 1) 先滑到最底部（第 1 层方向）
+        for _ in range(max_swipes):
+            s0 = self._map_sig(img)
+            nxt = self._map_scroll(dev, log, "up", "地图滑到最底部")
+            if nxt is None or self._classify(nxt) != "map":
                 break
-            if not self._gswipe(dev, sx1, sy1, sx2, sy2, 700, "地图上下滑动找空星关卡",
-                                ("map",), img=im0):
+            img = nxt
+            if float(abs(self._map_sig(nxt) - s0).mean()) < 0.8:
                 break
-            dev.sleep(1.1)
-            im = dev.cap()
-            if im is None:
-                continue
-            its2 = self._ocr(im)
-            st2 = self._classify(im, its2)
-            if st2 != "map":
-                if st2 == "unknown" and nav.dismiss_net_dialog(dev, im, log):
+        # 2) 从下往上逐屏扫描，第一个未满三星关卡即目标
+        prev_sig = None
+        for _step in range(max_swipes):
+            its = self._ocr(img)
+            st = self._classify(img, its)
+            if st != "map":
+                if st == "unknown" and nav.dismiss_net_dialog(dev, img, log):
                     dev.sleep(0.8)
-                    continue
-                log("滑动后界面变成「%s」→ 停止滑动" % STATE_CN.get(st2, st2))
+                    img2 = dev.cap()
+                    if img2 is not None:
+                        img = img2
+                        continue
+                log("扫描关卡地图时界面变成「%s」→ 停止本塔扫描" % STATE_CN.get(st, st))
                 break
-            t2, cands, n = self._scan_map(im, its2)
-            if t2:
-                tower = t2
-            if cands:
-                c = min(cands, key=lambda x: x["floor"])
-                log("地图 %s：滑动后看到空星关卡 第%d层（暗星分 %.2f）" % (tower, c["floor"], c["dark"]))
-                return c, tower
-        return None, tower
+            tower, nodes = self._scan_nodes(img, its)
+            if tower:
+                info["tower"] = tower
+            for nd in nodes:
+                if not nd.get("tower") and info["tower"]:
+                    nd["tower"] = info["tower"]
+                info["nodes"][nd["floor"]] = nd
+            opens = [nd for nd in nodes if nd["state"] == "open"
+                     and NODE_CY_BAND[0] <= nd["cy"] <= NODE_CY_BAND[1]]
+            if opens:
+                c = min(opens, key=lambda x: x["floor"])
+                if not c.get("tower"):
+                    c["tower"] = info["tower"]
+                info["cand"] = c
+                log("地图 %s：从下往上找到未满三星关卡 第%d层（金星%d/暗星%d）"
+                    % (info["tower"] or "?", c["floor"], c["gold"], c["dark"]))
+                return info
+            sig = self._map_sig(img)
+            if prev_sig is not None and float(abs(sig - prev_sig).mean()) < 0.8:
+                info["at_top"] = True
+                break      # 连续两屏没变化 → 到顶了
+            prev_sig = sig
+            nxt = self._map_scroll(dev, log, "down", "地图往上滑（从下往上查找）")
+            if nxt is None or self._classify(nxt) != "map":
+                info["at_top"] = True
+                break
+            if float(abs(self._map_sig(nxt) - sig).mean()) < 0.8:
+                img = nxt
+                info["at_top"] = True
+                break
+            img = nxt
+        else:
+            info["at_top"] = True
+        # 3) 到顶都没有未满三星关卡 → 看 200 层（当前屏就是最顶部）
+        if info["at_top"]:
+            its = self._ocr(img)
+            for l in self._labels(its):
+                if l["floor"] != 200 or l["cy"] > 0.93:
+                    continue
+                nd = info["nodes"].get(200)
+                state = nd["state"] if nd else "unknown"
+                info["floor200"] = {
+                    "floor": 200, "cx": l["cx"], "cy": l["cy"],
+                    "tower": l["tower"] or info["tower"], "state": state,
+                    "gold": nd.get("gold", 0) if nd else 0,
+                    "dark": nd.get("dark", 0) if nd else 0,
+                    "in_band": NODE_CY_BAND[0] <= l["cy"] <= NODE_CY_BAND[1],
+                }
+                break
+        return info
+
+    def _goto_tower(self, dev, log, target):
+        """右侧箭头切到指定塔（最多切 4 次）。已在目标塔返回 True。"""
+        want = self._tower_key(target) or target
+        for _ in range(4):
+            img = dev.cap()
+            if img is None:
+                return False
+            its = self._ocr(img)
+            if self._classify(img, its) != "map":
+                return False
+            tower = self._header_tower(its)
+            if not tower:
+                tower, _nodes = self._scan_nodes(img, its)
+            if self._tower_key(tower) == want:
+                return True
+            if not self._tap_next_tower(dev, log, tower):
+                return False
+            dev.sleep(1.2)
+        return False
+
+    def _pick_target(self, dev, log):
+        """选本轮要打的关卡（当前塔 → 最多切 4 个塔）。返回 (cand, tower, info)。
+
+        规则（用户 2026-12-21）：
+          1) 每塔从最下往上找；有未满三星（最右星没亮）的已开启关卡 → 打最低的那个；
+          2) 整塔没有未满关卡：
+             - 200 层已开放（state=open/full）→ 已通关到200 → 重复刷第200层；
+             - 200 层未开放 → 切右侧箭头看下一个塔；
+          3) 月遮塔 200 层特殊（两套阵容打两次）：其他塔只会刷200时先看月遮塔200通没通，
+             没通就优先回月遮塔打（它的未满关卡/200层）。
+        """
+        for _ in range(4):
+            info = self._scan_tower(dev, log)
+            tower = info.get("tower") or ""
+            tk = self._tower_key(tower)
+            if tk == "月遮塔":
+                f2 = info.get("floor200")
+                if f2 is not None and f2.get("state") in ("open", "full"):
+                    self._yz200_state = f2["state"]
+            if info.get("cand"):
+                return info["cand"], tower, info
+            f2 = info.get("floor200")
+            if f2 is not None and f2.get("state") in ("open", "full") and f2.get("in_band"):
+                if tk == "月遮塔":
+                    c = dict(f2)
+                    c["tower"] = c.get("tower") or tower
+                    c["farm"] = (c["state"] == "full")
+                    log("地图 %s：没有未满三星关卡，已通关到200层 → 重复刷第200层%s"
+                        % (tower or "?",
+                           "（已满星，单套阵容刷）" if c["farm"] else "（月遮塔200未满，两套阵容各打一次）"))
+                    return c, tower, info
+                if self._yz200_state != "full":
+                    log("地图 %s：本塔已通关到200 → 先看月遮塔200通了没（月遮塔200优先打两次）"
+                        % (tower or "?"))
+                    if self._goto_tower(dev, log, "月遮塔"):
+                        continue
+                c = dict(f2)
+                c["tower"] = c.get("tower") or tower
+                c["farm"] = True
+                log("地图 %s：没有未满三星关卡，已通关到200层 → 重复刷第200层" % (tower or "?"))
+                return c, tower, info
+            log("地图 %s：从下往上扫完整塔没有可重打的未满三星关卡（200层未开放）→ 右侧箭头换下一个塔"
+                % (tower or "?"))
+            if not self._tap_next_tower(dev, log, tower):
+                log("切塔失败 → 停手")
+                return None, tower, info
+            dev.sleep(1.2)
+        return None, "", {}
 
     def _choose_tower(self, dev, img, its, log):
         labs = [l for l in self._labels(its) if 0.20 < l["cy"] < 0.88]
@@ -1510,8 +1778,8 @@ class StarTowerTask(Task):
             return "fail"
         return "started"
 
-    def _enter_level(self, dev, log, c):
-        """地图点空星关卡 → 预览页「准备战斗」→ 编队页 → 属性共鸣套用推荐 → 战斗开始。"""
+    def _enter_level(self, dev, log, c, lineup_idx=0):
+        """地图点空星关卡 → 预览页「准备战斗」→ 编队页 →（指定阵容自动配）→ 属性共鸣 → 战斗开始。"""
         img = dev.cap()
         if img is None:
             return "fail"
@@ -1586,23 +1854,19 @@ class StarTowerTask(Task):
                 log("点了准备战斗 → 编队页未出现")
                 dev.save_fail_shot("star_tower_team_missing")
                 return "fail"
-        # ★ 2026-12-20 用户：星星塔有指定阵容的层先自动配阵容（按塔+层查，
-        #   别搞错塔：雪原药草师塔 / 铁匠塔 各有各的表）；没有指定阵容的层继续套用推荐共鸣。
+        # ★ 2026-12-21 用户：4 座塔完整打法按「塔+层」查阵容；月遮塔200层第二场用阵容2。
+        #   没有指定阵容的层继续套用推荐共鸣。
         try:
             floor = int(c.get("floor", -1))
-            tower = str(c.get("tower") or "")
         except Exception:
-            floor, tower = -1, ""
-        tk = ""
-        for name in LINEUP:
-            if tower == name or name in tower:
-                tk = name
-                break
-        want = bool(tk) and floor in LINEUP[tk]
-        if want:
-            log("%s第%d层 有指定阵容 → 自动配阵容（%s）"
-                % (tk, floor, "、".join(LINEUP[tk][floor])))
-            self._auto_setup_lineup(dev, log, LINEUP[tk][floor])
+            floor = -1
+        tk = self._tower_key(c.get("tower"))
+        cookies = self._lineup_cookies(tk, floor, lineup_idx)
+        if cookies:
+            log("%s第%d层 有指定阵容 → 自动配阵容（%s%s）"
+                % (tk, floor, "、".join(cookies),
+                   "，月遮塔200第二场阵容2" if int(lineup_idx) == 1 else ""))
+            self._auto_setup_lineup(dev, log, cookies)
             dev.sleep(1.2)
         self._apply_synergy(dev, log)
         # 套用/关弹窗后应回到编队页；返回键多退了一页（预览页）就补点「准备战斗」，否则停手
@@ -1634,9 +1898,39 @@ class StarTowerTask(Task):
         return self._start_battle(dev, log)
 
     # ---------------- 主流程 ----------------
+    def _is_yz200_special(self, c, lineup_idx=0):
+        """月遮塔200层未满三星（需两套阵容各打一次）且当前是第 1 场。"""
+        if int(lineup_idx) != 0:
+            return False
+        try:
+            floor = int(c.get("floor", -1))
+        except Exception:
+            floor = -1
+        if floor != 200 or self._tower_key(c.get("tower")) != "月遮塔":
+            return False
+        if c.get("farm") or c.get("state") == "full":
+            return False
+        return True
+
+    def _find_floor_now(self, dev, log, tower, floor):
+        """重新定位指定塔/层的节点坐标（当前在地图）。找不到返回 None。"""
+        info = self._scan_tower(dev, log)
+        want = self._tower_key(tower) or tower
+        if self._tower_key(info.get("tower")) != want:
+            return None
+        f2 = info.get("floor200")
+        if floor == 200 and f2 is not None and f2.get("in_band"):
+            return f2
+        nd = info["nodes"].get(floor)
+        if nd is not None and NODE_CY_BAND[0] <= nd["cy"] <= NODE_CY_BAND[1]:
+            return nd
+        return None
+
     def run(self, dev):
         log = dev.log
         self.completed_today = None
+        self._pending_special = None
+        self._yz200_state = None
         img, its = self._to_map(dev, log)
         if img is None:
             if self.completed_today is True:
@@ -1654,7 +1948,7 @@ class StarTowerTask(Task):
             return True
 
         done = 0
-        max_rounds = 30
+        max_rounds = 34
         for rnd in range(max_rounds):
             img, its = self._to_map(dev, log)
             if img is None:
@@ -1670,24 +1964,27 @@ class StarTowerTask(Task):
                 self.completed_today = True
                 break
 
-            # 找空星关卡：本塔找不到就滑动；滑动找不到就右侧箭头换塔（最多看 4 个塔）
+            lineup_idx = 0
             c = None
-            cur_tower = ""
-            for _tw in range(4):
-                c, cur_tower = self._find_target(dev, log)
-                if c:
-                    break
-                log("地图 %s：滑动查找后仍无空星关卡 → 右侧箭头换下一个塔" % (cur_tower or "?"))
-                if not self._tap_next_tower(dev, log, cur_tower):
-                    log("切塔失败 → 停手")
-                    return False
-                dev.sleep(1.2)
+            if self._pending_special is not None:
+                # 月遮塔200 第一场打完离开 → 重新进来打第二场（阵容2）
+                c = self._pending_special
+                self._pending_special = None
+                lineup_idx = 1
+                loc = self._find_floor_now(dev, log, "月遮塔", 200)
+                if loc is not None:
+                    c["cx"], c["cy"] = loc["cx"], loc["cy"]
+                log("月遮塔200层 第二场（阵容2）→ 重新进入关卡 @(%.3f,%.3f)"
+                    % (c["cx"], c["cy"]))
+            else:
+                # 每塔从下往上扫；本塔找不到未满三星就切塔；整塔满星且通了200 → 刷200
+                c, cur_tower, _info = self._pick_target(dev, log)
             if not c:
-                log("四个塔都没有看到空星关卡（可能都已三星）→ 今日结束")
+                log("四个塔都扫完：没有未满三星的关卡，200 层也未开放 → 今日结束")
                 self.completed_today = True
                 break
 
-            res = self._enter_level(dev, log, c)
+            res = self._enter_level(dev, log, c, lineup_idx=lineup_idx)
             if res == "no_ticket":
                 log("提示票已用完 → 今天已打完，明天再来")
                 self.completed_today = True
@@ -1707,8 +2004,13 @@ class StarTowerTask(Task):
                     % (c["tower"], c["floor"], st))
                 return False
             done += 1
-            log("第 %d 场打完（%s第%d层）→ 已点离开" % (done, c["tower"], c["floor"]))
+            log("第 %d 场打完（%s第%d层%s）→ 已点离开"
+                % (done, c["tower"], c["floor"], "·阵容2" if lineup_idx else ""))
             dev.sleep(1.6)
+            if self._is_yz200_special(c, lineup_idx):
+                log("月遮塔200层 第一场（阵容1）打完 → 不切塔，重新进来打第二场（阵容2）")
+                self._pending_special = dict(c)
+                continue
             # 离开后：若在关卡地图直接继续；若回到冒险页/选塔页则安全地重新走进地图
             mimg, mits = self._to_map(dev, log)
             if mimg is None:

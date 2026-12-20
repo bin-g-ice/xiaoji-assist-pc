@@ -451,13 +451,32 @@ class CandyArenaTask(Task):
                               ("main",), img=img, its=its)
         return False
 
+    @staticmethod
+    def _find_card_title(its):
+        """全新模式抽屉里的「糖果擂台赛」卡片标题。
+
+        ★ 2026-12-20 12-21 排查：OCR 把「糖」认成「唐」→ 读成「唐果擂台赛」，
+          原代码只匹配「糖果擂台赛」子串 → 明明卡片在（左缘半露）却判成活动下线。
+          这里放宽：含「擂台赛」/「擂+台」的卡片区域文本都认。
+        """
+        box = BOX["card"]
+        for it in its or []:
+            if not (box[0] <= it["cx"] <= box[2] and box[1] <= it["cy"] <= box[3]):
+                continue
+            t = str(it.get("text") or "").replace(" ", "")
+            if "擂台赛" in t or ("擂" in t and "台" in t) or "糖唐果擂台" in t:
+                return it
+        return None
+
     def _tap_card(self, dev, log):
         """在「冒险 → 全新模式」抽屉里找「糖果擂台赛」卡片并点进去。
 
-        返回 "ok"（已进入糖果擂台赛界面）/ "season_end"（到期/下线）/ False。
+        返回 "ok"（已进入糖果擂台赛界面）/ "season_end"（到期/下线）/
+        "not_found"（滑动整圈没找到：不标记完成，稍后重试）/ False。
         """
         tab_tried = False
-        for sw in range(5):
+        edge_swipes = 0
+        for sw in range(7):
             img = dev.cap()
             if img is None:
                 return False
@@ -472,7 +491,7 @@ class CandyArenaTask(Task):
                 log("不在「冒险」抽屉界面 → 停止找卡片")
                 return False
             tp = V.find_tpl_pos(img, TPL["card"], BOX["card"], 0.85)
-            tit = self._has(its, ["糖果擂台赛"], BOX["card"])
+            tit = self._find_card_title(its) or self._has(its, ["糖果擂台赛"], BOX["card"])
             if tp["score"] < 0.85 and not tit:
                 # 还没切到「全新模式」页签（默认停在「大事记」）：底部有页签且页面不像
                 # 全新模式抽屉 → 切一次；已切过就不再点，免得反复点页签。
@@ -489,7 +508,15 @@ class CandyArenaTask(Task):
             if tp["score"] >= 0.85:
                 cx, cy, src, tcx = tp["cx"], tp["cy"] + 0.22, "模板:糖果擂台赛卡片", tp["cx"]
             elif tit:
-                cx, cy, src, tcx = tit["cx"], tit["cy"] + 0.22, "OCR:糖果擂台赛卡片", tit["cx"]
+                if tit["cx"] < 0.16 and edge_swipes < 2:
+                    # 卡片半露在左边缘（点击容易点歪/点到边缘）→ 先往右滑把它拖进屏幕
+                    edge_swipes += 1
+                    if self._gswipe(dev, 0.22, 0.52, 0.72, 0.52, 600,
+                                    "全新模式卡片右滑（把左缘半露卡片拖进屏）",
+                                    ("adv",), img=img, its=its):
+                        dev.sleep(1.2)
+                        continue
+                cx, cy, src, tcx = max(0.10, tit["cx"]), tit["cy"] + 0.22, "OCR:糖果擂台赛卡片", tit["cx"]
             else:
                 if sw % 2 == 0:
                     sx1, sx2 = 0.78, 0.22
@@ -530,9 +557,9 @@ class CandyArenaTask(Task):
             log("点了糖果擂台赛卡片 → 等待活动界面超时")
             return False
 
-        self.completed_today = True
-        log("全新模式里左右滑动都没有「糖果擂台赛」卡片（赛季结束/活动下线）→ 今日不再执行")
-        return "season_end"
+        log("全新模式里左右滑动都没有识别到「糖果擂台赛」卡片"
+            "（可能识别失败/被遮挡，或活动已下线）→ 本轮不标记完成，稍后重试")
+        return "not_found"
 
     def _to_arena(self, dev, log, max_step=14):
         """从任意界面安全地走到糖果擂台赛（主界面或对手列表）。
