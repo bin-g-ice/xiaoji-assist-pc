@@ -166,6 +166,87 @@ def test_lineup_all_towers_and_yz200_special():
     assert t._is_yz200_special({"tower": "铁匠塔", "floor": 200, "state": "open"}, 0) is False
 
 
+def test_adb_keyboard_autoinstall_from_bundled_apk():
+    """★ 2026-12-21 用户：内置方案，别的设备没装输入法也要能自己装上。"""
+    import tempfile
+    import app.tasks.star_tower as st
+    t = StarTowerTask()
+
+    with tempfile.TemporaryDirectory() as tmp:
+        with open(os.path.join(tmp, "ADBKeyboard.apk"), "wb") as f:
+            f.write(b"fake apk")
+
+        class Adb:
+            installed = False
+            calls = []
+
+            def shell(self, cmd):
+                self.calls.append(cmd)
+                if cmd == "ime list -s":
+                    return ("", "com.android.adbkeyboard/.AdbIME" if self.installed else "")
+                if cmd.startswith("pm install"):
+                    self.installed = True
+                return ("", "")
+
+            def push(self, local, remote):
+                self.calls.append("push:" + remote)
+
+        d = Adb()
+        dev = type("Dev", (), {"adb": d})()
+        logs = []
+        old_res = st.RES_DIR
+        st.RES_DIR = tmp
+        try:
+            assert t._ensure_adb_keyboard(dev, logs.append) is True
+        finally:
+            st.RES_DIR = old_res
+        assert any("自动安装" in m for m in logs), logs
+        assert any(c.startswith("push:") for c in d.calls), d.calls
+        assert any(c.startswith("pm install") for c in d.calls), d.calls
+        assert any(c == "ime enable com.android.adbkeyboard/.AdbIME" for c in d.calls), d.calls
+
+
+def test_auto_setup_equips_three_treasures_in_one_popup():
+    """★ 2026-12-21 用户：三个宝物可以一次装好再退出，不要装一个退一个。"""
+    t = StarTowerTask()
+
+    class Adb:
+        def shell(self, cmd):
+            if cmd == "ime list -s":
+                return ("", "com.android.adbkeyboard/.AdbIME")
+            return ("", "")
+
+    class D(FakeDev):
+        adb = Adb()
+
+        def __init__(self):
+            FakeDev.__init__(self)
+            self.backs = 0
+
+        def back(self):
+            self.backs += 1
+
+    d = D()
+    img = object()
+    d.cap = lambda: img
+    t._ocr = lambda im, box=None, scale=1.0: (
+        [{"text": "全部解除", "cx": 0.888, "cy": 0.245}] if box is None
+        else [{"text": "等级 5", "cx": 0.25, "cy": 0.9}])
+    t._on_treasure_pick = lambda its: True
+    t._on_cookie_search = lambda its: True
+    t._find_visible_treasure = lambda dev, name, log: (0.5, 0.5)
+    t._gtap = lambda dev, x, y, src, why, allow, img=None, its=None: (
+        d.taps.append((round(x, 3), round(y, 3), why)), True)[1]
+    t._gswipe = lambda *a, **k: True
+    t._adb_input_text = lambda dev, text: True
+
+    assert t._auto_setup_lineup(d, d.log, ["粉雪饼干"]) is True
+    assert d.backs == 2, "应只关 2 次（宝物弹窗 1 + 队伍设定页 1），实际 %d" % d.backs
+    assert sum("打开装备宝物" in tap[2] for tap in d.taps) == 1, "宝物弹窗只应开一次：%r" % d.taps
+    assert sum("装备宝物到槽" in tap[2] for tap in d.taps) == 3, "三件宝物都应装上：%r" % d.taps
+    assert sum("全部解除" in tap[2] for tap in d.taps) == 1, "进入队伍设定必须先点全部解除"
+
+
 def test_scan_tower_bottom_up_order():
     """从下往上找：同一屏有多个未满关卡时应选层数最低的；整塔没找到才 at_top。"""
     t = StarTowerTask()

@@ -27,6 +27,7 @@
   2) 点击走 _tap_once：socket 单次发送，失败也不再用子进程补点，避免同一坐标点两次；
   3) 套用后先等弹窗自动关闭，最多等 ~3 秒，绝不抢着点 X。
 """
+import os
 import re
 import time
 
@@ -34,6 +35,7 @@ import cv2
 
 from .base import Task
 from ..core import nav, ocr, vision as V
+from ..core.paths import RES_DIR
 
 TPL = {
     "card": "star_tower_card.png",
@@ -1248,15 +1250,31 @@ class StarTowerTask(Task):
 
     # ---------------- 自动配阵容 ----------------
     def _ensure_adb_keyboard(self, dev, log):
-        """确保设备装了 ADBKeyboard 并能输入中文（服务端内置 apk 兜底）。"""
+        """确保设备装了 ADBKeyboard 并能输入中文（内置 APK 兜底自动安装）。
+
+        ★ 2026-12-21 实机：饼干人2(16416) 没装 ADBKeyboard → 广播 ADB_INPUT_B64 没人收，
+          搜索框一直空白 → 没有结果卡 → 饼干一个都没上，最后停在搜寻页被安全闸拦下。
+          现在把 ADBKeyboard.apk 放进 res/，缺了就自动 push+pm install 再启用。
+        """
         try:
             out = dev.adb.shell("ime list -s")[1] or ""
         except Exception:
             out = ""
         if "com.android.adbkeyboard/.AdbIME" not in out:
-            log("设备未装 ADBKeyboard → 跳过自动配阵容（需内置 APK）")
+            apk = os.path.join(RES_DIR, "ADBKeyboard.apk")
+            if os.path.isfile(apk):
+                try:
+                    log("设备没装 ADBKeyboard → 用内置 ADBKeyboard.apk 自动安装")
+                    dev.adb.push(apk, "/data/local/tmp/ADBKeyboard.apk")
+                    dev.adb.shell("pm install -r /data/local/tmp/ADBKeyboard.apk")
+                    out = dev.adb.shell("ime list -s")[1] or ""
+                except Exception as e:
+                    log("ADBKeyboard 自动安装失败：%s" % e)
+        if "com.android.adbkeyboard/.AdbIME" not in out:
+            log("设备未装 ADBKeyboard 且内置 APK 不可用 → 不能输入中文，放弃自动配阵容")
             return False
         try:
+            dev.adb.shell("ime enable com.android.adbkeyboard/.AdbIME")
             dev.adb.shell("ime set com.android.adbkeyboard/.AdbIME")
         except Exception:
             pass
@@ -1327,7 +1345,9 @@ class StarTowerTask(Task):
             orig_ime = (dev.adb.shell("settings get secure default_input_method")[1] or "").strip()
         except Exception:
             pass
-        self._ensure_adb_keyboard(dev, log)
+        if not self._ensure_adb_keyboard(dev, log):
+            log("中文输入法不可用 → 放弃自动配阵容（保持现有队伍，不盲点）")
+            return False
         # 1) 编队页点「队伍设置」
         self._gtap(dev, TEAM_SETUP_BTN[0], TEAM_SETUP_BTN[1], "图色:队伍设置",
                    "编队页「队伍设置」", ("team",), img=img)
@@ -1356,37 +1376,47 @@ class StarTowerTask(Task):
         self._gtap(dev, hit["cx"], hit["cy"], "OCR:全部解除", "队伍设定「全部解除」",
                    ("team_setup",), img=setup_img, its=setup_its)
         dev.sleep(1.5)
-        # 4) 三个宝物：队伍设定页槽位开弹窗 → 弹窗内找宝物 → 弹窗内槽位装备
-        for i in range(min(3, len(TEAM_TREASURE_SLOTS))):
+        # 4) 宝物：★ 2026-12-21 用户「宝物可以一次装好三个再退出」
+        #   只开一次「装备宝物」弹窗：依次点选 3 个宝物 → 各点弹窗里对应槽位装备，
+        #   三件都装完才按返回键关弹窗（原来装一件退一次，慢且容易点歪）。
+        cur = dev.cap()
+        if cur is not None:
+            self._gtap(dev, TEAM_TREASURE_SLOTS[0][0], TEAM_TREASURE_SLOTS[0][1],
+                       "图色:宝物槽1", "队伍设定宝物槽1（打开装备宝物）", ("team_setup",), img=cur)
+        dev.sleep(2.0)
+        chk = dev.cap()
+        opened = bool(chk is not None and self._on_treasure_pick(self._ocr(chk)))
+        if not opened:
+            log("宝物槽1 没打开「装备宝物」弹窗 → 跳过三个宝物")
+        for i in range(min(3, len(TREASURE_BY_NAME))):
+            if not opened:
+                break
             tname = TREASURE_BY_NAME[i]
-            tslot = TEAM_TREASURE_SLOTS[i]
             dslot = DIALOG_TREASURE_SLOTS[i]
-            cur = dev.cap()
-            if cur is None:
+            cp = dev.cap()
+            if cp is None:
                 break
-            self._gtap(dev, tslot[0], tslot[1], "图色:宝物槽%d" % (i + 1),
-                       "队伍设定宝物槽%d" % (i + 1), ("team_setup",), img=cur)
-            dev.sleep(2.0)
-            cur2 = dev.cap()
-            if cur2 is None:
+            if not self._on_treasure_pick(self._ocr(cp)):
+                log("装第%d件宝物时弹窗已关闭 → 停止装宝物" % (i + 1))
+                opened = False
                 break
-            its2 = self._ocr(cur2)
-            if not self._on_treasure_pick(its2):
-                log("宝物槽%d 没打开「装备宝物」弹窗 → 跳过该宝物" % (i + 1))
-                continue
+            # 每次找宝物前先把列表滑回顶部（上一件可能在列表下方选的）
+            self._gswipe(dev, 0.68, 0.30, 0.68, 0.78, 400, "宝物列表回到顶部",
+                         ("treasure_pick",), img=cp)
+            dev.sleep(0.5)
             pos = self._find_visible_treasure(dev, tname, log)
             if pos is None:
                 log("宝物 %s 没在列表找到 → 跳过" % tname)
-                self._close_popup(dev)
                 continue
             cp = dev.cap()
-            if cp is not None:
+            if cp is not None and self._on_treasure_pick(self._ocr(cp)):
                 self._gtap(dev, dslot[0], dslot[1], "图色:弹窗宝物槽%d" % (i + 1),
                            "装备宝物到槽%d" % (i + 1), ("treasure_pick",), img=cp)
-            dev.sleep(1.0)
-            self._close_popup(dev)   # 返回键关弹窗 → 回队伍设定页
-            dev.sleep(1.0)
             log("宝物 %s → 装备到槽%d" % (tname, i + 1))
+            dev.sleep(0.8)
+        if opened:
+            self._close_popup(dev)   # 三件都装完 → 只关一次弹窗，回队伍设定页
+            dev.sleep(1.0)
         # 5) 搜寻 5 个饼干
         cur = dev.cap()
         if cur is not None:
