@@ -343,10 +343,31 @@ class RiftGuardianTask(Task):
             return "tab"
         return False
 
+    @staticmethod
+    def _find_tab(its, word):
+        """在活动页难度标签行里找标签（精确匹配）。
+
+        ★ 2026-12-21 用户：困难已解锁但一直没点到。
+          实机截图（16448）：无限模式上面有锁+提示文字「通过困难模式」，OCR 先读到它
+          （cx≈0.342, cy≈0.239），_find 子串匹配到它 → 点到锁提示上 → 模板判定没选中
+          → 回普通模式。所以这里要求文本就是「困难模式」本身，排除带「通过/解锁/通关」的提示。"""
+        cand = None
+        for it in its or []:
+            t = str(it.get("text") or "").replace(" ", "").strip()
+            if word not in t:
+                continue
+            if any(bad in t for bad in ("通过", "解锁", "通关", "需要", "完成", "开启")):
+                continue
+            if t == word:
+                return it
+            if cand is None:
+                cand = it
+        return cand
+
     def _ensure_mode(self, dev, img, log):
         its = self._ocr(img, [0.02, 0.22, 0.40, 0.33], scale=1.5)
-        hard = self._find(its, ["困难模式"])
-        normal = self._find(its, ["普通模式"])
+        hard = self._find_tab(its, "困难模式")
+        normal = self._find_tab(its, "普通模式")
         if hard:
             log("活动页 → 尝试选「困难模式」@(%.3f,%.3f)" % (hard["cx"], hard["cy"]))
             dev.tap(hard["cx"], hard["cy"], "OCR:困难模式")

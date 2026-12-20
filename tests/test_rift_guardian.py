@@ -385,6 +385,23 @@ def test_speed_capped_at_10_then_attack_only():
         rg.V.green_pixels = old
 
 
+def test_mode_tab_skips_unlock_hint():
+    """★ 2026-12-21 用户：困难已解锁但没点到。
+    实机截图 OCR：无限模式上面有锁提示「通过困难模式」@(0.342,0.239)，排在「困难模式」
+    @(0.215,0.277) 前面；旧逻辑子串匹配会点到提示上。"""
+    its = [
+        {"text": "Clear", "cx": 0.062, "cy": 0.240},
+        {"text": "通过困难模式", "cx": 0.342, "cy": 0.239},
+        {"text": "普通模式", "cx": 0.084, "cy": 0.277},
+        {"text": "困难模式", "cx": 0.215, "cy": 0.277},
+        {"text": "无限模式", "cx": 0.344, "cy": 0.277},
+    ]
+    h = RiftGuardianTask._find_tab(its, "困难模式")
+    assert h is not None and abs(h["cx"] - 0.215) < 1e-6, h
+    n = RiftGuardianTask._find_tab(its, "普通模式")
+    assert n is not None and abs(n["cx"] - 0.084) < 1e-6, n
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

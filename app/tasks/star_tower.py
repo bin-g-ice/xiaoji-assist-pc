@@ -66,20 +66,75 @@ DARK_THR = 0.40
 # 编队页最左侧属性共鸣按钮的「上方按钮」位置（实机量测：紫色发光圆钮中心）
 SYNERGY_BTN = (0.037, 0.479)
 
-# ★ 2026-12-20 用户：只有「雪原药草师塔」有指定阵容（别搞错塔：星星塔有
-#   月遮塔/雷电偃月刀塔/雪原药草师塔/铁匠塔 四座）。没有指定阵容的层/塔继续用
-#   原流程（套用推荐共鸣）。宝物三门固定：红哨子 / 红书 / 紫闹钟。
-LINEUP_TOWER = "雪原药草师塔"
-LINEUP_BY_FLOOR = {
-    1: ["烈焰香料", "永恒砂糖", "黑枣汁", "黑蓝宝石", "棉花糖兔"],
-    15: ["千年古树", "牛油果", "永恒砂糖", "百合饼干", "棉花糖兔"],
-    100: ["粉雪", "雪酪饼干", "永恒砂糖", "冰霜女王", "棉花糖兔"],
+# ★ 2026-12-20 用户：星星塔打法（来源：星星塔全打法.txt）。按塔+层查阵容，
+#   别搞错塔（星星塔有 月遮塔/雷电偃月刀塔/雪原药草师塔/铁匠塔 四座）。
+#   没有指定阵容的层/塔继续用原流程（套用推荐共鸣）。
+#   宝物三门固定：红哨子 / 红书 / 紫闹钟。
+LINEUP = {
+    "雪原药草师塔": {
+        1: ["烈焰香料", "永恒砂糖", "黑枣汁", "黑蓝宝石", "棉花糖兔"],
+        15: ["千年古树", "牛油果", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        33: ["烈焰香料", "粉雪饼干", "雪酪饼干", "冰霜女王", "棉花糖兔"],
+        41: ["永恒砂糖", "黑枣汁", "黑蓝宝石", "紫蘑菇饼干", "棉花糖兔"],
+        50: ["千年古树", "山茶花", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        65: ["烈焰香料", "粉雪", "雪酪饼干", "冰霜女王", "棉花糖兔"],
+        71: ["烈焰香料", "永恒砂糖", "黑枣汁", "黑蓝宝石", "棉花糖兔"],
+        77: ["千年古树", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        83: ["烈焰香料", "粉雪饼干", "雪酪饼干", "冰霜女王", "棉花糖兔"],
+        100: ["烈焰香料", "粉雪饼干", "雪酪饼干", "冰霜女王", "棉花糖兔"],
+        106: ["永恒砂糖", "黑影牛奶", "黑枣汁", "黑蓝宝石", "风箭手饼干"],
+        112: ["千年古树", "山茶花", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        127: ["烈焰香料", "粉雪饼干", "雪酪饼干", "冰霜女王", "棉花糖兔"],
+        141: ["烈焰香料", "永恒砂糖", "黑枣汁", "黑蓝宝石", "棉花糖兔"],
+        150: ["千年古树", "山茶花", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        158: ["烈焰香料", "粉雪饼干", "雪酪饼干", "冰霜女王", "棉花糖兔"],
+        171: ["烈焰香料", "永恒砂糖", "黑枣汁", "棉花糖兔"],
+        179: ["烈焰香料", "山茶花", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        185: ["松果饼干", "粉雪饼干", "雪酪饼干", "冰霜女王", "棉花糖兔"],
+        200: ["千年古树", "山茶花", "抹茶饼干", "永恒砂糖", "百合饼干"],
+    },
+    "铁匠塔": {
+        1: ["烈焰香料", "永恒砂糖", "火龙果", "火精灵", "棉花糖兔"],
+        13: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "棉花糖兔"],
+        25: ["宁静盐", "莓果饼干", "白离饼干", "永恒砂糖", "棉花糖兔"],
+        39: ["烈焰香料", "永恒砂糖", "火龙果", "火精灵", "棉花糖兔"],
+        50: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "棉花糖兔"],
+        58: ["宁静盐", "莓果饼干", "永恒砂糖", "棉花糖兔"],
+        67: ["烈焰香料", "永恒砂糖", "火龙果", "火精灵", "棉花糖兔"],
+        76: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "棉花糖兔"],
+        91: ["宁静盐", "莓果饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        100: ["宁静盐", "莓果饼干", "白离饼干", "永恒砂糖", "棉花糖兔"],
+        109: ["烈焰香料", "永恒砂糖", "火精灵", "棉花糖兔"],
+        122: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "棉花糖兔"],
+        129: ["宁静盐", "莓果饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        138: ["烈焰香料", "永恒砂糖", "火龙果", "火精灵", "棉花糖兔"],
+        150: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "棉花糖兔"],
+        158: ["宁静盐", "莓果饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
+        171: ["烈焰香料", "麻辣饼干", "火龙果", "火精灵", "棉花糖兔"],
+        181: ["烈焰香料", "海妖精", "苏打饼干", "薄荷醇", "黑珍珠饼干"],
+        189: ["宁静盐", "莓果饼干", "白离饼干", "红宝石饼干", "棉花糖兔"],
+        200: ["烈焰香料", "洋菜饼干", "海妖精", "火精灵", "火龙果"],
+    },
 }
 TREASURE_BY_NAME = ["蕴含红色魔力的哨子", "老旅人的致胜秘籍", "做梦熊熊果冻的闪烁果冻钟表"]
-# 队伍设定页「队伍设置」按钮 / 「全部解除」/ 三个宝物槽 / 「搜寻」输入框 / 搜结果卡片 / 关闭弹窗
+# 队伍设定页「队伍设置」按钮 / 「全部解除」/ 宝物槽 / 「搜寻」输入框 / 搜结果卡片
 TEAM_SETUP_BTN = (0.081, 0.948)      # 编队页左下「队伍设置」
-TEAM_CLEAR_ALL = (0.875, 0.240)      # 队伍设定页右上「全部解除」
-TREASURE_SLOTS = [(0.164, 0.278), (0.276, 0.278), (0.380, 0.278)]  # 左上三个宝物槽
+TEAM_CLEAR_ALL = (0.888, 0.245)      # 队伍设定页右上「全部解除」
+# ★ 2026-12-21 实机验证（16448）：队伍设定页顶部三个宝物槽（点它打开「装备宝物」弹窗）
+TEAM_TREASURE_SLOTS = [(0.058, 0.235), (0.122, 0.235), (0.186, 0.235)]
+# ★ 2026-12-21 实机验证：「装备宝物」弹窗里顶部三个槽位（选中宝物后点它才装备上）
+DIALOG_TREASURE_SLOTS = [(0.159, 0.288), (0.264, 0.288), (0.370, 0.288)]
+# 弹窗里宝物格子（4列×4行，格中心；点格子 → 左侧面板显示名字）
+TREASURE_COLS = [0.522, 0.629, 0.736, 0.844]
+TREASURE_ROWS = [0.245, 0.440, 0.635, 0.825]
+TREASURE_NAME_BOX = [0.09, 0.44, 0.50, 0.56]   # 弹窗左侧名字区（OCR 用，scale 2.0）
+# 队伍设定页底部：左下「搜寻」/ 搜索态「上一页」(同一位置)；输入框 / 清空 X / 第一个结果卡
+SEARCH_BTN = (0.037, 0.905)
+SEARCH_INPUT = (0.26, 0.71)
+SEARCH_CLEAR_X = (0.531, 0.719)
+SEARCH_RESULT = (0.255, 0.86)
+# 搜索名别名（打法表里写简称的）
+COOKIE_ALIAS = {"粉雪": "粉雪饼干"}
 TREASURE_CLOSE = (0.974, 0.086)      # 装备宝物弹窗右上 X
 TEAM_SETUP_CLOSE = (0.974, 0.083)    # 队伍设定页右上 X
 
@@ -295,9 +350,15 @@ class StarTowerTask(Task):
 
     @staticmethod
     def _on_cookie_search(its):
-        """搜寻弹窗：有「请输入欲搜寻的饼干名字」输入框/搜寻字样。"""
+        """队伍设定页的「搜寻」态：输入框占位文字 或 左下「上一页」按钮。
+        ★ 2026-12-21 实机：输入了饼干名后占位文字被替换掉，只剩「上一页」，
+          原来只认占位文字 → 判成 team_setup → 安全闸拦下输入/点结果卡。"""
         s = StarTowerTask._txt(its)
-        return "请输入欲搜寻" in s or "欲搜寻的饼干名字" in s
+        if "请输入欲搜寻" in s or "欲搜寻的饼干名字" in s:
+            return True
+        if "上一页" in s and ("队伍设定" in s or "全部解除" in s):
+            return True
+        return False
 
     @staticmethod
     def _bought_out_open(its):
@@ -320,12 +381,12 @@ class StarTowerTask(Task):
             return "synergy"
         if self._on_team_confirm(its):
             return "team_confirm"
-        if self._on_team_setup(its):
-            return "team_setup"
-        if self._on_treasure_pick(its):
-            return "treasure_pick"
         if self._on_cookie_search(its):
             return "cookie_search"
+        if self._on_treasure_pick(its):
+            return "treasure_pick"
+        if self._on_team_setup(its):
+            return "team_setup"
         if self._on_team(img, its):
             return "team"
         if self._overlay_kind(its):
@@ -934,62 +995,76 @@ class StarTowerTask(Task):
         return True
 
     def _adb_input_text(self, dev, text):
-        """用 ADBKeyboard 广播输入一段中文。"""
+        """用 ADBKeyboard 广播输入一段中文。
+        ★ 2026-12-21：改用 ADB_INPUT_B64（base64 传 UTF-8），避免 Windows→adb 命令行
+          中文编码被转坏导致搜不到饼干。"""
         try:
-            dev.adb.shell("am broadcast -a ADB_INPUT_TEXT --es msg '%s'" % text)
+            import base64
+            b64 = base64.b64encode(str(text).encode("utf-8")).decode("ascii")
+            dev.adb.shell("am broadcast -a ADB_INPUT_B64 --es msg %s" % b64)
             return True
         except Exception:
             return False
 
     def _find_visible_treasure(self, dev, name, log):
-        """在装备宝物列表里找指定名字的宝物。找到返回 (x,y) 或 None。
+        """在「装备宝物」弹窗里找指定名字的宝物，找到返回格子坐标 (x,y) 或 None。
 
-        ★ 2026-12-20 实机：宝物格子**没有文字**（只有图标+等级），点开一个格子后
-          才会在左侧面板显示该宝物名字。所以按「点格子 → 读名字 → 匹配」来找，
-          靠 OCR 读列表本身是读不到名字的。用网格坐标逐格点（4列×4行）。
+        ★ 2026-12-21 实机验证（16448）：
+          - 格子本身没文字；点一个格子 → 左侧面板显示该宝物名字（局部 OCR scale 2.0 读得准）
+          - 找到时该格子已被选中（绿框），调用方再点 DIALOG_TREASURE_SLOTS[i] 装备
+          - 逐格点（4列×4行），一页没找到就上滑翻页
         """
-        cols = [0.527, 0.637, 0.745, 0.852]
-        rows = [0.253, 0.458, 0.657, 0.842]
+        n = str(name or "").replace(" ", "")
         for _page in range(8):
-            im = dev.cap()
-            if im is None:
-                break
-            for y in rows:
-                for x in cols:
+            for y in TREASURE_ROWS:
+                for x in TREASURE_COLS:
                     dev.tap(x, y, "图色:宝物格子")
-                    dev.sleep(0.55)
+                    dev.sleep(0.5)
                     cur = dev.cap()
                     if cur is None:
                         continue
-                    its = self._ocr(cur)
+                    its = self._ocr(cur, TREASURE_NAME_BOX, scale=2.0)
                     for it in its:
-                        if name in it["text"] or (len(name) >= 4 and name[:4] in it["text"]):
-                            return (it["cx"], it["cy"])
-            dev.swipe(0.70, 0.80, 0.70, 0.30, 400)
+                        t = str(it.get("text") or "").replace(" ", "")
+                        if not t:
+                            continue
+                        if n in t or (len(n) >= 4 and n[:4] in t) or (len(t) >= 4 and t in n):
+                            return (x, y)
+            dev.swipe(0.68, 0.78, 0.68, 0.25, 400)
             dev.sleep(1.0)
         return None
 
     def _auto_setup_lineup(self, dev, log, cookies):
-        """★ 2026-12-20 用户：按「雪原药草师塔」指定层阵容自动配阵容。
+        """★ 2026-12-21 实机验证（16448）的自动配阵容流程：
 
-        流程（实机验证）：编队页点「队伍设置」→ 等队伍设定页加载 → 点「全部解除」
-        → 三个宝物槽依次装备宝物（红哨子/红书/紫闹钟）→「搜寻」输入框逐个搜饼干名
-        → 点结果卡配置 → 关闭。
+        编队页点「队伍设置」→ 等队伍设定页就绪 → 点「全部解除」
+        → 三个宝物槽依次：点队伍设定页槽位开弹窗 → 逐格找宝物 → 点弹窗槽位装备 → 返回键关弹窗
+        → 点「搜寻」开搜索态 → 逐个：清空输入框 → 输入饼干名 → 回车 → 点第一个结果卡
+        → 返回键关队伍设定页回编队页。
 
-        ★ 2026-12-20 修复：原来点完「队伍设置」只 sleep 1.5 秒就 OCR，那时页面还在
-          过渡帧，读不到「全部解除」→ 跳过这一步 → 直接点宝物槽、在编队页乱点。
-          改成轮询等待（最多 ~10 秒）直到队伍设定页真正就绪且能读到「全部解除」。
+        修复点（对照 12-20 的失败日志）：
+          1) 原来「队伍设定页宝物槽」和「弹窗内宝物槽」共用一组坐标 → 槽2/3 点歪，
+             弹窗根本没打开，然后在编队页/队伍设定页乱点 3 分钟。
+          2) 输入饼干名后占位文字消失，_classify 判成 team_setup → 安全闸拦下点击。
+          3) 中文输入改用 ADB_INPUT_B64（base64 传输，避免 Windows→adb 中文编码乱码）。
+          4) 搜索无结果时不再盲点第一个结果卡（先确认结果卡区域有「等级」字样）。
         """
         log = log or dev.log
-        # 1) 编队页点「队伍设置」
         img = dev.cap()
         if img is None:
             return False
+        # 0) 切 ADBKeyboard（记下原输入法，结束恢复）
+        orig_ime = ""
+        try:
+            orig_ime = (dev.adb.shell("settings get secure default_input_method")[1] or "").strip()
+        except Exception:
+            pass
+        self._ensure_adb_keyboard(dev, log)
+        # 1) 编队页点「队伍设置」
         self._gtap(dev, TEAM_SETUP_BTN[0], TEAM_SETUP_BTN[1], "图色:队伍设置",
                    "编队页「队伍设置」", ("team",), img=img)
         # 2) 轮询等队伍设定页就绪（读到「全部解除」才算）
-        setup_img = None
-        setup_its = None
+        setup_img = setup_its = None
         for _ in range(12):
             dev.sleep(1.0)
             cur = dev.cap()
@@ -999,84 +1074,96 @@ class StarTowerTask(Task):
             if any("全部解除" in it["text"] for it in its):
                 setup_img, setup_its = cur, its
                 break
-            if self._on_team_setup(its):
-                setup_img, setup_its = cur, its
         if setup_img is None:
             log("队伍设定页 10 秒内没就绪（没读到「全部解除」）→ 放弃配置回编队页")
             self._close_popup(dev)
             return False
-        # 3) 点「全部解除」——必须点（清空原有队伍，否则新阵容会叠加到旧阵容上）
+        # 3) 点「全部解除」（必须先清空原队伍）
         hit = None
-        for it in setup_its or []:
+        for it in setup_its:
             if "全部解除" in it["text"]:
                 hit = it
                 break
-        if hit is None:
-            log("队伍设定页没读到「全部解除」→ 放弃配置")
-            self._close_popup(dev)
-            return False
         log("队伍设定 → 点「全部解除」@(%.3f,%.3f)" % (hit["cx"], hit["cy"]))
         self._gtap(dev, hit["cx"], hit["cy"], "OCR:全部解除", "队伍设定「全部解除」",
                    ("team_setup",), img=setup_img, its=setup_its)
-        dev.sleep(1.3)
-        # 4) 装备三个宝物
-        for i in range(min(3, len(TREASURE_SLOTS))):
+        dev.sleep(1.5)
+        # 4) 三个宝物：队伍设定页槽位开弹窗 → 弹窗内找宝物 → 弹窗内槽位装备
+        for i in range(min(3, len(TEAM_TREASURE_SLOTS))):
             tname = TREASURE_BY_NAME[i]
-            slot = TREASURE_SLOTS[i]
+            tslot = TEAM_TREASURE_SLOTS[i]
+            dslot = DIALOG_TREASURE_SLOTS[i]
             cur = dev.cap()
             if cur is None:
                 break
-            self._gtap(dev, slot[0], slot[1], "图色:宝物槽%d" % (i + 1),
-                       "宝物槽%d" % (i + 1), ("team_setup",), img=cur)
-            dev.sleep(1.5)
+            self._gtap(dev, tslot[0], tslot[1], "图色:宝物槽%d" % (i + 1),
+                       "队伍设定宝物槽%d" % (i + 1), ("team_setup",), img=cur)
+            dev.sleep(2.0)
+            cur2 = dev.cap()
+            if cur2 is None:
+                break
+            its2 = self._ocr(cur2)
+            if not self._on_treasure_pick(its2):
+                log("宝物槽%d 没打开「装备宝物」弹窗 → 跳过该宝物" % (i + 1))
+                continue
             pos = self._find_visible_treasure(dev, tname, log)
             if pos is None:
                 log("宝物 %s 没在列表找到 → 跳过" % tname)
                 self._close_popup(dev)
                 continue
-            # _find_visible_treasure 已点开并选中该宝物 → 直接点左侧空槽装备
             cp = dev.cap()
             if cp is not None:
-                self._gtap(dev, slot[0], slot[1], "图色:装备宝物槽%d" % (i + 1),
+                self._gtap(dev, dslot[0], dslot[1], "图色:弹窗宝物槽%d" % (i + 1),
                            "装备宝物到槽%d" % (i + 1), ("treasure_pick",), img=cp)
             dev.sleep(1.0)
-            self._close_popup(dev)
+            self._close_popup(dev)   # 返回键关弹窗 → 回队伍设定页
+            dev.sleep(1.0)
             log("宝物 %s → 装备到槽%d" % (tname, i + 1))
-        # 5) 搜 5 个饼干
-        for cname in cookies:
-            cur = dev.cap()
-            if cur is None:
-                break
+        # 5) 搜寻 5 个饼干
+        cur = dev.cap()
+        if cur is not None:
             its = self._ocr(cur)
-            sh = None
-            for it in its:
-                if "搜寻" in it["text"]:
-                    sh = it
-                    break
-            if sh:
-                self._gtap(dev, sh["cx"], sh["cy"], "OCR:搜寻", "队伍设定「搜寻」",
-                           ("team_setup",), img=cur, its=its)
-                dev.sleep(1.2)
-            box = dev.cap()
-            if box is None:
-                break
-            self._gtap(dev, 0.26, 0.71, "图色:搜索输入框", "搜寻输入框",
-                       ("cookie_search",), img=box)
-            dev.sleep(0.9)
-            self._adb_input_text(dev, cname)
-            dev.sleep(0.9)
-            dev.adb.shell("input keyevent 66")
-            dev.sleep(1.5)
+            if not self._on_cookie_search(its):
+                self._gtap(dev, SEARCH_BTN[0], SEARCH_BTN[1], "图色:搜寻",
+                           "队伍设定「搜寻」", ("team_setup",), img=cur, its=its)
+                dev.sleep(1.5)
+        for cname in cookies:
+            q = COOKIE_ALIAS.get(cname, cname)
+            dev.tap(SEARCH_CLEAR_X[0], SEARCH_CLEAR_X[1], "图色:清空搜索框")
+            dev.sleep(0.5)
+            dev.tap(SEARCH_INPUT[0], SEARCH_INPUT[1], "图色:搜索输入框")
+            dev.sleep(0.7)
+            self._adb_input_text(dev, q)
+            dev.sleep(0.6)
+            try:
+                dev.adb.shell("input keyevent 66")
+            except Exception:
+                pass
+            dev.sleep(1.6)
             res = dev.cap()
             if res is None:
                 break
-            self._gtap(dev, 0.25, 0.83, "图色:搜寻结果卡", "搜寻结果「%s」" % cname,
-                       ("cookie_search",), img=res)
+            its = self._ocr(res)
+            if not self._on_cookie_search(its):
+                log("搜索「%s」后不在搜寻态 → 停止配饼干" % q)
+                break
+            # 确认有结果卡（卡上有「等级」字样），没结果就不盲点
+            card_its = self._ocr(res, [0.20, 0.78, 0.34, 1.0], scale=1.5)
+            if not any(("等级" in it["text"] or "级" in it["text"]) for it in card_its):
+                log("搜索「%s」没有结果卡 → 跳过这个饼干" % q)
+                continue
+            dev.tap(SEARCH_RESULT[0], SEARCH_RESULT[1], "图色:搜寻结果卡")
             dev.sleep(1.3)
             log("饼干 %s → 配置进队伍" % cname)
-        # 6) 关队伍设定页回编队页
+        # 6) 返回键关队伍设定页 → 回编队页
         self._close_popup(dev)
         dev.sleep(1.2)
+        # 7) 恢复原输入法
+        if orig_ime and "adbkeyboard" not in orig_ime:
+            try:
+                dev.adb.shell("ime set %s" % orig_ime)
+            except Exception:
+                pass
         return True
 
     def _close_popup(self, dev):
@@ -1499,18 +1586,23 @@ class StarTowerTask(Task):
                 log("点了准备战斗 → 编队页未出现")
                 dev.save_fail_shot("star_tower_team_missing")
                 return "fail"
-        # ★ 2026-12-20 用户：雪原药草师塔「已有阵容」的层数先自动配阵容
-        #   （只有这个塔有指定阵容，别搞错塔）；没有指定阵容的层继续套用推荐共鸣。
+        # ★ 2026-12-20 用户：星星塔有指定阵容的层先自动配阵容（按塔+层查，
+        #   别搞错塔：雪原药草师塔 / 铁匠塔 各有各的表）；没有指定阵容的层继续套用推荐共鸣。
         try:
             floor = int(c.get("floor", -1))
             tower = str(c.get("tower") or "")
         except Exception:
             floor, tower = -1, ""
-        want = (tower == LINEUP_TOWER or LINEUP_TOWER in tower) and floor in LINEUP_BY_FLOOR
+        tk = ""
+        for name in LINEUP:
+            if tower == name or name in tower:
+                tk = name
+                break
+        want = bool(tk) and floor in LINEUP[tk]
         if want:
-            log("雪原药草师塔第%d层 有指定阵容 → 自动配阵容（%s）"
-                % (floor, "、".join(LINEUP_BY_FLOOR[floor])))
-            self._auto_setup_lineup(dev, log, LINEUP_BY_FLOOR[floor])
+            log("%s第%d层 有指定阵容 → 自动配阵容（%s）"
+                % (tk, floor, "、".join(LINEUP[tk][floor])))
+            self._auto_setup_lineup(dev, log, LINEUP[tk][floor])
             dev.sleep(1.2)
         self._apply_synergy(dev, log)
         # 套用/关弹窗后应回到编队页；返回键多退了一页（预览页）就补点「准备战斗」，否则停手
