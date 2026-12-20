@@ -1898,7 +1898,10 @@ class StarTowerTask(Task):
                    "，月遮塔200第二场阵容2" if int(lineup_idx) == 1 else ""))
             self._auto_setup_lineup(dev, log, cookies)
             dev.sleep(1.2)
-        self._apply_synergy(dev, log)
+            # ★ 2026-12-21 用户：有固定打法的层数不要再套用推荐共鸣（已经按表配好了）
+            log("已按固定阵容配好 → 跳过「属性共鸣」推荐套用")
+        else:
+            self._apply_synergy(dev, log)
         # 套用/关弹窗后应回到编队页；返回键多退了一页（预览页）就补点「准备战斗」，否则停手
         for _ in range(8):
             cur = dev.cap()

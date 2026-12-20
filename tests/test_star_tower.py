@@ -389,6 +389,26 @@ def test_wait_settle_never_clicks_unknown():
         "未知画面居然发生了点击/滑动：%r %r" % (d.taps, d.swipes)
 
 
+def test_fixed_lineup_skips_synergy():
+    """★ 2026-12-21 用户：有固定打法的层数配好阵容后不要再套用推荐共鸣。"""
+    t = StarTowerTask()
+    d = CapDev(object())
+    d.taps = []
+    t._ocr = lambda img, box=None, scale=1.0: []
+    t._classify = lambda img, its=None: "team"
+    t._gtap = lambda dev, x, y, src, why, allow, img=None, its=None: (
+        d.taps.append((x, y, why)), True)[1]
+    called = []
+    t._lineup_cookies = lambda tower, floor, idx=0: ["烈焰香料"]
+    t._auto_setup_lineup = lambda dev, log, cookies: called.append(cookies) or True
+    t._apply_synergy = lambda dev, log: (_ for _ in ()).throw(
+        AssertionError("固定阵容层数不应再套用推荐共鸣"))
+    t._start_battle = lambda dev, log: "started"
+    r = t._enter_level(d, d.log, {"tower": "铁匠塔", "floor": 25, "cx": 0.5, "cy": 0.5})
+    assert r == "started" and called, (r, called)
+    assert any("跳过" in m for m in d.logs), d.logs
+
+
 def test_enter_level_blocked_when_not_map():
     t = StarTowerTask()
     d = CapDev(_img("fixtures_st_team.jpg"))
