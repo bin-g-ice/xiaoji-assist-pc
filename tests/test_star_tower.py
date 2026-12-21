@@ -459,6 +459,51 @@ def test_zero_tickets_marks_today_done():
     assert any("明天再来" in m for m in d.logs), d.logs
 
 
+def test_map_multipoint_dark_stars_and_loose_label():
+    """★ 2026-12-22：多点偏移 + 宽松 OCR 标签，月遮50层/雷电139层三暗星不再漏判 locked。"""
+    t = StarTowerTask()
+    # 月遮塔第50层：三暗星（最右星也暗）；57层无星锁定；38/13/26/1 均满三星
+    img = _img("fixtures_st_map_yz50.png")
+    tower, nodes = t._scan_nodes(img, t._ocr(img))
+    st = {n["floor"]: n["state"] for n in nodes}
+    assert st.get(50) == "open", "月遮50层三暗星应为 open，实际：%r" % st
+    assert st.get(57) == "locked", "月遮57层无星应 locked"
+    assert all(st.get(f) == "full" for f in (38, 13, 26, 1)), st
+    # 雷电偃月刀塔第139层：OCR 把右侧塔名粘进同一行，中心偏右 ~110px
+    img = _img("fixtures_st_map_ld139.png")
+    tower, nodes = t._scan_nodes(img, t._ocr(img))
+    st = {n["floor"]: n["state"] for n in nodes}
+    assert st.get(139) == "open", "雷电139层三暗星应为 open，实际：%r" % st
+    assert st.get(150) == "locked", st
+    assert all(st.get(f) == "full" for f in (118, 109, 100, 128)), st
+
+
+def test_detail_gold_stars_avoid_playing_completed_level():
+    """★ 2026-12-22：预览页 3 金星=已完成别打；2 金星/0 金星都可以打。"""
+    t = StarTowerTask()
+    assert t._detail_gold_stars(_img("fixtures_st_detail_65full.png")) == 3
+    assert t._detail_gold_stars(_img("fixtures_st_detail_77two.png")) == 2
+    assert t._detail_gold_stars(_img("fixtures_st_detail_100zero.png")) == 0
+
+
+def test_treasure_icon_templates_direct_hit():
+    """★ 2026-12-22：宝物列表图标直接识别，不用逐格点开读名字。"""
+    import cv2
+    from app.core import vision as V
+    import app.tasks.star_tower as st
+    p1 = _img("fixtures_treasure_page1.png")
+    p2 = _img("fixtures_treasure_page2.png")
+    hit1 = V.find_tpl_pos(p1, st.TREASURE_TPLS[0], st.TREASURE_GRID_BOX, 0.78)
+    hit2 = V.find_tpl_pos(p1, st.TREASURE_TPLS[1], st.TREASURE_GRID_BOX, 0.78)
+    hit3 = V.find_tpl_pos(p2, st.TREASURE_TPLS[2], st.TREASURE_GRID_BOX, 0.78)
+    assert hit1["score"] >= 0.95 and hit2["score"] >= 0.95 and hit3["score"] >= 0.95, (
+        hit1, hit2, hit3)
+    assert 0.47 <= hit1["cx"] <= 0.90 and 0.14 <= hit1["cy"] <= 0.92, hit1
+    # 不在当前页的图标不能误命中（否则点错格）
+    assert V.find_tpl_pos(p1, st.TREASURE_TPLS[2], st.TREASURE_GRID_BOX, 0.78)["score"] < 0.78
+    print("PASS treasure icon templates hit")
+
+
 def run_all():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

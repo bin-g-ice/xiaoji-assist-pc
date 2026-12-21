@@ -56,7 +56,10 @@ BOX = {
 }
 
 # 关卡标签：「月遮塔第13层」「铁匠塔第50层」…
+# ★ 2026-12-22：OCR 有时把右侧箭头旁的下一座塔名粘到同一行
+#   （实测「雷电偃月刀塔第139层雪原药草师塔」），用前缀宽松匹配，避免漏节点。
 LABEL_RE = re.compile(r"^(.+?塔)第(\d+)层$")
+LABEL_LOOSE_RE = re.compile(r"^([^\d]{1,12}?塔)第(\d+)层")
 TICKET_RE = re.compile(r"(\d{1,2})\s*/\s*(\d{1,2})")
 TIME_RE = re.compile(
     r"剩余时间\s*[:：]?\s*(?:(?P<d>\d+)\s*天)?\s*(?P<h>\d+)\s*[:：]\s*(?P<m>\d+)(?:\s*[:：]\s*(?P<s>\d+))?")
@@ -67,14 +70,21 @@ TIME_RE = re.compile(
 #   （旧实现用单一 Canny 暗星模板：月遮/雪原的暗星底色不同会漏判成 0.31~0.45，
 #    而且贴边没星的节点会被当成候选 → 乱点未开启关卡。现改成逐节点判定：）
 #   星星行区域（相对关卡标签中心，1920x1080 下的像素偏移）
-STAR_ROI_PX = (-72, -242, 72, -150)
+#   2026-12-22 多点冗余：雷电/月遮的暗星底色与阴影深浅不同，窄 ROI + 高阈值会漏
+#   （实测月遮50层只数到 1 颗、雷电139层 OCR 粘字偏右直接漏判 locked → 一直上滑）。
+#   加宽 ROI + 降低局部灰度差阈值 + 放宽连通域面积/宽高，实测 50层/139层均稳定 3 暗星。
+STAR_ROI_PX = (-96, -250, 96, -145)
 STAR_GOLD_HUE = (17, 36)          # 金星 HSV 范围（实测金星 17~36）
 STAR_GOLD_MIN_PX = 150            # 单颗金星连通域最小面积（实测 ~400）
 STAR_GOLD_WH = (20, 48)           # 单颗金星宽高范围（实测 29~32）
-DARK_STAR_DIFF = 30               # 暗星比局部背景暗多少（灰度差）
-DARK_STAR_AREA = (200, 900)       # 暗星斑块面积范围
-DARK_STAR_WH = (28, 48)           # 暗星斑块宽高范围
+DARK_STAR_DIFF = 15               # 暗星比局部背景暗多少（灰度差）
+DARK_STAR_AREA = (150, 1200)      # 暗星斑块面积范围
+DARK_STAR_WH = (24, 56)           # 暗星斑块宽高范围
 DARK_STAR_MIN_N = 2               # 无金星时至少 2 颗暗星才算已开启（防止背景装饰误判）
+# 关卡预览/详情页左侧的大金星行（比地图星大，实测 47x46、面积 ~1030）
+STAR_DETAIL_BOX = [0.12, 0.26, 0.29, 0.38]
+STAR_DETAIL_AREA = (200, 1600)
+STAR_DETAIL_WH = (24, 60)
 
 # 编队页最左侧属性共鸣按钮的「上方按钮」位置（实机量测：紫色发光圆钮中心）
 SYNERGY_BTN = (0.037, 0.479)
@@ -188,6 +198,11 @@ TOWER_ALIAS = {
     "月遮之塔": "月遮塔", "铁匠之塔": "铁匠塔",
 }
 TREASURE_BY_NAME = ["蕴含红色魔力的哨子", "老旅人的致胜秘籍", "做梦熊熊果冻的闪烁果冻钟表"]
+# ★ 2026-12-22 用户：宝物列表右边就是图标，不用逐格点开读名字。
+#   三件固定宝物的图标模板（从 16416 装备宝物弹窗真实截图裁剪）；命中后点一下即可，
+#   只再读一次左侧名字做复核；模板没命中才回退到逐格扫描。
+TREASURE_TPLS = ("treasure_whistle.png", "treasure_book.png", "treasure_clock.png")
+TREASURE_GRID_BOX = [0.47, 0.14, 0.90, 0.92]
 # 队伍设定页「队伍设置」按钮 / 「全部解除」/ 宝物槽 / 「搜寻」输入框 / 搜结果卡片
 TEAM_SETUP_BTN = (0.081, 0.948)      # 编队页左下「队伍设置」
 TEAM_CLEAR_ALL = (0.888, 0.245)      # 队伍设定页右上「全部解除」
@@ -238,6 +253,7 @@ class StarTowerTask(Task):
         # ★ 2026-12-21 月遮塔200层：两套阵容打两次
         self._yz200_state = None       # 已知的月遮塔200层状态（full/open/None）
         self._pending_special = None   # 月遮塔200第一场打完 → 第二场（阵容2）待打
+        self._full_seen = set()        # 预览页复核为三金星的 (塔,层) → 本轮不再点
 
     # ---------------- 基础 helpers ----------------
     @staticmethod
@@ -282,8 +298,8 @@ class StarTowerTask(Task):
         out = []
         for it in its or []:
             t = self._norm_num(it["text"].strip())
-            m = LABEL_RE.match(t)
-            if m:
+            m = LABEL_RE.match(t) or LABEL_LOOSE_RE.match(t)
+            if m and 1 <= int(m.group(2)) <= 200:
                 out.append({"tower": m.group(1), "floor": int(m.group(2)),
                             "cx": it["cx"], "cy": it["cy"], "text": it["text"]})
         return out
@@ -665,16 +681,37 @@ class StarTowerTask(Task):
         return LINEUP.get(tk, {}).get(fl)
 
     def _star_state(self, gray, hsv, cx_px, cy_px):
-        """判一个节点头顶的星星状态 → (state, 金星数, 暗星斑块数)。
+        """多点横向偏移 + 严格/宽松两级取最优 → (state, 金星数, 暗星斑块数)。
 
-        state:
-          "full"    3 颗金星（满三星，不用打）
-          "open"    头顶有星但没满（暗星 / 最右星没亮）→ 已开启，要重打
-          "locked"  头顶完全没星 → 还没开启的关卡，不能点
-          "unknown" 星星行没完整入屏（贴边被裁）→ 等滑到屏幕中间再判
+        ★ 2026-12-22 用户「用多点的识别尽量不要找不到」：
+          OCR 中心可能因为右侧箭头塔名粘连而偏右约 110px（实测
+          「雷电偃月刀塔第139层雪原药草师塔」），单 ROI 会漏判 locked → 一直上滑。
+          先在中心及左右偏移用严格阈值找；找不到再用宽松阈值（月遮50层/雷电139层
+          的暗星与羊皮纸底色对比更弱），暗星连通域加「绝对够暗」质量过滤，
+          避免把羊皮纸装饰星/顶部货币栏当暗星。
         """
         h, w = gray.shape[:2]
         sx, sy = w / 1920.0, h / 1080.0
+        # 星区压到顶部 HUD 里（y0 < 0.09h）→ 认不出，等滑到屏幕中间再判，别把货币栏当星
+        y0 = int(cy_px + STAR_ROI_PX[1] * sy)
+        if y0 < 0.09 * h:
+            return "unknown", 0, 0
+        best = ("unknown", 0, 0)
+        for relaxed in (False, True):
+            for dx in (0, -55, 55, -110, 110):
+                r = self._star_state_at(gray, hsv, cx_px + dx * sx, cy_px,
+                                        sx, sy, relaxed=relaxed)
+                if r[0] == "full" or r[0] == "open":
+                    return r
+                if r[0] == "locked" and best[0] == "unknown":
+                    best = r
+        return best
+
+    def _star_state_at(self, gray, hsv, cx_px, cy_px, sx=None, sy=None, relaxed=False):
+        """单个 ROI 的星星状态判定；relaxed=True 用于低对比暗星。"""
+        h, w = gray.shape[:2]
+        sx = sx if sx is not None else w / 1920.0
+        sy = sy if sy is not None else h / 1080.0
         x0, x1 = int(cx_px + STAR_ROI_PX[0] * sx), int(cx_px + STAR_ROI_PX[2] * sx)
         y0, y1 = int(cy_px + STAR_ROI_PX[1] * sy), int(cy_px + STAR_ROI_PX[3] * sy)
         if x0 < 0 or y0 < 0 or x1 > w or y1 > h or x1 - x0 < 20 or y1 - y0 < 20:
@@ -693,24 +730,62 @@ class StarTowerTask(Task):
                     and STAR_GOLD_WH[0] <= bw <= STAR_GOLD_WH[1] \
                     and STAR_GOLD_WH[0] <= bh <= STAR_GOLD_WH[1]:
                 gold_n += 1
-        # 暗星：比局部背景暗 30 灰阶的 ~40x40 星形斑块（各塔底色不同，用局部对比而不是固定颜色）
+        if gold_n >= 3:
+            return "full", gold_n, 0
+        # 暗星：局部背景差分找 ~40x40 星形斑块；严格档先来，宽松档补低对比塔。
+        #   质量过滤：真暗星块中位灰度 < 115 且局部差分中位 >= 7；
+        #   羊皮纸装饰星实测灰度 119~151 / 差分 <= 6，不会误判成可打关卡。
+        thr = 15 if relaxed else 30
+        area = (150, 1200) if relaxed else (200, 900)
+        wh = (24, 56) if relaxed else (28, 48)
         bg = cv2.medianBlur(roi_g, 41)
         diff = bg.astype("int16") - roi_g.astype("int16")
-        m = (diff > DARK_STAR_DIFF).astype("uint8")
+        m = (diff > thr).astype("uint8")
         n2, _lab2, st2, _cent2 = cv2.connectedComponentsWithStats(m)
         dark_n = 0
         for i in range(1, n2):
             a = int(st2[i, cv2.CC_STAT_AREA])
             bw, bh = int(st2[i, cv2.CC_STAT_WIDTH]), int(st2[i, cv2.CC_STAT_HEIGHT])
-            if DARK_STAR_AREA[0] <= a <= DARK_STAR_AREA[1] \
-                    and DARK_STAR_WH[0] <= bw <= DARK_STAR_WH[1] \
-                    and DARK_STAR_WH[0] <= bh <= DARK_STAR_WH[1]:
-                dark_n += 1
+            lx, ly = int(st2[i, cv2.CC_STAT_LEFT]), int(st2[i, cv2.CC_STAT_TOP])
+            if area[0] <= a <= area[1] and wh[0] <= bw <= wh[1] and wh[0] <= bh <= wh[1]:
+                patch = roi_g[ly:ly + bh, lx:lx + bw]
+                dp = diff[ly:ly + bh, lx:lx + bw]
+                if float(patch.mean()) < 115 and float(dp.mean()) >= 7:
+                    dark_n += 1
         if gold_n >= 3:
             return "full", gold_n, dark_n
         if gold_n >= 1 or dark_n >= DARK_STAR_MIN_N:
             return "open", gold_n, dark_n
         return "locked", gold_n, dark_n
+
+    @staticmethod
+    def _detail_gold_stars(img):
+        """关卡预览/详情页左侧金星数（>=3 = 已满三星，别点「准备战斗」）。
+
+        ★ 2026-12-22 用户：曾点进「雪原药草师塔第65层」这种已经三颗金星打完的关卡。
+          进预览页后先数左侧大金星：3 金星直接退回；2 金星/1 金星/0 金星（缺一两个或
+          三暗星新关）都可以打。实测 65层=3、77层=2、100层=0。
+        """
+        if img is None:
+            return 0
+        h, w = img.shape[:2]
+        x0, x1 = int(STAR_DETAIL_BOX[0] * w), int(STAR_DETAIL_BOX[2] * w)
+        y0, y1 = int(STAR_DETAIL_BOX[1] * h), int(STAR_DETAIL_BOX[3] * h)
+        if x1 <= x0 or y1 <= y0:
+            return 0
+        roi = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        gold = ((roi[:, :, 0] >= STAR_GOLD_HUE[0]) & (roi[:, :, 0] <= STAR_GOLD_HUE[1])
+                & (roi[:, :, 1] > 140) & (roi[:, :, 2] > 170)).astype("uint8")
+        n, _lab, st, _cent = cv2.connectedComponentsWithStats(gold)
+        cnt = 0
+        for i in range(1, n):
+            a = int(st[i, cv2.CC_STAT_AREA])
+            bw, bh = int(st[i, cv2.CC_STAT_WIDTH]), int(st[i, cv2.CC_STAT_HEIGHT])
+            if STAR_DETAIL_AREA[0] <= a <= STAR_DETAIL_AREA[1] \
+                    and STAR_DETAIL_WH[0] <= bw <= STAR_DETAIL_WH[1] \
+                    and STAR_DETAIL_WH[0] <= bh <= STAR_DETAIL_WH[1]:
+                cnt += 1
+        return cnt
 
     def _header_tower(self, its):
         for it in its or []:
@@ -737,8 +812,11 @@ class StarTowerTask(Task):
             state, gn, dn = self._star_state(gray, hsv, l["cx"] * w, l["cy"] * h)
             if state == "unknown":
                 continue      # 贴边没完整入屏的节点不算候选（也不能当锁定）
+            tk = l["tower"] or tower
+            if (tk, l["floor"]) in getattr(self, "_full_seen", ()) and state != "full":
+                state = "full"   # 预览页复核过三星已满 → 本轮不再点
             nodes.append({"floor": l["floor"], "cx": l["cx"], "cy": l["cy"],
-                          "tower": l["tower"] or tower, "state": state,
+                          "tower": tk, "state": state,
                           "gold": gn, "dark": dn})
         return tower, nodes
 
@@ -1292,30 +1370,55 @@ class StarTowerTask(Task):
         except Exception:
             return False
 
-    def _find_visible_treasure(self, dev, name, log):
-        """在「装备宝物」弹窗里找指定名字的宝物，找到返回格子坐标 (x,y) 或 None。
+    def _treasure_name_hit(self, cur, n):
+        """点开一个宝物格后，读左侧名字确认是不是目标宝物。"""
+        its = self._ocr(cur, TREASURE_NAME_BOX, scale=2.0)
+        for it in its:
+            t = str(it.get("text") or "").replace(" ", "")
+            if not t:
+                continue
+            if n in t or (len(n) >= 4 and n[:4] in t) or (len(t) >= 4 and t in n):
+                return True
+        return False
 
-        ★ 2026-12-21 实机验证（16448）：
-          - 格子本身没文字；点一个格子 → 左侧面板显示该宝物名字（局部 OCR scale 2.0 读得准）
-          - 找到时该格子已被选中（绿框），调用方再点 DIALOG_TREASURE_SLOTS[i] 装备
-          - 逐格点（4列×4行），一页没找到就上滑翻页
+    def _find_visible_treasure(self, dev, name, log):
+        """在「装备宝物」弹窗里找指定宝物，找到返回格子坐标 (x,y) 或 None。
+
+        ★ 2026-12-22 用户：右边列表直接就是宝物图标，不用逐个点开看名字。
+          先用图标模板在列表区匹配（命中分数实测 1.00），点一下 + 左侧名字复核；
+          模板没命中（换皮/排序变化）才回退到 4×4 逐格点开读名字。
         """
         n = str(name or "").replace(" ", "")
+        tpl_name = ""
+        try:
+            tpl_name = TREASURE_TPLS[TREASURE_BY_NAME.index(name)]
+        except (ValueError, IndexError):
+            pass
         for _page in range(8):
+            cur = dev.cap()
+            if cur is None:
+                break
+            # 1) 图标直接识别：一页最多点 1 次，不再逐格打开
+            if tpl_name:
+                p = V.find_tpl_pos(cur, tpl_name, TREASURE_GRID_BOX, 0.78)
+                if p.get("score", 0) >= 0.78:
+                    x, y = p["cx"], p["cy"]
+                    log("宝物图标模板命中「%s」(%.2f) → 直接点 @(%.3f,%.3f)"
+                        % (tpl_name, p["score"], x, y))
+                    dev.tap(x, y, "模板:" + tpl_name)
+                    dev.sleep(0.5)
+                    check = dev.cap()
+                    if check is not None and self._treasure_name_hit(check, n):
+                        return (x, y)
+                    log("图标命中但左侧名字不符 → 回退逐格扫描")
+            # 2) 兜底：逐格点开读名字（4列×4行）
             for y in TREASURE_ROWS:
                 for x in TREASURE_COLS:
                     dev.tap(x, y, "图色:宝物格子")
                     dev.sleep(0.5)
-                    cur = dev.cap()
-                    if cur is None:
-                        continue
-                    its = self._ocr(cur, TREASURE_NAME_BOX, scale=2.0)
-                    for it in its:
-                        t = str(it.get("text") or "").replace(" ", "")
-                        if not t:
-                            continue
-                        if n in t or (len(n) >= 4 and n[:4] in t) or (len(t) >= 4 and t in n):
-                            return (x, y)
+                    c2 = dev.cap()
+                    if c2 is not None and self._treasure_name_hit(c2, n):
+                        return (x, y)
             dev.swipe(0.68, 0.78, 0.68, 0.25, 400)
             dev.sleep(1.0)
         return None
@@ -1845,6 +1948,16 @@ class StarTowerTask(Task):
             dev.save_fail_shot("star_tower_level_page")
             return "fail"
         if stage == "preview":
+            # ★ 2026-12-22 进关前复核：预览页左侧已是 3 金星 = 打过的满星关卡，别点「准备战斗」
+            gold_detail = self._detail_gold_stars(im2)
+            if gold_detail >= 3:
+                tk2 = self._tower_key(c.get("tower"))
+                self._full_seen.add((tk2, int(c.get("floor", -1))))
+                log("预览页复核：%s第%d层 已有三颗金星（已完成）→ 返回退出，不打"
+                    % (tk2 or c.get("tower", "?"), c["floor"]))
+                if not nav.tap_close_x(dev, im2, log):
+                    nav.back_to_main(dev, log=log)
+                return "skip_full"
             ok = False
             for _ in range(5):
                 im2 = dev.cap()
@@ -2020,6 +2133,13 @@ class StarTowerTask(Task):
                 break
 
             res = self._enter_level(dev, log, c, lineup_idx=lineup_idx)
+            if res == "skip_full":
+                dev.sleep(1.0)
+                mimg2, _mits2 = self._to_map(dev, log)
+                if mimg2 is None:
+                    nav.back_to_main(dev, log=log)
+                    self._to_map(dev, log)
+                continue
             if res == "no_ticket":
                 log("提示票已用完 → 今天已打完，明天再来")
                 self.completed_today = True

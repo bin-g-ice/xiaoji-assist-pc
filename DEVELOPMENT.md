@@ -1,124 +1,248 @@
-# 开发说明（小鸡辅助 PC版）
+# 小鸡辅助 PC 版 · 开发手册与全部规范
 
-## 架构
+> **唯一真源（Single Source of Truth）**：本文件是开发规范、架构、流程、坑位与交接的总入口。
+> **硬性约定：每一次开发/修复/发版都必须同步更新本手册与 `WORKLOG.md`**，这样换模型、换设备、换人都能直接接着做。
+> 任何 AI 编码代理进入本仓库，先读根目录 `AGENTS.md`，再读本文件。
+
+当前版本：**1.5.43**（版本号唯一真源：`app/version.py`）
+源码仓库：`https://github.com/bin-g-ice/xiaoji-assist-pc.git`
+主运行目录：`D:\小鸡辅助`
+唯一实机验证实例：**`饼干人2 = 127.0.0.1:16416`**（另有 16448、16449 用于日常运行；测试一律在 16416 做）
+
+---
+
+## 0. 换模型 / 接手者 5 分钟上手
+
+按顺序读，不要跳：
+
+1. `AGENTS.md` —— 强制规则与每次开发必做清单
+2. 本文件 `DEVELOPMENT.md` —— 架构、规范、业务规则、坑位
+3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 14 节）
+4. `README.md` —— 面板功能、已移植任务、用户侧发版流程
+5. `res/update.json` —— 在线更新源与 CDN 地址
+
+接手后第一条命令（跑全套回归，确认基线没坏）：
+
+```bash
+cd /d/小鸡辅助/小鸡辅助-PC
+for f in tests/test_*.py; do ./.venv/Scripts/python.exe "$f" || echo "FAIL $f"; done
+```
+
+常用诊断：
+
+```bash
+adb devices                                   # 实例在线状态
+./.venv/Scripts/python.exe -c "from app.core.mumusdk import find_install; print(find_install(refresh=True))"
+```
+
+---
+
+## 1. 目录与文件规范
+
+### 1.1 运行目录 `D:\小鸡辅助`（顶层只允许这些）
+
+| 项 | 性质 | 规则 |
+|---|---|---|
+| `小鸡辅助.exe`、`_internal`、`data`、`installed.txt`、`调试` | 运行时 | 绝不移动、绝不误删；`data/` 含账号/配置/冷却/日志，绝不入库 |
+| `小鸡辅助-PC` | 源码仓库 | 唯一开发工作区 |
+| `小鸡辅助-APK`、`开发文档`、`手机版文档`、`手机版skill`、`_参考运行数据` | 参考资料 | 保持不动 |
+| `_开发归档` | 开发产物 | **只留最新版本**；旧版本不保留，见 1.3 |
+
+### 1.2 仓库内部
 
 ```
 main.py                 PySide6 入口
 app/
-  config.py             实例配置 data/config.json、每日状态 DailyState、TASK_ORDER
+  config.py             实例配置 data/config.json、DailyState、TASK_ORDER
+  version.py            APP_VERSION / APP_CHANNEL / APP_NAME（版本唯一真源）
   core/
     paths.py            源码/exe 路径（res 随包、data 在 exe 旁）
     adb.py              多实例 adb：截图(PNG→RAW 回退)/tap/swipe/back/am/pidof/pull/push
-    mumusdk.py          MuMu 共享内存截图（external_renderer_ipc.dll，约 20ms/帧，
-                        窗口隐藏可用；按 serial 端口反查实例索引，失败回退 adb）
-    device.py           设备上下文：截图缓存（SDK 优先→adb）、带证据提示的 tap、
-                        失败截图(300张/设备限流)
-    vision.py           OpenCV：find_tpl / find_tpl_pos / find_tpl_all（缩放 min(w,h)/1080
-                        + NMS 60%）、greenness/green_pixels/bright_text/box_bright/
-                        color_point/blue_button/yellow_button/gb_sum/red_ratio/
-                        load_full/chroma/center_bright、中文路径 imread/imwrite
+    mumusdk.py          MuMu 共享内存截图（external_renderer_ipc.dll，约 20ms/帧，窗口隐藏可用）
+    mumuwindow.py       MuMu 顶层窗口枚举/隐身显隐（MuMuNxDevice.exe / MuMuPlayer.exe）
+    guard.py            完整性校验与清单写入
+    device.py           设备上下文：截图缓存、带证据提示的 tap、失败截图与指纹去重
+    vision.py           OpenCV：find_tpl/find_tpl_pos/find_tpl_all、绿度/色块/中文路径读写
     ocr.py              RapidOCR：read_text(img, box, scale) → items(text/score/归一化中心)
-    nav.py              in_main / tap_continue / settle_done / back_to_main / find_x /
-                        close_any / tap_kingdom_event / tap_activity_entry / tap_cookie_event /
-                        is_plaza / dismiss_exit_dialog / tap_story / dismiss_net_dialog /
-                        settle_into_game / download_data_dialog / find_start
-                        （登录页：公告 X → 下载数据 → 点击开始 → 主界面）
-    cooldown.py         冷却库（移植 lib/冷却.js）：按设备 cd_<serial>.json
-    settings.py         data/settings.json（dev_mode / keep_stock / wish_stop_done /
-                        pass_choice / bounty_buy / bounty_level）
-    gamecfg.py          res/game.json（由手机版 res/config.json 同步）
-    runner.py           每实例线程：任务顺序执行、daily 标记、失败截图、日志队列；
-                         空闲/广场驻留播报最近任务倒计时（idle_next + idle_countdown_text）
+    nav.py              界面分类 _classify、安全闸 _gtap/_gswipe、返回主界面、弹窗 X、结算
+    cooldown.py         冷却库 data/cd_<serial>.json
+    settings.py         data/settings.json
+    gamecfg.py          res/game.json
+    runner.py           每实例线程：任务顺序、daily 标记、定时重启、日志队列
   tasks/                一任务一文件，REGISTRY 注册
-  ui/main_window.py     多开卡片面板 + 设置对话框 + 系统托盘（关窗后台、不占任务栏）
-res/                    221 个模板 png + game.json
-data/                   运行数据（config/state/cd/fails/settings）
+  ui/main_window.py     多开卡片面板 + 设置 + 系统托盘 + 预览重连
+res/                    模板 png + game.json + ADBKeyboard.apk（必须入库）
+data/                   运行数据（不入库）
+tests/                  回归脚本（独立可执行，不用 pytest）
+tools/                  make_release.py、tidy_dev.py、各类探针脚本
+installer/              build_installer.py、installer_main.py、assets
 ```
 
-## 移植映射（手机版 JS → PC py）
+### 1.3 归档规范：只留最新版（2026-12-22 起强制执行）
 
-| APK 功能 | PC 模块 | 关键继承点 |
-|---|---|---|
-| lib/识别.js | core/vision.py + core/ocr.py | 模板缩放/NMS/绿度语义一致 |
-| lib/导航.js | core/nav.py | backToMain 收敛、点击继续、关闭 X、登录页下载数据/点击开始 |
-| 主.js settleIntoGame | core/nav.py settle_into_game | 20+ 轮：公告 X → 结算层 → 下载弹窗 → 点击开始 → 主界面 |
-| lib/冷却.js | core/cooldown.py | 时间解析/放大帧修正/pickTimer |
-| 免费奖励.js | tasks/free_reward.py | 双模板 tab、绿度+倒计时判已领 |
-| 生产.js | tasks/production.py | 王国生产总览 tab、一次填满模板 |
-| 研究室.js | tasks/lab.py | 确认面板四判据、队列空不存图 |
-| 好友礼物.js | tasks/friend_gift.py | 早上 5 点换日、双模板+绿度+双帧确认 |
-| 海上贸易.js | tasks/trade.py | 码头/载货量条 gbSum、装船唯一消耗点 |
-| 沙滩交易所.js / 贝艺廊.js | tasks/shop_collect.py | 逐格点详情、OCR 名称、110x110 图标裁剪、图标指纹去重、勾选购买 |
-| 大骚动.js | tasks/chaos.py | 蓝钮行带扫描、紫怪/星徽/中央落点 |
-| 相约之亭.js | tasks/pavilion.py | 卡面多模板、邀约旅行页、孵化只点一次 |
-| 热气球.js | tasks/balloon.py | 只点右上 X、蓝按钮兜底、次数用完 8h 冷却 |
-| 列车.js | tasks/train.py | 绿勾 NMS 找缺货、多皮肤车头/用券模板、详情页用券、抵达时间按行严格解析 |
-| 许愿树.js | tasks/wish.py + digit_tpl.py | 中性白、连通域、frag 斜杠拼合、24x28 IoU、OCR 4 倍兜底 |
-| 每日悬赏.js | tasks/bounty.py | 勾选框区域过滤+三档偏移、详情页三关法、入场券弹窗 |
-| 竞技场.js | tasks/arena.py | 门票 OCR+字形兜底、VS 判据、暂停继续已删只等结算、升段页双模板 |
-| 矿山.js | tasks/mine.py | 停止勘查亮蓝图色、点击完成多模板、顶部倒计时一次读全 |
-| 王国通行证.js | tasks/pass_task.py | 三选一固定点、页签 OCR+兜底、绿度复核 |
+- 整理脚本：`tools/tidy_dev.py`，用法 `./.venv/Scripts/python.exe tools/tidy_dev.py`，可先加 `--dry-run` 预演。
+- `KEEP` 保护运行时与源码根目录；日志/截图/脚本按时间保留（排错证据）。
+- `_开发归档/{构建产物,旧版本,混淆缓存,仓库旧产物}` **只保留最新版本/每类最新一份**；旧版本一律送 Windows 回收站（`SHFileOperationW`，可恢复），不再长期堆在归档里。
+- `release/out` 里非当前版本的发布包直接清理（与 `make_release.py` 的清理策略一致），不再移入归档。
+- 整理结果追加写入 `_开发归档/整理清单.txt`，包含移动与清理明细。
+- `.gitignore` 已忽略 `/_obf_*/`、`/_build_*/`、`dist_*/`、`release/out/`、`installer/payload/`、临时探针文件等；**新产物不要入库**。
 
-## 时间解析（易错点）
+---
 
-游戏里的倒计时都是固定 6 位 `HH:MM:SS`，但 OCR 经常丢位，**缺位不能猜**：
+## 2. 开发环境与命令规范
 
-- **列车抵达时间**（`train._parse_train_time`）：只认带「抵达时间」标签的行；
-  6 位直接按 `HHMMSS`；只读到两段时 `a ≤ 12` 才按 `HH:MM`（丢秒段，误差 <1 分钟），
-  `a > 12` 直接作废 —— 不按 `MM:SS` 猜成几十分钟。
-- **2 位数字不解析**（`43` 不等于 43 分钟）。猜出来的值会让这行被当成「已读到」，
-  连行级放大重读都被跳过，真实值永远读不出来。
-- 整屏和放大两路**各自按行解析**，同一行取较大（压掉「丢段变小」的误读），
-  行间取最早。不要把两路结果拼在一起再取最小。
-- 带千分位逗号的（`62,018`）是价格，直接返回 0。
+```bash
+cd /d/小鸡辅助/小鸡辅助-PC
 
-回归测试：`.venv/Scripts/python.exe tools/test_train_time.py`
+# 启动面板
+./.venv/Scripts/python.exe main.py
 
-## 海上贸易：入口循环不能「多跑一轮」（易错点）
+# 打包主程序（默认 PyArmor 混淆；XJ_NO_OBF=1 可跳过；XJ_DISTPATH 指定输出；XJ_OBF_ROOT 指定混淆缓存）
+./.venv/Scripts/python.exe build_exe.py
 
-`trade.run()` 进贸易中心的重试循环，APK 版写的是
-`for (var attempt = 0; attempt < 2 && !ok; attempt++)`，PC 移植时写成
-`for attempt in range(2)`，**丢了 `&& !ok`**。后果：
+# 生成发布包 / version.json / 增量包 / 补丁（上传需 GITHUB_TOKEN 环境变量）
+./.venv/Scripts/python.exe tools/make_release.py --dist "<打包目录>" --base "<上一版目录>" --base-version <旧版本> --upload
 
-1. 第一次已经成功进了贸易中心，`ok=True`；
-2. 循环不 break，第二轮站在**贸易中心界面里**找「王国活动」入口 → 找不到；
-3. 走 `nav.back_to_main` 把刚进好的界面退掉（日志里表现为「没认出「王国活动」入口，跳过」
-   紧跟「点击画面继续」「认不出当前界面 → 按返回键」）；
-4. `ok` 还是 True，于是继续在主界面上按固定坐标点码头 `(0.095, 0.237/0.347/0.450)`，
-   `gbSum` 读到 438 这种假载货量 → 判「载货量条已满」，`chroma` 读到 0 → 判「船已出航」；
-5. 结果 `本轮装船 0/2`，`_wait_trade` 等不到贸易中心 → 「跳过商店采集」，
-   最后排 1 小时冷却。整条链路一步都没真跑到。
+# 构建桌面安装器（XJ_PAYLOAD 指定本次 payload；输出到桌面）
+XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/build_installer.py
 
-修法：循环开头 `if ok: break`。2026-12-05 00:40 实测修复后一次进中心、三码头全扫、
-三船同时出航（抵达时间相差 5 秒内），交易所采集 19 件。
+# 本地覆盖更新运行时（保留 data/installed.txt/调试/日志）
+# 停旧进程 → 备份旧 exe → 复制新 exe + _internal 覆盖 D:\小鸡辅助
 
-**判读依据（实机确认）**：船在航时中间木牌显示「抵达时间 HH:MM:SS」，没有载货量条，
-「自动装船」按钮灰（chroma=0），底部仍有「请选择要装船的货品」——所以
-「OCR 命中抵达时间」判已出航是对的，但**必须确认人在贸易中心**（`_in_trade`），
-否则主界面的任意绿蓝色块都会骗过 `gbSum`。
+# 目录整理（只留最新）
+./.venv/Scripts/python.exe tools/tidy_dev.py
+```
 
-## 每日悬赏：等结算不能盲点（易错点）
+**构建防坑**：`build_exe.py` 的旧混淆树用 `_retire_old_obf()` 只归档/改名不删除（`shutil.rmtree` 会触发安全删除拦截）；PyInstaller 输出被占用时用 `XJ_DISTPATH` 输出到全新目录；PyArmor 试用版不支持递归混淆整个包，逐文件混淆且空 `__init__.py` 原样复制。
 
-`bounty._wait_settle` 每 3 秒点一次画面中部 `(0.50, 0.40)` 是无条件兜底，**必须先认界面**：
+---
 
-- **准备页优先**：`bounty_fight_btn.png` 模板（右下 `[0.78,0.85,1.0,0.99]`，实测 1.000）
-  或 OCR「战斗开始 / 准备战斗」命中 → 点它继续等结算。准备页的 `(0.50,0.40)` 是推荐阵容的
-  饼干头像，盲点会反复打开「饼干详情」→ 关掉 → 再点，90 秒死循环。
-- 连点 3 次「战斗开始」仍不进战斗 → 收手返回 `None`，不再乱点。
-- 本次等结算里点开过详情（`detail_hit > 0`）→ 不再盲点，改走 `_start_fight()` 重开；
-  盲点累计 4 次没出现结算按钮 → 退出。
-- **准备页的「离开」不能当结算「离开」**：准备页右下角也有「离开」，所以准备页识别
-  必须排在 `_settle_buttons` 之前。
-- 买票回准备页后按钮叫**「战斗开始」**，只判断「准备战斗」会漏 → 以为已开打，回 `_wait_settle` 干等。
+## 3. 核心识别与安全规范（不可破坏）
 
+1. **安全闸 `_gtap` / `_gswipe`（`app/core/nav.py`）**：点击/滑动前用 `_classify` 判定界面，只允许白名单状态动作；右上角货币栏禁止点击，避免点错资源。
+2. **证据来源 `dev.tap(x, y, src)`**：`src` 写明 `模板:/OCR:/图色:`；无 src 且附近 2 秒无证据只提示不硬拦（`strict_tap` 可硬拒）。
+3. **居中弹窗 X 优先**：`MODAL_X_BOX = [0.62, 0.02, 0.84, 0.17]`，`find_x` 对弹窗内 X（模板分 ~0.93）优先于页面右上 X（~0.85）。历史教训：一个「宠爱黑糖特殊配料自选宝箱」弹窗连续卡死糖果擂台赛/实证战场/裂隙守护者。
+4. **无 X 居中「确认」弹窗单独识别**（v1.5.43）：`CONFIRM_MODAL_WORDS`（「已移动至仓库 / 请在仓库里确认」）+ `dismiss_confirm_modal()` 点绿色「确认」按钮，挂在 `tap_continue` / `settle_done` / `back_to_main` / `close_any` 入口。历史教训：王国通行证领奖时「所获得的自选宝箱已移动至仓库」弹窗没有 X，旧逻辑每 12 秒点一次页面 X，卡死 2 分钟以上。
+4. **失败截图降噪**：`save_fail_shot` 同 tag 5 分钟限流 + 画面指纹（32×18 灰度 blake2s）10 分钟内跨 tag 去重；日志仍逐条保留。正常空状态返回 `skip`，不存失败图。
+5. **中文输入统一 `ADB_INPUT_B64`**：内置 `res/ADBKeyboard.apk`，`_ensure_adb_keyboard` 自动 `adb push` + `pm install -r` + `ime enable` + `ime set`；输入法不可用时直接 `return False` 放弃自动配阵容，绝不空输入乱点。
+6. **OCR 容错**：允许的错字/变体要显式容错（如「唐果擂台赛」→糖果擂台赛），但标签类要用精确匹配排除锁提示（裂隙 `_find_tab` 排除「通过/解锁/通关/需要/完成/开启」）。
+7. **任务隔离**：单任务异常只影响本实例本轮；固定阵容配置失败时取消开战，不用错误阵容硬打。
+8. **测试实例纪律**：实机测试只在 `饼干人2 = 127.0.0.1:16416` 做，避免干扰其他账号运行。
+9. **多点冗余识别方法论（2026-12-22 用户明确要求写进规范，所有新识别逻辑照此执行）**：
+   - **OCR 标签宽松匹配**：相邻文字可能粘进同一行（实测「雷电偃月刀塔第139层雪原药草师塔」），用前缀宽松正则 + 层数范围校验，不能因尾部多字就丢掉整节点。
+   - **多点横向偏移**：中心优先，再试 `-55/+55/-110/+110`（1920 基准 px），按 `full > open > locked` 取最优、同态取星数最大；避免 OCR 中心偏移导致误判 `locked` 而一直上滑。
+   - **严格/宽松两级阈值**：先用严格档（高对比），找不到再用宽松档（低对比塔）；宽松档必须补「绝对灰度 < 115 且局部差分均值 ≥ 7」质量过滤，挡掉羊皮纸装饰星/背景纹样。
+   - **HUD 排除带**：星区 ROI 顶部 `y0 < 0.09h` 直接判 `unknown`，等滑到屏幕中间再判，绝不把顶部货币栏当星。
+   - **进关前二次复核**：地图粗判之外，在关卡预览/详情页再数一次左侧大金星（`STAR_DETAIL_BOX`）；3 金星=已完成直接退回并记 `_full_seen`，2/1/0 金星才允许开战。
+   - **每加一条识别规则必须留真实过程截图 fixture 和回归测试**，且至少在 3 类画面（满星 / 缺星 / 锁定）上验证不误判。
 
-## 安全机制（PC 简版）
+---
 
-- `dev.tap(x, y, src)`：`src` 记录证据来源（模板:/OCR:/图色:）。无 src 且附近 2 秒内
-  无证据时仅提示不拦截（`strict_tap` 可开启硬拒）。
-- `save_fail_shot(tag)`：同 tag 5 分钟限流，每设备目录最多 300 张自动清理。
-- 任务异常只影响本实例本轮，runner 继续下一任务。
+## 4. 核心业务规则速查
 
-## 已知未移植（后续）
+### 4.1 星星塔（`app/tasks/star_tower.py`）
 
-矿山战斗与洋菜冻、梦幻繁星岛、刷图·世界探险、广场挂机。
+四座塔：`雪原药草师塔` / `铁匠塔` / `月遮塔` / `雷电偃月刀塔`。宝物统一三件；铁匠塔用「宁静黑盐」（不是宁静盐）。
+
+- 节点 OCR：`LABEL_RE` / `LABEL_LOOSE_RE` 解析 `{"tower","floor","cx","cy"}`，按塔名 + 层数查 `LINEUP`。
+- 星级判定（多点偏移 + 严格/宽松两级，HSV 金色连通域 + 局部灰度背景差分 + 质量过滤）：
+  - 头顶无星 → `locked`（未开启关卡，排除，先打开已开放的关卡）
+  - 有星但不足 3 金星（最右星没亮 / 三暗星新关）→ `open`（重打）
+  - 3 金星 → `full`（跳过）
+  - 进预览页后再用 `_detail_gold_stars` 复核左侧大金星：3 金星=已完成不点「准备战斗」，2/1/0 金星可打；已复核满星的 `(塔,层)` 记入 `_full_seen`，本轮不再点。
+- 扫描策略：每塔先滑到底部，再从下往上逐屏扫描；同屏多个未满星节点选最低层；`NODE_CY_BAND = (0.225, 0.92)`（0.86 会漏掉底部 `cy≈0.88` 节点导致反复切塔）；**整塔扫完才切塔**。
+- 通关到 200 层后重复刷每个关卡的 200 层；月遮塔 200 层特殊：两套阵容 `YZ200_LINEUPS`，第一场打完离开后重新进入，第二场用阵容 2；其他 200 都通了要优先看这个塔有没有通，回来打两次。
+- 自动配阵容：进队伍设定页先点「全部解除」→ 宝物弹窗**只开一次**、一次装好三件再退出 → 复制粘贴名字搜饼干 → 固定阵容配置成功后**跳过 `_apply_synergy`**（不再套推荐共鸣）。
+- 宝物选择（v1.5.43）：三件固定宝物用 `res/treasure_{whistle,book,clock}.png` 图标模板在右侧列表直接匹配（`TREASURE_GRID_BOX`，阈值 0.78），命中后点一下 + 左侧名字复核即可；模板没命中才回退 4×4 逐格点开读名字。实测模板在当前页命中 1.00，不在当前页不会误命中。
+- 饼干名以 `LINEUP` 为准，已按用户纠正：月遮 13 层用「淘气饼干」，雷电偃月刀塔 31/55/93/128/158/194 层用全名「薄荷巧克力饼干」。`COOKIE_ALIAS` 仅保留原映射，不要擅自加「XX 相关」模糊匹配。
+
+### 4.2 隐身窗口与连接（`mumuwindow.py` / `main_window.py`）
+
+- `_INSTANCE_EXE = ("mumunxdevice.exe", "mumuplayer.exe")`；`_wait_connect` 每轮重读 `ghost_window`，避免中途关闭隐身后仍被后台反复隐藏。
+- `_instance_hwnd`：`window_for_serial(..., refresh=True)` + 实例名→窗口标题兜底；**窗口标题必须与实例名严格相等**（「饼干人」≠「饼干人2」，不能子串放行），不符时拒绝复用，改调用 `mumusdk.show_window(serial)` → `mumu-cli control -v <idx> show_window` 按索引准确唤出隐藏实例的窗口。
+- 显示前先 `SW_RESTORE` 再 `SW_SHOWNOACTIVATE`，并 `SetWindowPos(HWND_TOP)` + `BringWindowToTop` 置顶（不抢键盘焦点），否则窗口仍压在管理器/面板下面看起来「切不出来」。
+- 预览截图失败先查 `adb.online()`：在线显示「ADB 已连接，画面截取失败，正在重试」；离线时限频补 `adb connect`（10 秒一次）。
+- 没选中账号点「显示」自动挑在线实例，不把开关弹回「隐身窗口 · 开」。
+
+### 4.3 定时重启（`mumusdk.py` / `runner.py`）
+
+- `find_install()` 候选含 `D:\MuMu Player 12` 等常见路径，`_from_process()` 认 `mumunxmain/mumuremoteservice/mumunxservice`，`_from_drives()` 扫各盘根目录兜底。
+- `_scheduled_restart()` 失败最多 3 次；第 3 次放弃本轮、恢复「运行中」、`_boot_at` 推后 1 小时，避免无限 2 分钟重试卡死。
+
+### 4.4 其他任务要点
+
+- 糖果擂台赛：`_find_card_title` 容错「唐果擂台赛」、左缘半露卡片先右滑拖入；找不到卡片返回 `"not_found"`，不误标今日完成；只打最上排「战斗」。
+- 裂隙守护者：`_find_tab` 精确匹配「困难模式」「普通模式」，避开解锁提示。
+- 矿山：点战斗入口后无面板且仍在矿山主界面 = 空状态返回 `skip`；矿车强化时若上方有「点击完成」结算层先 `nav.tap_continue` 再找 X。
+- 热更新：`app/core/updater.py` 检查 GitHub latest release；**必须保证线上 Release 附件齐全（全量 zip + version.json + manifest + 增量 + 补丁）**，否则本地新版本不会提示更新。
+
+---
+
+## 5. 历史易错点（保留，勿重犯）
+
+### 5.1 时间解析
+
+游戏倒计时固定 6 位 `HH:MM:SS`，OCR 常丢位，**缺位不能猜**：
+
+- 列车抵达时间只认带「抵达时间」标签的行；6 位按 `HHMMSS`；两段时 `a ≤ 12` 才按 `HH:MM`，`a > 12` 作废。
+- 2 位数字不解析（`43` ≠ 43 分钟）；整屏与放大两路各自按行解析，同行取较大、行间取最早。
+- 带千分位逗号的（`62,018`）是价格，返回 0。回归：`tools/test_train_time.py`。
+
+### 5.2 海上贸易入口循环
+
+`trade.run()` 循环开头必须 `if ok: break`。少了它会在已进贸易中心时再找「王国活动」入口、退回主界面、按假载货量误判出航，整条链路空转。判「船已出航」前必须 `_in_trade` 确认人在贸易中心。
+
+### 5.3 每日悬赏等结算
+
+`bounty._wait_settle` 准备页优先于结算「离开」（准备页右下也有「离开」）；准备页 `(0.50,0.40)` 是饼干头像，盲点会反复开详情死循环；连点 3 次「战斗开始」不进战斗就收手；买票回准备页按钮叫「战斗开始」。
+
+---
+
+## 6. 发版与交付规范
+
+1. 改 `app/version.py::APP_VERSION`（唯一真源）；同步更新 `APP_CHANNEL`（stable/beta）。
+2. 构建主程序：`build_exe.py`（输出目录用 `XJ_DISTPATH` 避开占用）。
+3. 生成发布产物并上传：`tools/make_release.py --dist ... --base ... --base-version ... --upload`（需 `GITHUB_TOKEN`；产物含全量 zip、delta、bsdiff、manifest、CDN 精简包、`version.json`）。**上传后确认 GitHub latest release 指向新版本且资产齐全**。
+4. 构建桌面安装器：`installer/build_installer.py` 用 `XJ_PAYLOAD` 指向本次打包目录，把 `小鸡辅助PC版安装器.exe` 放到 `C:\Users\Administrator\Desktop`。
+5. 本地直接覆盖更新 `D:\小鸡辅助`（用户反馈 Git 下载卡时）：停旧进程 → 备份旧 exe → 复制新 exe + `_internal`，保留 `data`/`installed.txt`/`调试`/日志。
+6. 跑 `tools/tidy_dev.py --dry-run` 核对，再跑 `tools/tidy_dev.py` 只留最新版。
+7. `git add -A && git commit`，保持远端源码与最新 Release 对齐。
+
+---
+
+## 7. 测试与验收规范
+
+- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 12 个：
+  `test_arena_recall`、`test_candy_arena`、`test_ghost_scope`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_wish_shortage`、`test_yanshi`。
+- 新增修复必须补对应回归测试；改核心识别逻辑优先用真实过程截图 fixture。
+- 实机验证只用 `饼干人2 = 127.0.0.1:16416`；日志审计看任务完成/失败、星星塔 14 场「离开」坐标 `(0.770,0.905)` 为胜、`(0.915)` 为败。
+- 发版前确认：全套测试 rc=0、桌面安装器版本正确、GitHub Release 资产齐全、`git status` 干净。
+
+---
+
+## 8. 每次开发必做更新清单（硬性，换模型也必须遵守）
+
+每次修改代码、修 bug、加功能或发版后，**必须**完成：
+
+- [ ] 更新本手册 `DEVELOPMENT.md`：新增/变更的模块、规则、坑位、命令或版本号（当前版本行、相关章节同步）
+- [ ] 追加 `WORKLOG.md`：新开一节，写清时间、版本、现象、根因、修复、回归结果
+- [ ] 若改版本号：只改 `app/version.py`，同步本手册顶部版本行
+- [ ] 补回归测试并跑完 `tests/test_*.py` 全套
+- [ ] 涉及发布：更新 Release/桌面安装器/本地运行目录，并 `git commit`
+- [ ] 跑 `tools/tidy_dev.py` 保证只留最新版本
+
+> 交接约定：任何新模型读到 `AGENTS.md` 后，应以本手册为基线继续开发；若发现手册与代码不一致，**先修正手册**，再继续改动。
+
+---
+
+## 9. 变更历史索引
+
+逐轮详细记录见 `WORKLOG.md`：
+
+- 1–6 节：PC 版移植、识别与安全机制
+- 7–10 节：星星塔四塔打法、自动配阵容、输入法内置、扫描规则
+- 11 节：隐身窗口/连接误报、居中弹窗 X、失败截图降噪（v1.5.40）
+- 12 节：星星塔饼干全名纠正（v1.5.41）
+- 13 节：定时重启目录探测与失败上限（v1.5.42）
+- 14 节：目录整理、只留最新版策略、构建防堆积
+- 15 节：星星塔多点冗余识别/预览页三星复核、通行证无 X 确认弹窗、切换设备窗口唤出（v1.5.43）

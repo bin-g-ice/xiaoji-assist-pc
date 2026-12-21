@@ -144,3 +144,21 @@
 - `build_exe.py` 优化：`shutil.rmtree(OBF_ROOT)` 改为 `_retire_old_obf()` 只归档/改名不删除，避免 PyArmor 旧目录触发安全删除拦截；支持 `XJ_OBF_ROOT` 自定义混淆缓存目录。
 - `.gitignore` 补 `/_obf_*/`、`/_build_*/`、`/pyarmor.bug.log`、`/tools/_tmp_*.py`、`/tools/_ui_shot*.png`、`/installer/_test_result*.txt`、`/installer/_verify*.txt`。
 - 回归：12 个测试脚本全部 rc=0；`tools/tidy_dev.py` 二次运行幂等（移动 0 项，保留原清单）。
+- 按用户要求「旧版本都不需要保留」：`tidy_dev.py` 增加 `--dry-run` 预演、`回收站` 清理策略，归档只留最新版；已清理 `_开发归档` 旧版本 75 项（送 Windows 回收站，可恢复），归档从 21G 降到 9.2G。
+- 新增 `AGENTS.md` 与重写 `DEVELOPMENT.md` 为开发手册与全部规范（含「每次开发必须更新手册与 WORKLOG」硬性约定），换模型可直接接手。
+
+### 15. 星星塔多点识别、确认弹窗、切设备窗口唤出（2026-12-22 凌晨，v1.5.43）
+- **星星塔暗星节点漏判 + 点进已打关卡**：
+  - 现象：月遮50层、雷电139层都是三暗星新关，OCR 识别不到而一直上滑；OCR 会把右侧塔名粘进标签（「雷电偃月刀塔第139层雪原药草师塔」）导致中心偏右约 110px；又曾点进「雪原药草师塔第65层」这种已三金星的关卡。
+  - 修复（`star_tower.py`）：`LABEL_LOOSE_RE` 前缀宽松匹配 + 层数范围校验；`_star_state` 改多点横向偏移 `(0,±55,±110)` + 严格/宽松两级阈值，按 full>open>locked 取最优；暗星连通域加「中位灰度<115、局部差分均值≥7」质量过滤挡掉羊皮纸装饰星；星区 `y0<0.09h` 判 unknown 排除顶部 HUD；新增 `_detail_gold_stars` 在预览页复核左侧大金星（3=已完成退回并记 `_full_seen`，2/1/0 可打）；`run()` 对 `skip_full` 回地图继续选下一关。
+  - 多点冗余识别方法论已写进 `DEVELOPMENT.md` 第 3 节第 9 条（用户要求）。
+- **王国通行证无 X 确认弹窗卡死**：
+  - 现象：16416 领奖后弹「所获得的自选宝箱已移动至仓库，请在仓库里确认」，居中无 X，旧逻辑每 12 秒点页面右上 X，任务卡死 2 分钟+。
+  - 修复（`nav.py`）：`CONFIRM_MODAL_WORDS` + `_confirm_modal_scan` + `dismiss_confirm_modal`，OCR 定位绿色「确认」按钮，挂进 `tap_continue`/`settle_done`/`back_to_main`/`close_any`，带 `_stick` 防重复点。
+- **切换设备切不出饼干人2窗口**：
+  - 根因：隐藏后 MuMu 实例窗口变成无标题 WS_EX_TOOLWINDOW，枚举不到；`window_for_serial` 的「仅剩一个窗口」兜底把「饼干人」窗口误当「饼干人2」；`SW_SHOWNOACTIVATE` 也不置顶。
+  - 修复：`mumusdk.show_window()` 调 `mumu-cli control -v <idx> show_window` 按实例索引准确唤出；`_instance_hwnd` 严格校验标题等于实例名（「饼干人」≠「饼干人2」，不子串放行）；`mumuwindow.set_visible` 显示后 `SetWindowPos(HWND_TOP)` + `BringWindowToTop` 置顶。
+- **宝物图标直接识别（v1.5.43）**：
+  - 需求：宝物界面右侧列表不用逐格点开，看图标就能选中；优先图标匹配，失败回退逐个点开并滑到最上面重扫。
+  - 实现（`star_tower.py`）：`res/treasure_{whistle,book,clock}.png` 三张 84×84 图标模板 + `TREASURE_GRID_BOX=[0.47,0.14,0.90,0.92]`，`_find_visible_treasure` 先模板匹配（阈值 0.78），命中后点一下并用左侧名字复核；未命中回退 `TREASURE_ROWS/COLS` 逐格点开读名字，整页没有就上滑到顶重来。模板当前页命中 1.00，不在当前页 <0.78。
+- 回归：新增 `tests/fixtures_st_map_yz50.png`、`fixtures_st_map_ld139.png`、3 张详情页金星夹具、`fixtures_confirm_warehouse.png`、`fixtures_treasure_page{1,2}.png`、`fixtures_treasure_equipped.png`，`test_star_tower.py` 25/25、`test_ghost_scope.py` 7 项、`test_nav_modal_and_shots.py` 4 项全通过。

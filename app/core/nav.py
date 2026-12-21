@@ -26,6 +26,12 @@ CLAIM_WORDS = ["一次领回", "一次领取", "全部领取", "领取全部",
                "领取奖励", "一键领取"]
 CLAIM_EXACT = {"一次领回", "一次领取", "全部领取", "领取全部",
                "领取奖励", "一键领取", "领取"}
+# ★ 2026-12-22：王国通行证领奖时弹出「所获得的自选宝箱已移动至仓库，请在仓库里确认」，
+#   居中弹窗没有 X，只有绿色「确认」按钮。旧逻辑反复点页面右上 X → 卡死 2 分钟+。
+CONFIRM_MODAL_WORDS = ("已移动至仓库", "请在仓库里确认", "仓库里确认",
+                       "自选宝箱已移动", "已移至仓库")
+CONFIRM_MODAL_BOX = [0.28, 0.52, 0.72, 0.84]
+CONFIRM_OK_WORDS = {"确认", "确定", "知道了", "好", "确认!"}
 
 
 def ocr_find(img, words, box=None):
@@ -64,6 +70,16 @@ def tap_continue(dev, img=None, fast=False):
     img = img if img is not None else dev.cap()
     if img is None:
         return False
+    # ★ 2026-12-22：无 X 的居中「确认」提示优先点掉（如通行证自选宝箱移至仓库）
+    hit, cbtn = _confirm_modal_scan(img)
+    if hit and cbtn:
+        key = "confirmmodal:" + hit[:12]
+        if not _stick(key, "cont"):
+            dev.log("确认提示「%s」→ 点「%s」@(%.3f,%.3f)"
+                    % (hit, cbtn["text"], cbtn["cx"], cbtn["cy"]))
+            dev.tap(cbtn["cx"], cbtn["cy"], "OCR:" + cbtn["text"])
+            dev.sleep(1.0)
+        return True
     rl = V.find_tpl(img, "reward_list.png", [0.10, 0.18, 0.45, 0.36], 0.80)
     if rl >= 0.80:
         # ★ 2026-12-05 用户要求：不允许盲点。奖励列表页也要先认出「点击继续/完成」
@@ -540,6 +556,8 @@ def close_any(dev, img, log=None):
     log = log or dev.log
     if not is_modal(img):
         return False
+    if dismiss_confirm_modal(dev, img, log):
+        return True
     if tap_close_x(dev, img, log):
         return True
     log("弹窗没有可用 X → 按返回键")
@@ -606,6 +624,52 @@ def dismiss_net_dialog(dev, img, log=None):
     return True
 
 
+def _confirm_modal_scan(img):
+    """居中「确认」提示弹窗（无 X）：返回 (提示原文, 确认按钮 item) 或 (None, None)。"""
+    if img is None:
+        return None, None
+    try:
+        if not is_modal(img):
+            return None, None
+    except Exception:
+        return None, None
+    try:
+        items = ocr.read_text(img, [0.10, 0.30, 0.90, 0.90], scale=0.8)
+    except Exception:
+        return None, None
+    hit = None
+    btn = None
+    for it in items:
+        t = re.sub(r"\s+", "", str(it.get("text") or ""))
+        if any(w in t for w in CONFIRM_MODAL_WORDS):
+            hit = t
+        if t in CONFIRM_OK_WORDS and 0.30 <= it["cx"] <= 0.70 \
+                and 0.55 <= it["cy"] <= 0.85:
+            btn = it
+    return hit, btn
+
+
+def confirm_modal_open(img):
+    hit, _btn = _confirm_modal_scan(img)
+    return hit is not None
+
+
+def dismiss_confirm_modal(dev, img, log=None):
+    """「自选宝箱已移动至仓库」这类无 X 居中提示 → 点绿色「确认」按钮（OCR 定位）。"""
+    hit, btn = _confirm_modal_scan(img)
+    if not hit:
+        return False
+    log = log or dev.log
+    if not btn:
+        log("确认提示「%s」，但没认出「确认」按钮 → 不盲点" % hit)
+        return False
+    log("确认提示「%s」→ 点「%s」@(%.3f,%.3f)"
+        % (hit, btn["text"], btn["cx"], btn["cy"]))
+    dev.tap(btn["cx"], btn["cy"], "OCR:" + btn["text"])
+    dev.sleep(1.0)
+    return True
+
+
 def buff_popup_open(img):
     """限时增益弹窗：顶部「限时」标题 + 增益条目关键词同时出现。"""
     try:
@@ -662,6 +726,9 @@ def settle_done(dev, rounds=4, log=None):
             acted = True
             continue
         if dismiss_net_dialog(dev, img, log):
+            acted = True
+            continue
+        if dismiss_confirm_modal(dev, img, log):
             acted = True
             continue
         if tap_story(dev, img, log):
@@ -1295,6 +1362,9 @@ def back_to_main(dev, max_tries=8, log=None):
             return True
         # 网络/服务器错误弹窗：先点「确认」关掉，再重新判断当前界面
         if dismiss_net_dialog(dev, img, log):
+            continue
+        # 无 X 的居中「确认」提示（自选宝箱移至仓库等）→ 点确认，别再点页面 X 空转
+        if dismiss_confirm_modal(dev, img, log):
             continue
         kd = kicked_dialog(img)
         if kd is not None:

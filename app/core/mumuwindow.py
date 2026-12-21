@@ -234,6 +234,15 @@ def set_visible(hwnd, visible):
             if user32.IsIconic(hwnd):
                 user32.ShowWindow(hwnd, SW_RESTORE)   # 最小化过必须先还原
             user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+            # ★ 2026-12-22：仅 SW_SHOWNOACTIVATE 时窗口仍压在管理器/面板下面，
+            #   用户切设备看不到窗口。置顶到普通窗口最上层（不抢键盘焦点）。
+            HWND_TOP = 0
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_SHOWWINDOW = 0x0040
+            user32.SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+                                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+            user32.BringWindowToTop(hwnd)
             _hidden.discard(hwnd)
         else:
             SW_HIDE = 0

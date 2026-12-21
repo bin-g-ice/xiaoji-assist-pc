@@ -140,9 +140,11 @@ def test_show_only_selected_touches_scope():
 def test_instance_hwnd_title_fallback():
     """MuMu 管理器读不到时，按实例名匹配窗口标题，别误报「实例没有窗口」。"""
     from app.core import mumusdk
-    old_wfs, old_info = mumusdk.window_for_serial, MW.instance_window_info
+    old_wfs, old_info, old_show = (mumusdk.window_for_serial,
+                                   MW.instance_window_info, mumusdk.show_window)
     try:
         mumusdk.window_for_serial = lambda serial, mgr=None, refresh=False: 0
+        mumusdk.show_window = lambda serial, **k: 0
         MW.instance_window_info = lambda: [(777, "饼干人2", 123), (888, "饼干人", 456)]
         fake = types.SimpleNamespace(
             cfg={},
@@ -152,8 +154,36 @@ def test_instance_hwnd_title_fallback():
         fake._selected.inst["name"] = "其它实例"
         assert MainWindow._instance_hwnd(fake) == 0
     finally:
-        mumusdk.window_for_serial, MW.instance_window_info = old_wfs, old_info
+        mumusdk.window_for_serial, MW.instance_window_info, mumusdk.show_window = (
+            old_wfs, old_info, old_show)
     print("PASS instance hwnd title fallback")
+
+
+def test_instance_hwnd_rejects_other_instance_and_uses_cli_show_window():
+    """★ 2026-12-22：切设备时「仅剩一个窗口」兜底不能再把饼干人当饼干人2；
+    标题不符时拒绝复用，改由 mumu-cli show_window 按实例索引唤出本实例窗口。"""
+    from app.core import mumusdk
+    old_wfs, old_info, old_show = (mumusdk.window_for_serial,
+                                   MW.instance_window_info, mumusdk.show_window)
+    logs = []
+    try:
+        # 饼干人2 被隐藏后窗口变成无标题工具窗，扫描里只剩「饼干人」这一个命名窗口
+        MW.instance_window_info = lambda: [(13044962, "饼干人", 1)]
+        mumusdk.window_for_serial = lambda serial, mgr=None, refresh=False: 13044962
+        calls = []
+        mumusdk.show_window = lambda serial, **k: (calls.append(serial), 462884)[1]
+        fake = types.SimpleNamespace(
+            cfg={},
+            detail_log=types.SimpleNamespace(appendPlainText=logs.append),
+            _selected=types.SimpleNamespace(
+                inst={"name": "饼干人2", "serial": "127.0.0.1:16416"}))
+        assert MainWindow._instance_hwnd(fake) == 462884
+        assert calls == ["127.0.0.1:16416"], calls
+        assert any("不符" in s for s in logs), logs
+    finally:
+        mumusdk.window_for_serial, MW.instance_window_info, mumusdk.show_window = (
+            old_wfs, old_info, old_show)
+    print("PASS instance hwnd rejects wrong window and uses cli show_window")
 
 
 def test_show_only_selected_missing_logs_diag():
@@ -226,6 +256,7 @@ if __name__ == "__main__":
     test_scope_hwnds()
     test_show_only_selected_touches_scope()
     test_instance_hwnd_title_fallback()
+    test_instance_hwnd_rejects_other_instance_and_uses_cli_show_window()
     test_show_only_selected_missing_logs_diag()
     test_toggle_ghost_off_autoselects_account()
     print("ALL PASS")

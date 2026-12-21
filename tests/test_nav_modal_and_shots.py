@@ -93,8 +93,41 @@ def test_mine_battle_empty_is_skip():
     print("PASS mine battle empty skip")
 
 
+def test_confirm_modal_without_x():
+    """★ 2026-12-22：通行证「自选宝箱已移动至仓库，请在仓库里确认」无 X 弹窗要点确认。"""
+    import cv2
+    import os
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "fixtures_confirm_warehouse.png")
+    img = cv2.imdecode(np.fromfile(p, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert img is not None
+    assert nav.is_modal(img)
+    hit, btn = nav._confirm_modal_scan(img)
+    assert hit and "仓库" in hit, hit
+    assert btn and btn["text"] in nav.CONFIRM_OK_WORDS, btn
+    assert 0.35 <= btn["cx"] <= 0.65 and 0.60 <= btn["cy"] <= 0.80, btn
+
+    class D:
+        def __init__(self):
+            self.logs = []
+            self.taps = []
+        def log(self, s):
+            self.logs.append(s)
+        def tap(self, x, y, src):
+            self.taps.append((x, y, src))
+        def sleep(self, s):
+            pass
+
+    d = D()
+    assert nav.dismiss_confirm_modal(d, img) is True
+    assert d.taps and abs(d.taps[0][0] - btn["cx"]) < 0.01, d.taps
+    assert any("确认" in s for s in d.logs), d.logs
+    print("PASS confirm modal without X")
+
+
 if __name__ == "__main__":
     test_modal_x_preferred()
     test_fail_shot_dedupe_by_image()
     test_mine_battle_empty_is_skip()
+    test_confirm_modal_without_x()
     print("ALL PASS")

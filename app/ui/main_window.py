@@ -3026,23 +3026,41 @@ class MainWindow(QMainWindow):
         inst = inst or (self._selected.inst if self._selected else None)
         if not inst:
             return 0
-        try:
-            hwnd = mumusdk.window_for_serial(
-                str(inst.get("serial") or ""),
-                self.cfg.get("mumu_manager") or None, refresh=True)
-            if hwnd:
-                return hwnd
-        except Exception:
-            pass
         name = str(inst.get("name") or "").strip()
+        serial = str(inst.get("serial") or "")
         try:
             rows = mumuwindow.instance_window_info()
         except Exception:
             rows = []
+        titles = {h: str(t or "").strip() for h, t, _p in rows}
+        hwnd = 0
+        try:
+            hwnd = mumusdk.window_for_serial(
+                serial, self.cfg.get("mumu_manager") or None, refresh=True)
+        except Exception:
+            pass
+        # ★ 2026-12-22：隐藏后的实例窗口变成无标题工具窗，"仅剩一个窗口"兜底
+        #   会把「饼干人」的窗口误当「饼干人2」→ 切换设备时根本切不出饼干人2。
+        #   必须标题与实例名严格相等（去掉空格）才认；「饼干人」≠「饼干人2」，
+        #   不能靠子串包含放行。不符则改走 mumu-cli show_window 按索引唤出。
+        if hwnd:
+            t = re.sub(r"\s+", "", titles.get(hwnd, ""))
+            want_t = re.sub(r"\s+", "", name)
+            if t and t != "MuMuNxDevice" and want_t and t != want_t:
+                self.detail_log.appendPlainText(
+                    "窗口句柄 %s 标题为「%s」，与当前实例「%s」不符 → 不复用，重新唤出"
+                    % (hwnd, t, name))
+                hwnd = 0
+        if hwnd:
+            return hwnd
         for h, title, _pid in rows:
             if name and str(title or "").strip() == name:
                 return h
-        return 0
+        # 按实例索引让 MuMu 管理器唤出该实例自己的窗口，再重新解析句柄
+        try:
+            return mumusdk.show_window(serial, log=lambda s: self.detail_log.appendPlainText(s))
+        except Exception:
+            return 0
 
     def _show_only_selected(self):
         """只显示当前选中实例的窗口，其它「连接上的」实例保持隐身（没连接的实例不动）。"""

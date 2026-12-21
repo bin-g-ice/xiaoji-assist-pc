@@ -533,6 +533,39 @@ def window_for_serial(serial, install=None, refresh=False):
     return hwnd
 
 
+def show_window(serial, install=None, log=None):
+    """按实例索引唤出该实例窗口（mumu-cli control -v N show_window）。
+
+    ★ 2026-12-22：实例被隐藏后 MuMu 会把它的窗口变成无标题 WS_EX_TOOLWINDOW，
+      EnumWindows 按实例名找不到；而 window_for_serial 的「仅剩一个窗口」兜底
+      会把别的实例窗口误当成目标（切到饼干人2却显示饼干人）。
+      CLI 的 show_window 能按索引准确唤出窗口，再重新解析 hwnd。
+    返回 hwnd（0=没唤出）。
+    """
+    log = log or (lambda m: None)
+    install = install or find_install()
+    if not install:
+        return 0
+    idx = index_for_serial(serial, install)
+    if idx is None:
+        log("找不到 %s 对应的 MuMu 实例索引，无法唤出窗口" % serial)
+        return 0
+    ok = _control(install, idx, "show_window", timeout=20)
+    _wnd_cache.pop((install, str(serial)), None)
+    hwnd = 0
+    for _ in range(5):
+        hwnd = _window_for_index(install, idx) or window_for_serial(
+            serial, install, refresh=True)
+        if hwnd:
+            break
+        time.sleep(0.8)
+    if hwnd:
+        log("已通过 MuMu 管理器唤出实例 %d 窗口" % idx)
+    elif not ok:
+        log("MuMu show_window 命令失败（实例 %d）" % idx)
+    return hwnd
+
+
 def _get_cap(install, index):
     global _err
     key = (install, index)
