@@ -679,6 +679,7 @@ class MainWindow(QMainWindow):
         self._preview_busy = False
         self._preview_serial = None
         self._preview_retry_at = 0.0
+        self._preview_reconnect_at = 0.0
         self._preview_signals = _PreviewSignals()
         self._preview_signals.got.connect(self._on_preview)
         self._solo_stopping = False          # 单项停止收尾中，防连点重复 join
@@ -2780,12 +2781,14 @@ class MainWindow(QMainWindow):
 
     def _wait_connect(self, runner):
         connected = False
-        ghost = bool(settings.get("ghost_window", True))
         s0 = str(runner.dev.serial or "")
         if s0:
             self._ghost_connecting.add(s0)
         try:
             for i in range(150):          # 30 秒内每 0.2 秒隐藏一次，窗口几乎不会露脸
+                # ★ 2026-12-21：开关必须在这一轮里读。旧代码在线程启动时读一次
+                #   就固定住，用户在这 30 秒里关掉隐身，窗口还是被反复藏回去。
+                ghost = bool(settings.get("ghost_window", True))
                 if ghost:
                     cur = str(runner.dev.serial or "")
                     if cur:
@@ -2907,12 +2910,43 @@ class MainWindow(QMainWindow):
         if qimg is None:
             self._preview_retry_at = time.time() + 3.0
             if self._selected:
-                self.preview.setText("模拟器未连接\n点「连接」会自动启动该实例，或在「模拟器实例」里启动")
+                inst = self._selected.inst
+                runner = self.runners.get(inst.get("id"))
+                try:
+                    online = bool(runner and runner.dev.adb.online())
+                except Exception:
+                    online = False
+                if online:
+                    # ADB 在线但截图失败：别再说「未连接」，用户看到会以为模拟器掉了
+                    self.preview.setText("ADB 已连接，画面截取失败，正在重试…")
+                    return
+                serial = str(inst.get("serial") or "-")
+                self.preview.setText("模拟器未连接（%s）\n点「连接」会自动启动该实例，或在「模拟器实例」里启动"
+                                     % serial)
+                if runner is not None and time.time() >= self._preview_reconnect_at:
+                    self._preview_reconnect_at = time.time() + 10.0
+                    threading.Thread(target=self._preview_reconnect,
+                                     args=(runner,), daemon=True).start()
             return
         if not self._selected or self._selected.inst.get("serial") != self._preview_serial:
             return
         pm = QPixmap.fromImage(qimg)
         self.preview.set_frame(pm)
+
+    def _preview_reconnect(self, runner):
+        """面板预览发现离线时，先补一次 adb connect（最多 10 秒一次，不刷屏）。"""
+        try:
+            serial, _idx = mumusdk.resolve_serial(
+                runner.dev.serial, runner.name, log=runner.log)
+            if serial and serial != runner.dev.serial:
+                runner.dev.set_serial(serial)
+            if runner.dev.adb.connect(tries=3, wait=1.0):
+                self._preview_retry_at = 0.0
+                self._auto_msg("面板：%s 已重新连上" % serial)
+            else:
+                self._auto_msg("面板：%s 仍连不上，请检查实例端口或手动点「连接」" % serial)
+        except Exception as e:
+            self._auto_msg("面板重连失败：%s" % e)
 
     def _preview_dev(self):
         if not self._selected:
@@ -2983,17 +3017,32 @@ class MainWindow(QMainWindow):
 
     # ---------------- 隐身窗口 ----------------
     def _instance_hwnd(self, inst=None):
-        """当前（或指定）实例的 MuMu 主窗口句柄；拿不到返回 0。"""
+        """当前（或指定）实例的 MuMu 主窗口句柄；拿不到返回 0。
+
+        ★ 2026-12-21：MuMu 管理器 DLL 有时读不到实例信息（尤其管理器没开），
+          只靠 serial 反查会返回 0，于是面板误报「这个实例还没有窗口」。
+          这里加实例名→窗口标题兜底；标题对不上再退回单窗口场景。
+        """
         inst = inst or (self._selected.inst if self._selected else None)
         if not inst:
             return 0
-        serial = str(inst.get("serial") or "")
-        if not serial:
-            return 0
         try:
-            return mumusdk.window_for_serial(serial, self.cfg.get("mumu_manager") or None)
+            hwnd = mumusdk.window_for_serial(
+                str(inst.get("serial") or ""),
+                self.cfg.get("mumu_manager") or None, refresh=True)
+            if hwnd:
+                return hwnd
         except Exception:
-            return 0
+            pass
+        name = str(inst.get("name") or "").strip()
+        try:
+            rows = mumuwindow.instance_window_info()
+        except Exception:
+            rows = []
+        for h, title, _pid in rows:
+            if name and str(title or "").strip() == name:
+                return h
+        return 0
 
     def _show_only_selected(self):
         """只显示当前选中实例的窗口，其它「连接上的」实例保持隐身（没连接的实例不动）。"""
@@ -3003,8 +3052,23 @@ class MainWindow(QMainWindow):
             if h != hwnd and h in scope:
                 mumuwindow.set_visible(h, False)
         if hwnd:
-            mumuwindow.set_visible(hwnd, True)
-            return True
+            ok = mumuwindow.set_visible(hwnd, True)
+            if ok:
+                return True
+        # 给出可排查的现场：账号名 / serial / 实际扫到的窗口标题 / 隐身范围
+        inst = self._selected.inst if self._selected else None
+        rows = mumuwindow.instance_window_info()
+        titles = "/".join(str(t) for _h, t, _p in rows) or "无"
+        try:
+            runner = self.runners.get(inst.get("id")) if inst else None
+            online = bool(runner and runner.dev.adb.online())
+        except Exception:
+            online = False
+        self.detail_log.appendPlainText(
+            "没有找到实例窗口：账号=%s serial=%s adb在线=%s 当前MuMu窗口=[%s] 隐身范围=%d个"
+            % (str((inst or {}).get("name") or "-"),
+               str((inst or {}).get("serial") or "-"),
+               "是" if online else "否", titles, len(scope)))
         return False
 
     def _apply_ghost(self):
@@ -3023,15 +3087,33 @@ class MainWindow(QMainWindow):
 
     def _toggle_ghost(self, on):
         """开 = 全部隐身；关 = 只显示当前选中的那个实例窗口。"""
+        merged = settings.load()
+        merged["ghost_window"] = bool(on)
+        settings.save(merged)
         if not on and not self._selected:
-            self.detail_log.appendPlainText("请先在左边选中一个账号，再显示它的窗口")
+            # 用户没点账号也想「显示窗口」：自动挑第一个在线实例，别把开关弹回去
+            cards = list(getattr(self, "cards", []) or [])
+            pick = None
+            for card in cards:
+                try:
+                    runner = self.runners.get(str(card.inst.get("id") or ""))
+                    if runner is not None and runner.dev.adb.online():
+                        pick = card
+                        break
+                except Exception:
+                    pass
+            pick = pick or (cards[0] if cards else None)
+            if pick is not None:
+                self._select_card(pick)
+                self.detail_log.appendPlainText(
+                    "未选中账号 → 已自动选中「%s」并显示它的窗口"
+                    % (pick.inst.get("name") or pick.inst.get("serial")))
+        if not on and not self._selected:
+            self.detail_log.appendPlainText("还没有添加实例，先把模拟器账号加进来")
             self.btn_ghost.blockSignals(True)
             self.btn_ghost.setChecked(True)
             self.btn_ghost.blockSignals(False)
             return
-        merged = settings.load()
-        merged["ghost_window"] = bool(on)
-        settings.save(merged)
         self.btn_ghost.setText("隐身窗口 · 开" if on else "隐身窗口 · 关")
         if on:
             n = mumuwindow.hide_mumu_windows()

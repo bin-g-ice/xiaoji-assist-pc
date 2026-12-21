@@ -12,13 +12,34 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 import PyInstaller.__main__
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 PARENT = os.path.dirname(BASE)
-OBF_ROOT = os.path.join(PARENT, "_obf_build")
+# 允许用 XJ_OBF_ROOT 把混淆缓存放到独立目录，避免污染 D:\小鸡辅助 根目录
+OBF_ROOT = os.path.abspath(os.environ.get("XJ_OBF_ROOT", "").strip()
+                           or os.path.join(PARENT, "_obf_build"))
 PYARMOR = os.path.join(BASE, ".venv", "Scripts", "pyarmor.exe")
+
+
+def _retire_old_obf():
+    """旧混淆树只移不删：既避免安全删除拦截，也留作排错回退。"""
+    if not os.path.isdir(OBF_ROOT):
+        return
+    archive = os.path.join(PARENT, "_开发归档", "混淆缓存")
+    os.makedirs(archive, exist_ok=True)
+    stamp = time.strftime("%Y%m%d%H%M%S")
+    dst = os.path.join(archive, "%s_%s" % (os.path.basename(OBF_ROOT), stamp))
+    try:
+        shutil.move(OBF_ROOT, dst)
+        print("[build] 旧混淆目录已归档 → %s" % dst, flush=True)
+    except Exception as e:
+        # 跨盘或占用导致移动失败时，退回到改名，仍不执行批量删除
+        fallback = OBF_ROOT + "_prev_" + stamp
+        shutil.move(OBF_ROOT, fallback)
+        print("[build] 旧混淆目录改名 → %s (%s)" % (fallback, e), flush=True)
 
 
 def _run(cmd, cwd=BASE):
@@ -61,8 +82,7 @@ def _hidden_imports(files):
 
 def obfuscate_sources():
     """逐文件混淆：PyArmor 试用版不支持一次递归整个包，只能共享 runtime 逐个来。"""
-    if os.path.isdir(OBF_ROOT):
-        shutil.rmtree(OBF_ROOT)
+    _retire_old_obf()
     os.makedirs(OBF_ROOT)
 
     # 只生成一次运行时，后续所有脚本共用，避免每个文件带一套 runtime。

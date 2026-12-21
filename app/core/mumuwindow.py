@@ -129,13 +129,17 @@ def _show(hwnds):
     import ctypes
     user32 = ctypes.windll.user32
     SW_SHOWNOACTIVATE = 4
+    SW_RESTORE = 9
     n = 0
     for hwnd in list(hwnds):
         try:
             if not user32.IsWindow(hwnd):
                 _hidden.discard(hwnd)
                 continue
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, SW_RESTORE)
             user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)   # 显示但不抢焦点
+            _hidden.discard(hwnd)
             n += 1
         except Exception:
             pass
@@ -210,18 +214,30 @@ def instance_windows():
 
 
 def set_visible(hwnd, visible):
-    """显示/隐藏指定窗口（面板按「当前选中实例」操作时用）。"""
+    """显示/隐藏指定窗口（面板按「当前选中实例」操作时用）。
+
+    ★ 2026-12-21：MuMu 被最小化后 SW_SHOWNOACTIVATE 只会保持最小化，
+      面板点「显示」看起来没反应。这里先 SW_RESTORE 再显示；显示后把句柄
+      从 _hidden 里摘掉，避免后台线程再按旧记录把它藏回去。
+    """
     if os.name != "nt" or not hwnd:
         return False
     try:
         import ctypes
         user32 = ctypes.windll.user32
         if not user32.IsWindow(hwnd):
+            _hidden.discard(hwnd)
             return False
         if visible:
-            user32.ShowWindow(hwnd, 4)     # SW_SHOWNOACTIVATE：显示但不抢焦点
+            SW_RESTORE = 9
+            SW_SHOWNOACTIVATE = 4
+            if user32.IsIconic(hwnd):
+                user32.ShowWindow(hwnd, SW_RESTORE)   # 最小化过必须先还原
+            user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+            _hidden.discard(hwnd)
         else:
-            user32.ShowWindow(hwnd, 0)     # SW_HIDE
+            SW_HIDE = 0
+            user32.ShowWindow(hwnd, SW_HIDE)
             _hidden.add(hwnd)
         return True
     except Exception:

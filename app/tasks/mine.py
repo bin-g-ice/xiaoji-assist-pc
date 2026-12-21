@@ -576,8 +576,8 @@ class MineTask(Task):
                 log("矿山战斗入口 → OCR「%s」" % hit["text"])
                 dev.tap(hit["cx"], hit["cy"], "OCR:" + hit["text"])
             else:
-                log("没认出「矿山战斗」入口（模板/OCR 都没中）→ 不点，跳过战斗")
-                return "fail"
+                log("没认出「矿山战斗」入口（模板/OCR 都没中）→ 不点，跳过战斗（正常空状态）")
+                return "skip"
         dev.sleep(2.0)
 
         opened = False
@@ -593,6 +593,12 @@ class MineTask(Task):
                 break
             dev.sleep(0.9)
         if not opened:
+            # 点了入口但没面板：实测多数是「没有战斗卡」的 toast 一闪而过，
+            # 画面仍停在矿山主界面。这是正常空状态，不必存失败截图。
+            last = dev.cap()
+            if last is not None and self._in_mine(last):
+                log("矿山战斗入口点了没开面板，仍在矿山主界面 → 跳过战斗（无卡）")
+                return "skip"
             log("没进到矿山战斗面板")
             return "fail"
 
@@ -1003,6 +1009,14 @@ class MineTask(Task):
         im = dev.cap()
         if im is None:
             return
+        # 强化后可能先弹「点击完成」结算页（实测 04:17 就卡在这里，
+        # 旧代码认不出 X 直接按返回，还刷了一张失败图）。先把结算点掉。
+        if nav.tap_continue(dev, im):
+            dev.log("强化矿车上盖着结算层 → 先点「点击完成」")
+            dev.sleep(1.0)
+            im = dev.cap()
+            if im is None:
+                return
         if not self._cart_dialog_open(im):
             return
         p = V.find_tpl_pos(im, "btn_close_x.png", [0.72, 0.10, 0.84, 0.22], 0.70)
@@ -1090,7 +1104,11 @@ class MineTask(Task):
             dev.sleep(0.8)
         cim = dev.cap()
         if cim is not None:
-            xp = V.find_tpl_pos(cim, "btn_close_x.png", [0.94, 0.01, 1.0, 0.13], 0.70)
+            if nav.tap_continue(dev, cim):
+                log("矿车管理上盖着结算层 → 先点「点击完成」")
+                dev.sleep(1.0)
+                cim = dev.cap()
+            xp = V.find_tpl_pos(cim, "btn_close_x.png", [0.94, 0.01, 1.0, 0.13], 0.70) if cim is not None else {"score": 0}
             if xp["score"] >= 0.70:
                 dev.tap(xp["cx"], xp["cy"], "模板:关闭矿车管理")
             else:
@@ -1490,6 +1508,8 @@ class MineTask(Task):
         br = self._run_battle(dev)
         if br == "fail":
             dev.save_fail_shot("mine_battle")
+        elif br == "skip":
+            log("矿山战斗跳过（空状态，不算失败）")
         dev.sleep(0.8)
         # 战斗面板没关干净就做解冻会卡死：先确认回矿山主界面
         self._ensure_mine_main(dev, 3)

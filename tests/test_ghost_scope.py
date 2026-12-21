@@ -137,8 +137,95 @@ def test_show_only_selected_touches_scope():
     print("PASS show_only_selected scope")
 
 
+def test_instance_hwnd_title_fallback():
+    """MuMu 管理器读不到时，按实例名匹配窗口标题，别误报「实例没有窗口」。"""
+    from app.core import mumusdk
+    old_wfs, old_info = mumusdk.window_for_serial, MW.instance_window_info
+    try:
+        mumusdk.window_for_serial = lambda serial, mgr=None, refresh=False: 0
+        MW.instance_window_info = lambda: [(777, "饼干人2", 123), (888, "饼干人", 456)]
+        fake = types.SimpleNamespace(
+            cfg={},
+            _selected=types.SimpleNamespace(
+                inst={"name": "饼干人2", "serial": "127.0.0.1:16416"}))
+        assert MainWindow._instance_hwnd(fake) == 777
+        fake._selected.inst["name"] = "其它实例"
+        assert MainWindow._instance_hwnd(fake) == 0
+    finally:
+        mumusdk.window_for_serial, MW.instance_window_info = old_wfs, old_info
+    print("PASS instance hwnd title fallback")
+
+
+def test_show_only_selected_missing_logs_diag():
+    """拿不到窗口时给出 serial / adb 在线状态 / 扫到的标题，别只说「未启动」。"""
+    old_wins, old_set = MW.instance_windows, MW.set_visible
+    MW.instance_windows = lambda: [101]
+    MW.set_visible = lambda h, v: True
+    logs = []
+    try:
+        fake = types.SimpleNamespace(
+            _instance_hwnd=lambda: 0,
+            _ghost_scope_hwnds=lambda: {101},
+            detail_log=types.SimpleNamespace(appendPlainText=logs.append),
+            runners={"a": _FakeRunner("127.0.0.1:16416", True)},
+            _selected=types.SimpleNamespace(
+                inst={"id": "a", "name": "饼干人2", "serial": "127.0.0.1:16416"}),
+        )
+        old_info = MW.instance_window_info
+        MW.instance_window_info = lambda: [(101, "饼干人2", 1)]
+        assert MainWindow._show_only_selected(fake) is False
+        line = logs[-1]
+        assert "饼干人2" in line and "127.0.0.1:16416" in line and "adb在线=是" in line, line
+        MW.instance_window_info = old_info
+    finally:
+        MW.instance_windows, MW.set_visible = old_wins, old_set
+    print("PASS show_only_selected diagnostics")
+
+
+def test_toggle_ghost_off_autoselects_account():
+    """没选中账号时按「显示」应自动挑一个在线实例，而不是把开关弹回去。"""
+    import app.ui.main_window as MWMod
+    old_load, old_save = MWMod.settings.load, MWMod.settings.save
+    MWMod.settings.load = lambda: {}
+    MWMod.settings.save = lambda d: None
+    logs = []
+
+    class _Btn:
+        checked = False   # QPushButton 已经在 toggled(False) 里变成未选中
+
+        def setText(self, s):
+            pass
+
+        def blockSignals(self, b):
+            pass
+
+        def setChecked(self, b):
+            self.checked = b
+
+    card = types.SimpleNamespace(inst={"id": "a", "name": "饼干人2"})
+    runner = _FakeRunner("127.0.0.1:16416", True)
+    fake = types.SimpleNamespace(
+        cards=[card], runners={"a": runner}, _selected=None,
+        btn_ghost=_Btn(),
+        detail_log=types.SimpleNamespace(appendPlainText=logs.append),
+    )
+    fake._select_card = lambda c: setattr(fake, "_selected", c)
+    fake._show_only_selected = lambda: True
+    try:
+        MainWindow._toggle_ghost(fake, False)
+        assert fake._selected is card, logs
+        assert any("自动选中" in s for s in logs), logs
+        assert not fake.btn_ghost.checked
+    finally:
+        MWMod.settings.load, MWMod.settings.save = old_load, old_save
+    print("PASS ghost off autoselect")
+
+
 if __name__ == "__main__":
     test_mumuwindow_scope()
     test_scope_hwnds()
     test_show_only_selected_touches_scope()
+    test_instance_hwnd_title_fallback()
+    test_show_only_selected_missing_logs_diag()
+    test_toggle_ghost_off_autoselects_account()
     print("ALL PASS")

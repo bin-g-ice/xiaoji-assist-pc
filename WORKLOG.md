@@ -95,3 +95,52 @@
 - **有固定阵容的关卡不套用推荐共鸣**：`_enter_level` 里 `_auto_setup_lineup` 成功后直接跳过 `_apply_synergy`；
   只有没有固定打法的层才套用「推荐」。
 - 实机验证（16416 饼干人2）：从下往上选中 雪原药草师塔65层（金星1/暗星0）→ 3 宝物一次装好 → 5 饼干配齐 → 开战 → 结算「离开」全流程跑通。
+
+### 11. 隐身窗口显示/连接误报 + 失败截图降噪（2026-12-21，v1.5.40）
+- 用户反馈：点「显示」后模拟器窗口出不来；面板预览偶尔显示「模拟器未连接」，但 adb devices 明明在线。
+- 根因与修正：
+  1. `_wait_connect` 在线程启动时把 `ghost_window` 读成局部变量，30 秒内每 0.2 秒	continue 藏窗口；
+     用户中途关掉隐身也被藏回去。改成**每轮重新读设置**，开关立刻生效。
+  2. `window_for_serial` 依赖 MuMu 管理器信息且有 5 秒缓存，管理器 DLL 读不到时返回 0，
+     `_show_only_selected` 误报「实例还没有窗口」。改成 `refresh=True` + **实例名→窗口标题**兜底；
+     仍拿不到时日志写出账号/serial/adb在线/扫到的标题/隐身范围，便于定位。
+  3. MuMu 最小化后 `SW_SHOWNOACTIVATE` 不会还原窗口，面板「显示」看似没反应；
+     `mumuwindow.set_visible` / `_show` 先 `IsIconic → SW_RESTORE`，显示后从 `_hidden` 摘除。
+  4. 没选中账号时点「显示」不再把开关弹回「开」：自动选一个 adb 在线实例（没有就选第一个）。
+  5. 预览截图失败不再一律写「模拟器未连接」：先 `adb.online()` 判断，在线时写
+     「ADB 已连接，画面截取失败，正在重试」；离线时限频补一次 `adb connect`（10 秒一次）。
+- 失败截图降噪（同批 6 张里 4 张其实是同一个弹窗）：
+  1. `nav.find_x` 新增 `MODAL_X_BOX=[0.62,0.02,0.84,0.17]`：居中弹窗（如「宠爱黑糖特殊配料自选宝箱」）
+     自己的蓝圈 X 模板分 0.93，页面 X 只有 0.85；`back_to_main` 优先点弹窗 X，
+     糖果擂台赛/实证战场/裂隙守护者不再被同一个弹窗卡住各存一张失败图。
+  2. `Device.save_fail_shot` 加画面指纹去重：同一帧 10 分钟内跨 tag 只存一张（日志仍逐条留）。
+  3. 矿山战斗点入口后没面板、但画面仍在矿山主界面 = 无战斗卡的正常空状态 → 返回 skip，
+     不再每轮刷 `mine_battle_*.png`；强化矿车上盖着「点击完成」结算层时先点结算再找 X。
+- 回归：`tests/test_ghost_scope.py` 6 项、`tests/test_nav_modal_and_shots.py` 3 项全通过；全套测试通过。
+
+### 12. 星星塔饼干全名纠正（2026-12-21 晚，v1.5.41）
+- 用户纠正打法表里的两个名字错了：
+  - 月遮塔13层 `恶魔饼干` → **`淘气饼干`**
+  - 雷电偃月刀塔 31/55/93/128/158/194 层 `薄荷饼干` → 全名 **`薄荷巧克力饼干`**
+- 只改 `LINEUP` 里的名字本身，不动 `COOKIE_ALIAS`（用户明确只要改这一处）。
+- 今天实机日志里 16448 的月遮13层三次没搜到「恶魔饼干」、93层没搜到「薄荷饼干」，
+  导致 4 人队开战、同层重复刷；修正后应能配齐 5 人。
+- 回归：`tests/test_star_tower.py` 22/22 PASS。
+
+### 13. 定时重启失败卡死修复（2026-12-22 凌晨，v1.5.42）
+- 现象：02:33:50 起每 2 分钟报「已连续运行 4.0 小时 → 定时重启」「找不到 MuMu 安装目录，无法重启模拟器」「定时重启失败 → 2 分钟后再试」，实例状态停在「定时重启模拟器」，任务全卡住。
+- 根因 1：本机 MuMu 装在 `D:/MuMu Player 12`，旧候选列表没有；注册表无对应键，`_from_process()` 又不认 MuMuNxMain.exe → `find_install()` 返回空。
+  修复：候选加 `D:/MuMu Player 12` 等常见路径；`_from_process()` 认 mumunxmain/mumuremoteservice/mumunxservice；新增 `_from_drives()` 扫各盘根目录兜底。实机验证 `find_install()` 现在返回 `D:/MuMu Player 12`。
+- 根因 2：重启失败后无上限重试，每次 `_sleep_break(120)` + `continue`，实例永远出不去这个分支。
+  修复：抽成 `InstanceRunner._scheduled_restart()`，失败最多 3 次（第 2 次日志带「第 N/3 次」），第 3 次仍失败就记「放弃本轮，继续跑任务（1 小时后再试）」、状态恢复「运行中」、把 `_boot_at` 推到 1 小时后，任务循环继续；成功则清零计数。
+- 回归：`tests/test_scheduled_restart.py` 4 项全通过。
+
+### 14. D:\小鸡辅助 目录整理与构建防堆积（2026-12-22 凌晨）
+- 现象：`D:\小鸡辅助` 顶层 148 个文件（146 个下划线临时文件）、32 个 `_obf*`、4 个 `dist_*`、3 个 `installer_*_out`、`_build_new` 6.2G、`_backup` 2.3G，运行文件和开发产物混在一起。
+- 新增 `tools/tidy_dev.py`（用户选「全量归档」）：只移动不删除，可重复运行，目标重名自动加时间戳；`KEEP` 保护 `小鸡辅助.exe`/`_internal`/`data`/`installed.txt`/`调试`/源码与文档目录。
+  - 归档 248 项到 `_开发归档/{日志,截图,脚本,构建产物,旧版本,混淆缓存,仓库旧产物}`，清单 `_开发归档\整理清单.txt`，无 SKIP。
+  - 顶层收敛到 12 项：运行时 4 项 + 源码/文档 7 项 + `_开发归档`。
+  - 版本从 `app/version.py` 读取，不写死；重复运行且已存在清单时不覆盖历史记录，追加写入；新增 `dist_*`/`installer_*`/`_build_*` 前缀自动归档。
+- `build_exe.py` 优化：`shutil.rmtree(OBF_ROOT)` 改为 `_retire_old_obf()` 只归档/改名不删除，避免 PyArmor 旧目录触发安全删除拦截；支持 `XJ_OBF_ROOT` 自定义混淆缓存目录。
+- `.gitignore` 补 `/_obf_*/`、`/_build_*/`、`/pyarmor.bug.log`、`/tools/_tmp_*.py`、`/tools/_ui_shot*.png`、`/installer/_test_result*.txt`、`/installer/_verify*.txt`。
+- 回归：12 个测试脚本全部 rc=0；`tools/tidy_dev.py` 二次运行幂等（移动 0 项，保留原清单）。

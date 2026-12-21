@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """设备上下文：截图缓存 / 点击（带轻量证据门禁）/ 失败截图 / 日志。"""
+import hashlib
 import os
 import re
 import shutil
@@ -55,6 +56,7 @@ class Device:
         self._frame_at = 0.0
         self._claim = None          # (nx, ny, src, ts)
         self._shot_at = {}
+        self._shot_hash_at = {}     # 同一画面用不同 tag 重复存图 → 只留第一张
         self.strict_tap = False     # True 时无证据固定点直接拒绝
         self.use_sdk = True         # MuMu 共享内存截图优先（快 ~10 倍），失败回退 adb
         self.step_shots = False     # 开发者模式「每步截图」开关（由 UI 同步）
@@ -263,8 +265,25 @@ class Device:
         return None
 
     # ---------------- 失败截图 ----------------
+    @staticmethod
+    def _fail_img_hash(im):
+        """缩略灰度指纹：同一帧被多个标签/多轮重试存图时只算一张。"""
+        try:
+            small = cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), (32, 18),
+                               interpolation=cv2.INTER_AREA)
+            return hashlib.blake2s(np.ascontiguousarray(small).tobytes(),
+                                   digest_size=8).hexdigest()
+        except Exception:
+            return ""
+
     def save_fail_shot(self, tag, img=None):
-        """现场截图：同 tag 5 分钟最多一张；每设备最多 300 张且只保留最近 3 天。"""
+        """现场截图：同 tag 5 分钟最多一张；同一画面跨 tag 10 分钟也只留一张。
+
+        ★ 2026-12-21：一批失败里 rg_unknown / task_rift_guardian / task_yanshi /
+          task_candy_arena 其实是同一个「自选宝箱」弹窗，四张图完全重复；
+          mine_prospect_loop / mine_prospect 也是同一帧。这里按画面指纹去重，
+          失败日志仍逐条保留，证据只存最早那一张。
+        """
         now = time.time()
         if now - self._shot_at.get(tag, 0) < 300:
             return None
@@ -272,6 +291,10 @@ class Device:
         if im is None:
             im = self.cap()
         if im is None:
+            return None
+        fp = self._fail_img_hash(im)
+        if fp and now - self._shot_hash_at.get(fp, 0) < 600:
+            self.log("失败截图与上一张画面相同（%s）→ 跳过重复保存" % tag)
             return None
         # ★ 2026-12-14 白雾/切屏过场帧整屏接近纯白：不是识别失败，存了只会刷屏。
         try:
@@ -286,6 +309,11 @@ class Device:
         path = os.path.join(d, "%s_%s.png" % (tag, time.strftime("%Y%m%d_%H%M%S")))
         try:
             imwrite_unicode(path, im)
+            if fp:
+                self._shot_hash_at[fp] = now
+                if len(self._shot_hash_at) > 500:
+                    self._shot_hash_at = {
+                        k: v for k, v in self._shot_hash_at.items() if now - v < 600}
             # 3 天以外的旧图直接删（文件名末尾固定 YYYYMMDD_HHMMSS）
             cutoff = now - 3 * 86400
             files = []

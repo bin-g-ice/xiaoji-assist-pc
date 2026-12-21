@@ -159,6 +159,11 @@ def test_lineup_all_towers_and_yz200_special():
     assert t._tower_key("雪原药师塔") == "雪原药草师塔"
     assert t._lineup_cookies("雷电偃月刀塔", 200, 0)[1] == "洋菜"
     assert st.COOKIE_ALIAS["洋菜"] == "洋菜饼干"
+    # 2026-12-21 用户纠正：恶魔饼干→淘气饼干；薄荷饼干→全名薄荷巧克力饼干
+    assert st.LINEUP["月遮塔"][13][2] == "淘气饼干"
+    assert "恶魔饼干" not in str(st.LINEUP) and "薄荷饼干" not in str(st.LINEUP)
+    assert all("薄荷巧克力饼干" in line for fl, line in st.LINEUP["雷电偃月刀塔"].items()
+               if fl in (31, 55, 93, 128, 158, 194))
     # 月遮塔200 未满 → 需两场（第一场阵容1、第二场阵容2）；满星只是刷200 → 单场
     assert t._is_yz200_special({"tower": "月遮塔", "floor": 200, "state": "open"}, 0) is True
     assert t._is_yz200_special({"tower": "月遮塔", "floor": 200, "state": "full"}, 0) is False

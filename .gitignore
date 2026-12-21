@@ -70,6 +70,13 @@ Thumbs.db
 
 # ---- 本地构建/增量测试产物 ----
 /release/delta_test/
+/_obf_*/
+/_build_*/
+/pyarmor.bug.log
+/tools/_tmp_*.py
+/tools/_ui_shot*.png
+/installer/_test_result*.txt
+/installer/_verify*.txt
 
 # ---- 随程序分发的 adb（不是构建产物，必须入库）----
 !/adb/adb.exe

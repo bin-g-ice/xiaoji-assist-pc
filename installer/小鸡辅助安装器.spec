@@ -2,10 +2,10 @@
 
 
 a = Analysis(
-    ['D:/自动化设计/07-饼干人王国/小鸡辅助-PC/installer/installer_main.py'],
+    ['D:/小鸡辅助/小鸡辅助-PC/installer/installer_main.py'],
     pathex=[],
     binaries=[],
-    datas=[('D:/自动化设计/07-饼干人王国/小鸡辅助-PC/installer/payload', 'payload'), ('D:/自动化设计/07-饼干人王国/小鸡辅助-PC/installer/app.ico', '.'), ('D:/自动化设计/07-饼干人王国/小鸡辅助-PC/installer/assets', 'assets')],
+    datas=[('D:/小鸡辅助/小鸡辅助-PC/installer/payload', 'payload'), ('D:/小鸡辅助/小鸡辅助-PC/installer/app.ico', '.'), ('D:/小鸡辅助/小鸡辅助-PC/installer/assets', 'assets')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},
@@ -36,5 +36,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     uac_admin=True,
-    icon=['D:/自动化设计/07-饼干人王国/小鸡辅助-PC/installer/app.ico'],
+    icon=['D:/小鸡辅助/小鸡辅助-PC/installer/app.ico'],
 )

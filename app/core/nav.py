@@ -9,6 +9,10 @@ from . import ocr, vision as V
 
 EXIT_DLG_BOX = [0.38, 0.44, 0.62, 0.62]
 X_BOX = [0.855, 0.008, 1.0, 0.140]
+# 居中弹窗自己的 X 在弹窗右上角（如「宠爱黑糖特殊配料自选宝箱」@0.763,0.094），
+# 和页面右上角 X 不是一个：2026-12-21 三个任务同时卡在这个弹窗上，
+# 旧逻辑只点页面 X，弹窗一直不关，回不到主界面。
+MODAL_X_BOX = [0.62, 0.02, 0.84, 0.17]
 PLAZA_BOX = [0.0, 0.0, 0.22, 0.12]
 TAP_BAND = [0.10, 0.45, 0.90, 1.00]
 TAP_TPLS = ["tap_continue.png", "tap_done.png"]
@@ -405,6 +409,13 @@ def side_menu_open(img):
 
 def find_x(img):
     p = V.find_tpl_pos(img, "btn_close_x.png", X_BOX, 0.74)
+    # 居中弹窗优先关弹窗自己的 X：实测该 X 模板分 0.93，页面 X 只有 0.85，
+    # 先点页面 X 会在活动页原地打转，弹窗永远不消失。
+    if is_modal(img):
+        inner = V.find_tpl_pos(img, "btn_close_x.png", MODAL_X_BOX, 0.74)
+        if inner.get("score", 0) >= 0.74 and inner["score"] >= p.get("score", 0) - 0.02:
+            inner["src"] = "modalX"
+            return inner
     if p["score"] >= 0.74:
         return p
     # 主界面「更多」菜单展开时，右上角蓝块是菜单图标不是 X：绝不点它

@@ -37,6 +37,12 @@ _DLL_REL = (
 )
 
 _INSTALL_CANDIDATES = (
+    # 2026-12-22 实机：这台机器装在 D:\MuMu Player 12，旧列表没有 → 定时重启一直报
+    # 「找不到 MuMu 安装目录」，然后每 2 分钟重试把任务卡死。
+    r"D:\MuMu Player 12",
+    r"C:\MuMu Player 12",
+    r"E:\MuMu Player 12",
+    r"F:\MuMu Player 12",
     r"F:\MuMuPlayer",
     r"C:\Program Files\Netease\MuMuPlayer-12.0",
     r"C:\Program Files\Netease\MuMu Player 12",
@@ -128,7 +134,9 @@ def _from_process():
                     size = wt.DWORD(1024)
                     if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
                         p = buf.value
-                        if any(n in p.lower() for n in ("mumunxdevice", "mumuplayer")):
+                        if any(n in p.lower() for n in (
+                                "mumunxdevice", "mumuplayer", "mumunxmain",
+                                "mumuremoteservice", "mumunxservice")):
                             found.append(p)
                 finally:
                     kernel32.CloseHandle(h)
@@ -143,6 +151,27 @@ def _from_process():
                 d = os.path.dirname(d)
     except Exception:
         pass
+    return ""
+
+
+def _from_drives(roots=None):
+    """扫描各盘根目录里名字带 MuMu 的文件夹，兜底非标准安装路径。"""
+    if roots is None:
+        roots = [os.path.abspath(os.sep)]
+        if os.name == "nt":
+            import string
+            roots += [d + ":\\" for d in string.ascii_uppercase]
+    for root in roots or []:
+        try:
+            names = os.listdir(root)
+        except Exception:
+            continue
+        for name in names:
+            if "mumu" not in str(name).lower():
+                continue
+            cand = os.path.join(root, name)
+            if _valid_install(cand):
+                return cand
     return ""
 
 
@@ -161,6 +190,8 @@ def find_install(refresh=False):
             if _valid_install(cand):
                 path = cand
                 break
+    if not path:
+        path = _from_drives()
     _install_cache[0], _install_cache[1] = now, path
     return path
 

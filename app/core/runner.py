@@ -160,6 +160,7 @@ class InstanceRunner:
         #   停机超过 12h 才重新计时）。同时修复重启失败仍推进计时导致 4h 后才重试。
         self._boot_at = self._load_boot_at()
         self._save_boot_at(self._boot_at)
+        self._restart_fail = 0       # 定时重启连续失败次数（最多重试 3 次，别把任务卡死）
         self._retry_at = {}           # 任务失败快速重试：key -> (到点时间戳, 已重试次数)
         self._settle_block = ""       # 收尾被拦截："" / "gate"（登录协议页）/ "kicked"（顶号）
         self._stop = threading.Event()
@@ -458,6 +459,47 @@ class InstanceRunner:
             self.current_task = ""
             self.idle_next = None
 
+    def _scheduled_restart(self):
+        """到点重启模拟器；返回 True 表示本轮已处理（调用方 continue）。
+
+        ★ 2026-12-22：找不到 MuMu 安装目录时旧逻辑每 2 分钟无限重试，
+          实例永远停在「定时重启模拟器」、任务全卡住。现在最多重试 3 次，
+          仍失败就放弃本轮、1 小时后再试，并把状态恢复成「运行中」。
+        """
+        if time.time() - self._boot_at < RESTART_EVERY_SEC:
+            return False
+        self.status = "定时重启模拟器"
+        self.log("已连续运行 %.1f 小时 → 定时重启模拟器实例（防内存泄漏/显卡崩溃）"
+                 % ((time.time() - self._boot_at) / 3600.0))
+        ok = mumusdk.restart_instance(self.dev.serial, self.dev.adb,
+                                      log=self.log, name=self.name)
+        if ok:
+            self._restart_fail = 0
+            self._boot_at = time.time()
+            self._save_boot_at(self._boot_at)
+            self.status = "运行中"
+            try:
+                self.dev.w, self.dev.h = self.dev.adb.wm_size()
+            except Exception:
+                pass
+            if self.dev.ensure_game():
+                self._settle()
+            return True
+
+        self._restart_fail += 1
+        if self._restart_fail >= 3:
+            self.log("定时重启连续 3 次失败 → 放弃本轮，继续跑任务（1 小时后再试）")
+            self._boot_at = time.time() - RESTART_EVERY_SEC + 3600
+            self._save_boot_at(self._boot_at)
+            self._restart_fail = 0
+            self.status = "运行中"
+            return False
+        self._boot_at = time.time() - RESTART_EVERY_SEC + 120
+        self._save_boot_at(self._boot_at)
+        self.log("定时重启失败 → 2 分钟后再试（第 %d/3 次）" % self._restart_fail)
+        self._sleep_break(120)
+        return True
+
     def _loop_body(self):
         # 账号专属轮询间隔可能在运行中改过，重新读一次
         self.task_intervals = dict(settings.get("task_intervals") or {})
@@ -505,28 +547,7 @@ class InstanceRunner:
 
             # ★ 2026-12-06 用户：每 4 小时重启一次模拟器实例，防内存泄漏/显卡崩溃/adb 半死。
             #   只在任务间隙做，不打断正在跑的任务；重启后收敛游戏回主界面再继续。
-            if time.time() - self._boot_at >= RESTART_EVERY_SEC:
-                self.status = "定时重启模拟器"
-                self.log("已连续运行 %.1f 小时 → 定时重启模拟器实例（防内存泄漏/显卡崩溃）"
-                         % ((time.time() - self._boot_at) / 3600.0))
-                ok = mumusdk.restart_instance(self.dev.serial, self.dev.adb,
-                                              log=self.log, name=self.name)
-                if not ok:
-                    # 2 分钟后再试（旧版这里也把 _boot_at 更新成现在，实际一拖 4 小时）
-                    self._boot_at = time.time() - RESTART_EVERY_SEC + 120
-                    self._save_boot_at(self._boot_at)
-                    self.log("定时重启失败 → 2 分钟后再试")
-                    self._sleep_break(120)
-                    continue
-                self._boot_at = time.time()
-                self._save_boot_at(self._boot_at)
-                self.status = "运行中"
-                try:
-                    self.dev.w, self.dev.h = self.dev.adb.wm_size()
-                except Exception:
-                    pass
-                if self.dev.ensure_game():
-                    self._settle()
+            if self._scheduled_restart():
                 continue
 
             # ★ 2026-12-07：整点小狗邮箱窗口补偿（不靠广场驻留碰运气）
