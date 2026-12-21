@@ -161,4 +161,13 @@
 - **宝物图标直接识别（v1.5.43）**：
   - 需求：宝物界面右侧列表不用逐格点开，看图标就能选中；优先图标匹配，失败回退逐个点开并滑到最上面重扫。
   - 实现（`star_tower.py`）：`res/treasure_{whistle,book,clock}.png` 三张 84×84 图标模板 + `TREASURE_GRID_BOX=[0.47,0.14,0.90,0.92]`，`_find_visible_treasure` 先模板匹配（阈值 0.78），命中后点一下并用左侧名字复核；未命中回退 `TREASURE_ROWS/COLS` 逐格点开读名字，整页没有就上滑到顶重来。模板当前页命中 1.00，不在当前页 <0.78。
-- 回归：新增 `tests/fixtures_st_map_yz50.png`、`fixtures_st_map_ld139.png`、3 张详情页金星夹具、`fixtures_confirm_warehouse.png`、`fixtures_treasure_page{1,2}.png`、`fixtures_treasure_equipped.png`，`test_star_tower.py` 25/25、`test_ghost_scope.py` 7 项、`test_nav_modal_and_shots.py` 4 项全通过。
+- 回归：新增 `tests/fixtures_st_map_yz50.png`、`fixtures_st_map_ld139.png`、3 张详情页金星夹具、`fixtures_confirm_warehouse.png`、`fixtures_treasure_page1.png`、`fixtures_treasure_page2.png`、`fixtures_treasure_equipped.png`，`test_star_tower.py` 25/25、`test_ghost_scope.py` 7 项、`test_nav_modal_and_shots.py` 4 项全通过。
+
+### 16. 每日悬赏金自选持有最少项（2026-12-22 凌晨，v1.5.44）
+- 需求：当日悬赏选中的奖励是「技能粉末」或「砂糖结晶」时，不再默认选第一个，而是看持有量选最少的那种去刷。
+- 界面/流程（用户实机 7 张截图）：
+  1. 准备页顶部点「持有悬赏金数量」打开数量弹窗，技能粉末在最上面 4×2 共 8 个（如 4,088 / 2,233 / 893 / 3,895 / 3,127 / 1,083 / 1,128 / 4,089）；砂糖结晶需把弹窗滑到底，标题下方 4 个（8,244 / 7,482 / 2,786 / 3,044）。
+  2. 关掉弹窗，点「悬赏金清单」右侧切换按钮（模板 `res/bounty_switch.png`，实测 0.880,0.596）打开「选择悬赏金」。
+  3. 选择弹窗第 1 个是默认「?」项不参与计数，后面图标顺序与数量顺序一一对应：粉末对应第 2..9 个，砂糖对应第 2..5 个，点中持有最少的图标再点绿色「选择」。
+- 实现（`bounty.py`）：`_parse_count`、`_read_counts`（按槽位坐标匹配 OCR 数字）、`_min_slot`、`_close_hold_popup`、`_pick_least_reward`；`run()` 在 `_enter_picked_level` 之后、`_start_fight` 之前按奖励类型调用。任一识别环节失败只记日志回退默认悬赏金，不阻断开战。
+- 回归：新增 `tests/test_bounty_reward.py`（粉末 8 项取最小 893、砂糖 4 项取最小 2,786、切换按钮模板、完整点选流程）4 项全通过。

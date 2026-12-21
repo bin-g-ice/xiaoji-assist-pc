@@ -4,7 +4,7 @@
 > **硬性约定：每一次开发/修复/发版都必须同步更新本手册与 `WORKLOG.md`**，这样换模型、换设备、换人都能直接接着做。
 > 任何 AI 编码代理进入本仓库，先读根目录 `AGENTS.md`，再读本文件。
 
-当前版本：**1.5.43**（版本号唯一真源：`app/version.py`）
+当前版本：**1.5.44**（版本号唯一真源：`app/version.py`）
 源码仓库：`https://github.com/bin-g-ice/xiaoji-assist-pc.git`
 主运行目录：`D:\小鸡辅助`
 唯一实机验证实例：**`饼干人2 = 127.0.0.1:16416`**（另有 16448、16449 用于日常运行；测试一律在 16416 做）
@@ -192,9 +192,17 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 
 `trade.run()` 循环开头必须 `if ok: break`。少了它会在已进贸易中心时再找「王国活动」入口、退回主界面、按假载货量误判出航，整条链路空转。判「船已出航」前必须 `_in_trade` 确认人在贸易中心。
 
-### 5.3 每日悬赏等结算
+### 5.3 每日悬赏等结算与悬赏金自选
 
 `bounty._wait_settle` 准备页优先于结算「离开」（准备页右下也有「离开」）；准备页 `(0.50,0.40)` 是饼干头像，盲点会反复开详情死循环；连点 3 次「战斗开始」不进战斗就收手；买票回准备页按钮叫「战斗开始」。
+
+**悬赏金自选（v1.5.44）**：当本次选中的关卡奖励是「技能粉末」或「砂糖结晶」时，进入关卡后在准备页调用 `_pick_least_reward`：
+1. 点顶部「持有悬赏金数量」→ 等居中数量弹窗；
+2. 技能粉末读顶部 4×2 共 8 个数量（`HOLD_POWDER_SLOTS`）；砂糖结晶先把弹窗往上滑到底，看到「砂糖结晶」标题后读下面 4 个数量（`HOLD_SUGAR_SLOTS`）；
+3. 取持有最少的那个，关掉数量弹窗；
+4. 用模板 `res/bounty_switch.png` 找「悬赏金清单」右边的切换按钮（实测 0.880,0.596），点开「选择悬赏金」弹窗；
+5. 选择弹窗第 1 个默认「?」项不参与计数，后面图标顺序与数量顺序一一对应：粉末取第 2..9 个（`SEL_POWDER_SLOTS`），砂糖取第 2..5 个（`SEL_SUGAR_SLOTS`）；点目标图标再点绿色「选择」；
+6. 任一环节数量没读全/按钮没找到都只记日志并按默认悬赏金继续，不阻断开战。
 
 ---
 
@@ -212,8 +220,8 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 
 ## 7. 测试与验收规范
 
-- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 12 个：
-  `test_arena_recall`、`test_candy_arena`、`test_ghost_scope`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_wish_shortage`、`test_yanshi`。
+- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 13 个：
+  `test_arena_recall`、`test_bounty_reward`、`test_candy_arena`、`test_ghost_scope`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_wish_shortage`、`test_yanshi`。
 - 新增修复必须补对应回归测试；改核心识别逻辑优先用真实过程截图 fixture。
 - 实机验证只用 `饼干人2 = 127.0.0.1:16416`；日志审计看任务完成/失败、星星塔 14 场「离开」坐标 `(0.770,0.905)` 为胜、`(0.915)` 为败。
 - 发版前确认：全套测试 rc=0、桌面安装器版本正确、GitHub Release 资产齐全、`git status` 干净。
@@ -246,3 +254,4 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 13 节：定时重启目录探测与失败上限（v1.5.42）
 - 14 节：目录整理、只留最新版策略、构建防堆积
 - 15 节：星星塔多点冗余识别/预览页三星复核、通行证无 X 确认弹窗、切换设备窗口唤出（v1.5.43）
+- 16 节：每日悬赏技能粉末/砂糖结晶自选持有最少项（v1.5.44）

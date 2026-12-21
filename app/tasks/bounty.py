@@ -22,6 +22,22 @@ TICKET_MAX_BOX = [0.50, 0.58, 0.78, 0.76]
 TICKET_USE_BOX = [0.32, 0.68, 0.68, 0.90]
 TICKET_THR = 0.82
 
+# 悬赏金自选（2026-12-22 用户实机截图）：选技能粉末/砂糖结晶时，先点顶部
+# 「持有悬赏金数量」读数量，再点「悬赏金清单」右边的切换按钮，选持有最少的那个。
+# 数量弹窗：技能粉末前 8 个在顶部 4×2；砂糖结晶在弹窗滑到最底部后的 4 个。
+# 选择弹窗：第 1 个是默认「?」项（不参与计数），后面图标顺序与数量顺序一一对应。
+HOLD_BTN_BOX = [0.50, 0.0, 0.80, 0.12]
+HOLD_TITLE_BOX = [0.30, 0.20, 0.72, 0.34]
+HOLD_POWDER_SLOTS = [(0.381, 0.514), (0.460, 0.514), (0.540, 0.514), (0.618, 0.514),
+                     (0.380, 0.656), (0.460, 0.656), (0.539, 0.656), (0.618, 0.656)]
+HOLD_SUGAR_SLOTS = [(0.381, 0.700), (0.460, 0.700), (0.540, 0.700), (0.618, 0.700)]
+SEL_POWDER_SLOTS = [(0.429, 0.390), (0.508, 0.390), (0.587, 0.390), (0.666, 0.390),
+                    (0.349, 0.537), (0.429, 0.537), (0.508, 0.537), (0.587, 0.537)]
+SEL_SUGAR_SLOTS = [(0.429, 0.390), (0.508, 0.390), (0.587, 0.390), (0.666, 0.390)]
+SWITCH_BOX = [0.82, 0.54, 0.94, 0.66]
+SELECT_BTN_BOX = [0.35, 0.80, 0.65, 0.94]
+
+
 
 class BountyTask(Task):
     key = "bounty"
@@ -473,6 +489,147 @@ class BountyTask(Task):
     def _in_bounty(self, img):
         return V.find_tpl(img, "bounty_title.png", [0.0, 0.0, 0.36, 0.13], 0.80) >= 0.80
 
+    # ---------------- 悬赏金自选 ----------------
+    @staticmethod
+    def _parse_count(txt):
+        t = str(txt).strip().replace(" ", "").replace("，", ",")
+        if not re.match(r"^[\d,]{1,9}$", t):
+            return None
+        d = re.sub(r"\D", "", t)
+        return int(d) if d else None
+
+    def _read_counts(self, img, slots, box):
+        if img is None:
+            return None
+        toks = []
+        try:
+            for it in ocr.read_text(img, box):
+                v = self._parse_count(it["text"])
+                if v is not None:
+                    toks.append((it["cx"], it["cy"], v))
+        except Exception:
+            return None
+        vals = []
+        used = set()
+        for sx, sy in slots:
+            bi, bd = -1, 9.0
+            for i, (cx, cy, v) in enumerate(toks):
+                if i in used:
+                    continue
+                if abs(cx - sx) <= 0.05 and abs(cy - sy) <= 0.04:
+                    d = abs(cx - sx) + abs(cy - sy)
+                    if d < bd:
+                        bi, bd = i, d
+            if bi < 0:
+                return None
+            used.add(bi)
+            vals.append(toks[bi][2])
+        return vals
+
+    @staticmethod
+    def _min_slot(vals, slots):
+        if not vals or len(vals) != len(slots):
+            return None
+        mi = min(range(len(vals)), key=lambda i: (vals[i], i))
+        return mi, slots[mi]
+
+    def _close_hold_popup(self, dev, img=None):
+        hit = None
+        if img is not None:
+            try:
+                for it in ocr.read_text(img, [0.60, 0.18, 0.74, 0.32]):
+                    if it["text"].strip() in ("X", "x", "×"):
+                        hit = it
+                        break
+            except Exception:
+                hit = None
+        if hit:
+            dev.tap(hit["cx"], hit["cy"], "OCR:关闭持有悬赏金")
+        else:
+            p = self._tap_tpl(dev, "btn_close_x.png", [0.58, 0.16, 0.76, 0.34], 0.65)
+            if not p:
+                dev.tap(0.664, 0.254, "图色:关闭持有悬赏金")
+        dev.sleep(0.8)
+
+    def _pick_least_reward(self, dev, reward):
+        log = dev.log
+        if reward == "技能粉末":
+            kind = "powder"
+        elif reward == "砂糖结晶":
+            kind = "sugar"
+        else:
+            return True
+        hit = self._wait_word(dev, ["持有悬赏金数量"], 6, HOLD_BTN_BOX)
+        if not hit:
+            log("悬赏金自选：没找到顶部「持有悬赏金数量」→ 按默认悬赏金继续")
+            return True
+        dev.tap(hit["cx"], hit["cy"], "OCR:持有悬赏金数量")
+        if not self._wait_word(dev, ["持有悬赏金数量"], 5, HOLD_TITLE_BOX):
+            log("悬赏金自选：数量弹窗没打开 → 按默认悬赏金继续")
+            return True
+        dev.sleep(0.5)
+        vals = None
+        if kind == "powder":
+            for _ in range(3):
+                img = dev.cap()
+                vals = self._read_counts(img, HOLD_POWDER_SLOTS, [0.33, 0.44, 0.67, 0.70])
+                if vals:
+                    break
+                dev.sleep(0.6)
+            slots = SEL_POWDER_SLOTS
+        else:
+            for _ in range(6):
+                img = dev.cap()
+                if img is None:
+                    break
+                if self._word_hit(img, ["砂糖结晶"], [0.30, 0.48, 0.60, 0.62]):
+                    vals = self._read_counts(img, HOLD_SUGAR_SLOTS, [0.33, 0.66, 0.67, 0.75])
+                    if vals:
+                        break
+                dev.swipe(0.50, 0.72, 0.50, 0.34, 500)
+                dev.sleep(0.8)
+            slots = SEL_SUGAR_SLOTS
+        pick = self._min_slot(vals, slots)
+        if not pick:
+            log("悬赏金自选：%s 数量没读全 %s → 按默认悬赏金继续" % (reward, vals))
+            self._close_hold_popup(dev, dev.cap())
+            return True
+        mi, (tx, ty) = pick
+        log("悬赏金自选：%s 持有 %s → 选最少的第 %d 个 %d"
+            % (reward, "/".join(str(v) for v in vals), mi + 1, vals[mi]))
+        self._close_hold_popup(dev, dev.cap())
+        img = dev.cap()
+        sw = V.find_tpl_pos(img, "bounty_switch.png", SWITCH_BOX, 0.72) if img is not None else {"score": 0}
+        if sw.get("score", 0) < 0.72 and img is not None:
+            if self._word_hit(img, ["赏金清单", "悬赏金清单"], [0.60, 0.50, 0.86, 0.66]):
+                sw = {"cx": 0.880, "cy": 0.596, "score": 0.72}
+        if sw.get("score", 0) < 0.72:
+            log("悬赏金自选：没找到悬赏清单切换按钮 → 按默认悬赏金继续")
+            return True
+        dev.tap(sw["cx"], sw["cy"], "模板:悬赏金清单切换")
+        if not self._wait_word(dev, ["选择悬赏金"], 5, [0.30, 0.10, 0.72, 0.24]):
+            log("悬赏金自选：没弹出「选择悬赏金」→ 按默认悬赏金继续")
+            return True
+        dev.sleep(0.4)
+        for _ in range(2):
+            dev.tap(tx, ty, "图色:选择最少悬赏金%d" % (mi + 1))
+            dev.sleep(0.5)
+            img2 = dev.cap()
+            btn = self._word_hit(img2, ["选择"], SELECT_BTN_BOX) if img2 is not None else None
+            if btn:
+                dev.tap(btn["cx"], btn["cy"], "OCR:选择悬赏金")
+            else:
+                p = V.find_tpl_pos(img2, "btn_green_confirm.png", SELECT_BTN_BOX, 0.70) if img2 is not None else {"score": 0}
+                if p.get("score", 0) >= 0.70:
+                    dev.tap(p["cx"], p["cy"], "模板:选择悬赏金")
+                else:
+                    dev.tap(0.50, 0.861, "图色:选择悬赏金确定")
+            dev.sleep(1.2)
+            img3 = dev.cap()
+            if img3 is None or not self._word_hit(img3, ["选择悬赏金"], [0.30, 0.10, 0.72, 0.24]):
+                break
+        return True
+
     # ---------------- 开战 ----------------
     def _start_fight(self, dev):
         """返回 True / "boughtout" / "noticket" / False。"""
@@ -761,6 +918,13 @@ class BountyTask(Task):
                 dev.save_fail_shot("bounty_enter_btn")
                 nav.back_to_main(dev)
                 return False
+
+        reward = LEVELS[pick - 1]["reward"]
+        if reward in ("技能粉末", "砂糖结晶"):
+            try:
+                self._pick_least_reward(dev, reward)
+            except Exception as e:
+                log("悬赏金自选异常，按默认悬赏金继续：%s" % e)
 
         sf = self._start_fight(dev)
         if sf == "boughtout":
