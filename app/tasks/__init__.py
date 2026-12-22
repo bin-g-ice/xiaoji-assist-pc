@@ -25,6 +25,7 @@ from .train import TrainTask
 from .wish import WishTask
 from .yanshi import YanshiTask
 from .rift_guardian import RiftGuardianTask
+from .dog_party import DogPartyTask
 
 TASK_CLASSES = [
     FreeRewardTask,
@@ -50,6 +51,7 @@ TASK_CLASSES = [
     CandyArenaTask,
     YanshiTask,
     RiftGuardianTask,
+    DogPartyTask,
     PassTask,
     PlazaTask,
 ]

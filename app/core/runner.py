@@ -21,6 +21,8 @@ TASK_INTERVAL_MIN = {
     "soda": 30, "daily_hook": 30, "guide": 60, "star": 60, "farm": 30,
     # 赛季活动票会随时间恢复，轮询放慢到 60 分钟（2026-12-18 用户要求）
     "star_tower": 60, "candy_arena": 60, "yanshi": 60, "rift_guardian": 60,
+    # 2026-12-23 蛋糕犬大集合：开放时段内 runner 会强制立即到点，这里只是窗口外兜底
+    "dog_party": 60,
 }
 DEFAULT_INTERVAL_MIN = 30
 
@@ -311,6 +313,20 @@ class InstanceRunner:
         rt = self._retry_at.get(task.key)
         if rt and rt[0] * 1000 < due:
             due = rt[0] * 1000
+        # ★ 2026-12-23：带优先时段的任务（蛋糕犬大集合 10:00-12:00 / 22:00-24:00）：
+        #   窗口内立即到点（失败仍按 10 分钟快速重试，不空转）；
+        #   窗口外把到点时间提前到下一个开放时刻，到点就醒来优先清票。
+        try:
+            if task.in_priority_window():
+                rt2 = self._retry_at.get(task.key)
+                if rt2 and rt2[0] * 1000 > time.time() * 1000:
+                    return rt2[0] * 1000
+                return 0
+            np_at = task.next_priority_at()
+            if np_at and np_at < due:
+                due = np_at
+        except Exception:
+            pass
         return due
 
     def _upcoming(self, tasks, state, clock, limit=3):
@@ -624,11 +640,17 @@ class InstanceRunner:
             self.stats["rounds"] += 1
             self.log("======== 第 %d 轮：%d/%d 个任务到点 ========"
                      % (self.stats["rounds"], len(due), len(tasks)))
-            for task in tasks:
+            # ★ 2026-12-23：开放时段任务（蛋糕犬大集合）到点时排最前，先清票再做其他任务
+            def _prio(t):
+                try:
+                    return 0 if t.in_priority_window() else 1
+                except Exception:
+                    return 1
+            run_order = sorted([t for t in tasks if t in due],
+                               key=lambda t: (_prio(t), tasks.index(t)))
+            for task in run_order:
                 if self._stop.is_set():
                     break
-                if task not in due:
-                    continue
                 if task.daily and state.is_done_today(
                         task.key, getattr(task, "day_offset_hours", 0)):
                     continue
@@ -667,6 +689,28 @@ class InstanceRunner:
                         if done_flag:
                             state.mark_today(task.key, getattr(task, "day_offset_hours", 0))
                 else:
+                    # ★ 2026-12-23：任务自排「稍后再来」（如蛋糕犬大集合不在开放时段）
+                    #   → 不算失败、不存失败图、不进入 10 分钟重试，按 defer_until 叫醒
+                    if getattr(task, "defer_until", None):
+                        du = int(task.defer_until)
+                        task.defer_until = None
+                        try:
+                            clock.set_due(task.key, du)
+                        except Exception:
+                            pass
+                        # 旧失败重试时间作废：否则窗口外会每 10 分钟被叫醒一次又立刻推迟
+                        self._retry_at.pop(task.key, None)
+                        self.log("[%s] 本轮跳过，已约到 %s 再执行"
+                                 % (task.label,
+                                    time.strftime("%m-%d %H:%M", time.localtime(du / 1000.0))))
+                        self.current_task = ""
+                        self.status = "等待任务冷却"
+                        try:
+                            nav.back_to_main(self.dev, 6)
+                        except Exception:
+                            pass
+                        self.dev.sleep(1.0)
+                        continue
                     self.stats["fail"] += 1
                     self.log("[%s] 未完成，用时 %.1fs" % (task.label, took))
                     # ★ 2026-12-06：任务自己判定「今天确实做完了」时也要写标记

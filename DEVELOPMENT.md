@@ -4,7 +4,7 @@
 > **硬性约定：每一次开发/修复/发版都必须同步更新本手册与 `WORKLOG.md`**，这样换模型、换设备、换人都能直接接着做。
 > 任何 AI 编码代理进入本仓库，先读根目录 `AGENTS.md`，再读本文件。
 
-当前版本：**1.5.44**（版本号唯一真源：`app/version.py`）
+当前版本：**1.5.45**（版本号唯一真源：`app/version.py`）
 源码仓库：`https://github.com/bin-g-ice/xiaoji-assist-pc.git`
 主运行目录：`D:\小鸡辅助`
 唯一实机验证实例：**`饼干人2 = 127.0.0.1:16416`**（另有 16448、16449 用于日常运行；测试一律在 16416 做）
@@ -173,6 +173,11 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 
 - 糖果擂台赛：`_find_card_title` 容错「唐果擂台赛」、左缘半露卡片先右滑拖入；找不到卡片返回 `"not_found"`，不误标今日完成；只打最上排「战斗」。
 - 裂隙守护者：`_find_tab` 精确匹配「困难模式」「普通模式」，避开解锁提示。
+- **蛋糕犬大集合（v1.5.45）**：新赛季活动，每天 **10:00–12:00、22:00–24:00** 各开放 2 小时（未开放点卡片只进广场、不走小游戏）。
+  - 流程：冒险 → 全新模式 → 「蛋糕犬大集合」卡片 → 自动走过去 → 小游戏选择页点左边「蛋糕犬大集合」→ 活动页 →「游戏开始」(-1 票) → 匹配（正在搜寻…）→ 游戏内挂机 → 结算页「离开」→ 回活动页循环清票；票 0 / 绿色按钮消失即当日完成。
+  - 调度：`Task.in_priority_window()` / `next_priority_at()` 钩子；`runner._task_due` 窗口内返回 0（立即到点），窗口外提前到下一个开放时刻；主循环 `run_order` 把窗口内任务排最前；`Task.defer_until` + `runner` 的 defer 分支把「窗口外跳过」记为约到下次而不算失败（不存失败图、不进 10 分钟重试）。
+  - 模板：`res/dog_party_{card,select,start,title,matching,leave}.png`（8 张实机截图矩阵实测：每个模板只在自己那张 1.000，其余 0.000）。
+  - 跨 0 点清票：新一天票已重置→不写今日完成，约到 10:00 再来；`MAX_GAMES=8` 防死循环。
 - 矿山：点战斗入口后无面板且仍在矿山主界面 = 空状态返回 `skip`；矿车强化时若上方有「点击完成」结算层先 `nav.tap_continue` 再找 X。
 - 热更新：`app/core/updater.py` 检查 GitHub latest release；**必须保证线上 Release 附件齐全（全量 zip + version.json + manifest + 增量 + 补丁）**，否则本地新版本不会提示更新。
 
@@ -195,6 +200,10 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 ### 5.3 每日悬赏等结算与悬赏金自选
 
 `bounty._wait_settle` 准备页优先于结算「离开」（准备页右下也有「离开」）；准备页 `(0.50,0.40)` 是饼干头像，盲点会反复开详情死循环；连点 3 次「战斗开始」不进战斗就收手；买票回准备页按钮叫「战斗开始」。
+
+**贝艺廊售罄/上限判定（v1.5.45）**：用户口径「未售尽的下面有购买键，已达上限的没购买键」。
+`beads_price_button()` 看格子价格按钮位置 `(cx,cy)`（大格看 `big=[0.186,0.844]`）的强绿像素（`green_pixels(img,cx,cy,0.025,0.020) >= 250`），无按钮直接判买不了；
+有按钮再看红斜条两侧（`red_ratio` 整框不再单独作数——红色高级灵魂石图标整框红占比 0.060 会被误判售罄）。两张实机截图 14 格回归锁在 `test_dog_party.py`。
 
 **悬赏金自选（v1.5.44）**：当本次选中的关卡奖励是「技能粉末」或「砂糖结晶」时，进入关卡后在准备页调用 `_pick_least_reward`：
 1. 点顶部「持有悬赏金数量」→ 等居中数量弹窗；
@@ -220,8 +229,8 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 
 ## 7. 测试与验收规范
 
-- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 13 个：
-  `test_arena_recall`、`test_bounty_reward`、`test_candy_arena`、`test_ghost_scope`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_wish_shortage`、`test_yanshi`。
+- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 14 个：
+  `test_arena_recall`、`test_bounty_reward`、`test_candy_arena`、`test_dog_party`、`test_ghost_scope`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_wish_shortage`、`test_yanshi`。
 - 新增修复必须补对应回归测试；改核心识别逻辑优先用真实过程截图 fixture。
 - 实机验证只用 `饼干人2 = 127.0.0.1:16416`；日志审计看任务完成/失败、星星塔 14 场「离开」坐标 `(0.770,0.905)` 为胜、`(0.915)` 为败。
 - 发版前确认：全套测试 rc=0、桌面安装器版本正确、GitHub Release 资产齐全、`git status` 干净。
@@ -255,3 +264,4 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 14 节：目录整理、只留最新版策略、构建防堆积
 - 15 节：星星塔多点冗余识别/预览页三星复核、通行证无 X 确认弹窗、切换设备窗口唤出（v1.5.43）
 - 16 节：每日悬赏技能粉末/砂糖结晶自选持有最少项（v1.5.44）
+- 17 节：蛋糕犬大集合（10-12 / 22-24 开放、窗口内优先清票）+ 贝艺廊售罄改按绿色购买键判定（v1.5.45）

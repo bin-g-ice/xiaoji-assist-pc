@@ -20,8 +20,8 @@ import cv2
 from ..core import cooldown as CD, gamecfg, nav, ocr, settings
 from ..core.paths import DATA_DIR
 from ..core.vision import (
-    crop_icon, crop_icon_auto, find_tpl, find_tpl_pos, greenness, icon_key_stable,
-    icon_sig, imwrite_unicode, red_ratio, sig_dist,
+    crop_icon, crop_icon_auto, find_tpl, find_tpl_pos, green_pixels, greenness,
+    icon_key_stable, icon_sig, imwrite_unicode, red_ratio, sig_dist,
 )
 
 STOCK_PATH = os.path.join(DATA_DIR, "shop_stock.json")
@@ -927,6 +927,46 @@ class ParrotCollector:
 
 # ---------------------------------------------------------------- 璀璨贝艺廊
 
+def beads_price_button(img, cx, cy, min_px=250):
+    """格子下方还有没有绿色价格/购买按钮（有 = 有货可买）。
+    ★ 2026-12-23 用户（MuMu-20261223-005458-107）：「未售尽的下面有购买键，
+      已达上限的没购买键」——两张实机截图 14 格实测：有货格 (cx,cy) 处
+      强绿像素 759~2995 个，上限/售罄格 0 个，区分度最干净。
+    """
+    try:
+        return green_pixels(img, cx, cy, 0.025, 0.020) >= min_px
+    except Exception:
+        return False
+
+
+def beads_soldout(img, cx, cy, half=0.095, top=0.21, bottom=0.05, btn_xy=None):
+    """贝艺廊这一格是不是「买不了」（售罄 / 已达持有上限）。
+    返回 (是否买不了, 原因文本)。
+    ① 价格按钮没了（用户 2026-12-23 口径）→ 直接判定，最稳。
+    ② 按钮还在但挂着红色斜条（旧口径兜底）→ 看图标左右两侧竖条的亮红占比：
+       ★ 2026-12-22 用户截图（MuMu-20261222-223215-798）：左侧大格「高级灵魂石」
+       图标本身是亮红色，旧逻辑拿整个格子框算 red_ratio（0.060 / 手机框 0.034）
+       直接超阈值 → 明明有货当成售罄跳过，不点也不采集。
+       售罄斜条横跨整个格子，物品图标只占中间一窄条 → 只看两侧（实测这张图
+       13 格两侧全 0、售罄格≈整框占比 0.07+）；整框红占比极高（≥0.18，大格
+       缎带实测 0.27）仍直接判售罄。
+    """
+    if btn_xy is None:
+        btn_xy = (cx, cy)
+    if not beads_price_button(img, btn_xy[0], btn_xy[1]):
+        return True, "无购买键"
+    full = red_ratio(img, [cx - half, cy - top, cx + half, cy + bottom])
+    if full >= 0.18:
+        return True, "红 %.3f" % full
+    inner = 0.058
+    l = red_ratio(img, [cx - half, cy - top, cx - inner, cy + bottom])
+    r = red_ratio(img, [cx + inner, cy - top, cx + half, cy + bottom])
+    side = max(l, r)
+    if side >= 0.04:
+        return True, "红 %.3f" % side
+    return False, "红 %.3f" % side
+
+
 class BeadsCollector:
     key = "beads"
     label = "璀璨贝艺廊"
@@ -1126,10 +1166,10 @@ class BeadsCollector:
         if not opened:
             nf = self.dev.cap()
             if nf is not None:
-                rr = red_ratio(nf, [cx - 0.095, cy - 0.21, cx + 0.095, cy + 0.05])
-                if rr >= 0.05:
-                    self.log("  格子 (%.3f,%.3f) 售罄（红 %.3f）→ 不再补点"
-                             % (cx, cy, rr))
+                sold, why = beads_soldout(nf, cx, cy)
+                if sold:
+                    self.log("  格子 (%.3f,%.3f) 售罄/已达上限（%s）→ 不再补点"
+                             % (cx, cy, why))
                     return None
                 if not self.dev.tap(cx, cy, "图色:贝艺廊格子"):
                     return None
@@ -1138,9 +1178,10 @@ class BeadsCollector:
         if not opened:
             gi = self.dev.cap()
             if gi is not None:
-                rr = red_ratio(gi, [cx - 0.095, cy - 0.21, cx + 0.095, cy + 0.05])
-                if rr > 0.03:
-                    self.log("  格子 (%.3f,%.3f) 售罄（红 %.3f）→ 跳过" % (cx, cy, rr))
+                sold, why = beads_soldout(gi, cx, cy)
+                if sold:
+                    self.log("  格子 (%.3f,%.3f) 售罄/已达上限（%s）→ 跳过"
+                             % (cx, cy, why))
                 else:
                     self.dev.save_fail_shot("beads_cell_missing", gi)
                     self.log("  格子 (%.3f,%.3f) 点不开，跳过" % (cx, cy))
@@ -1189,14 +1230,15 @@ class BeadsCollector:
         """点开第 1 屏左侧大格（高级灵魂石）：弹窗无「最多」、购买按钮位置不同。
         返回 {name, xp} 或 None。"""
         px, py = self.BIG_CENTER
+        bx, by = tuple(self.T.get("big") or (0.186, 0.844))
         opened = False
         before = self.dev.cap()
         # ★ 2026-12-16：大格售罄时会盖着红色「售罄！」缎带（实测红占比 0.27），
         #   旧逻辑不认缎带、连点两次点不开还存 beads_big_missing，每次补货后白刷一张失败图。
         if before is not None:
-            rr = red_ratio(before, [px - 0.095, py - 0.21, px + 0.095, py + 0.05])
-            if rr >= 0.05:
-                self.log("  高级灵魂石大格售罄（红 %.3f）→ 不点，跳过" % rr)
+            sold, why = beads_soldout(before, px, py, btn_xy=(bx, by))
+            if sold:
+                self.log("  高级灵魂石大格售罄/已达上限（%s）→ 不点，跳过" % why)
                 return None
         if self.dev.tap(px, py, "图色:高级灵魂石大格"):
             opened = self._wait_detail(1600, self.BIG_BUY) is not None
@@ -1207,9 +1249,9 @@ class BeadsCollector:
         if not opened:
             gi = self.dev.cap()
             if gi is not None:
-                rr = red_ratio(gi, [px - 0.095, py - 0.21, px + 0.095, py + 0.05])
-                if rr > 0.03:
-                    self.log("  高级灵魂石大格售罄（红 %.3f）→ 跳过" % rr)
+                sold, why = beads_soldout(gi, px, py, btn_xy=(bx, by))
+                if sold:
+                    self.log("  高级灵魂石大格售罄/已达上限（%s）→ 跳过" % why)
                 else:
                     self.dev.save_fail_shot("beads_big_missing", gi)
             self.log("  高级灵魂石大格点不开，跳过")
@@ -1273,10 +1315,10 @@ class BeadsCollector:
                 key = (page, i)
                 if key in dead:
                     continue
-                rr = red_ratio(img, [cx - 0.095, cy - 0.21, cx + 0.095, cy + 0.05])
-                if rr >= 0.05:
-                    self.log("  格子 (%.3f,%.3f) 售罄（红 %.3f）→ 不点，跳过"
-                             % (cx, cy, rr))
+                sold, why = beads_soldout(img, cx, cy)
+                if sold:
+                    self.log("  格子 (%.3f,%.3f) 售罄/已达上限（%s）→ 不点，跳过"
+                             % (cx, cy, why))
                     dead.add(key)
                     continue
                 got = self._probe(cx, cy)
