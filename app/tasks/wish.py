@@ -546,17 +546,33 @@ class WishTask(Task):
 
     # ---------------- 单条委托 ----------------
     def _refresh(self, dev, cx):
-        img = dev.cap()
-        p = None
-        if img is not None:
-            p = V.find_tpl_pos(img, "wish_refresh_btn.png",
-                               [cx - 0.075, 0.18, cx + 0.075, 0.26], 0.78)
-        if p and p["score"] >= 0.78:
-            dev.log("刷新这条委托（模板命中 %.2f）" % p["score"])
-            dev.tap(p["cx"], p["cy"], "模板:许愿树刷新")
-        else:
-            dev.log("刷新按钮模板没命中，按实机位置点一次")
-            dev.tap(cx - 0.020, self.refresh_y, "图色:许愿树刷新列表")
+        """刷新单条委托；点后校验，卡片没进入倒计时（绿键还在/没倒计时）就补点一次。
+
+        ★ 2026-12-23：今天 16416 槽位4 连续 3 轮、16448 槽位4 连续 4 轮都「点了没变化」，
+          模板命中只有 0.78~0.84（偏低易点到按钮边缘），每轮白耗 4~5 秒。
+          阈值提到 0.85；点后等 1.1 秒看是否已进入刷新倒计时，没生效补点一次。
+        """
+        for attempt in range(2):
+            img = dev.cap()
+            p = None
+            if img is not None:
+                p = V.find_tpl_pos(img, "wish_refresh_btn.png",
+                                   [cx - 0.075, 0.18, cx + 0.075, 0.26], 0.85)
+            if p and p["score"] >= 0.85:
+                dev.log("刷新这条委托（模板命中 %.2f）" % p["score"])
+                dev.tap(p["cx"], p["cy"], "模板:许愿树刷新")
+            else:
+                dev.log("刷新按钮模板没命中（%.2f）→ 按实机位置点一次"
+                        % (p["score"] if p else 0))
+                dev.tap(cx - 0.020, self.refresh_y, "图色:许愿树刷新列表")
+            dev.sleep(1.1)
+            chk = dev.cap()
+            if chk is None:
+                return
+            if cx in self._slot_waits(chk) or V.greenness(chk, cx + 0.004, self.btn_y) < GREEN:
+                return       # 已进入刷新倒计时（或绿键已消失）→ 生效
+            if attempt == 0:
+                dev.log("槽位刷新后仍是绿键（可能点击被吞）→ 补点一次")
 
     def _slot_waits(self, img):
         """读每个槽位的「距离下个愿望 X分Y秒」，返回 {cx: 剩余秒}。

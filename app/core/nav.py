@@ -6,6 +6,7 @@ import re
 import time
 
 from . import ocr, vision as V
+from .adb import GAME_PKG
 
 EXIT_DLG_BOX = [0.38, 0.44, 0.62, 0.62]
 X_BOX = [0.855, 0.008, 1.0, 0.140]
@@ -1348,11 +1349,33 @@ def _leave_plaza_once(dev, img, log):
     return True
 
 
+def world_map_btn(img):
+    """区域地图/世界探险选关页（活动结束常见落点）：左下「世界地图」+ 右下「前往王国」。
+
+    只认这一种特征（主界面/苏打岛都没有「世界地图」「大陆探险日志」字样），
+    命中返回右下「前往王国」按钮 {cx, cy}，否则 None。
+    """
+    try:
+        its = ocr.read_text(img)
+    except Exception:
+        return None
+    names = "".join(str(it.get("text", "")) for it in its)
+    if "世界地图" not in names and "大陆探险日志" not in names:
+        return None
+    for it in its:
+        t = str(it.get("text", "")).replace(" ", "")
+        if "前往王国" in t and it.get("cx", 0) > 0.70 and it.get("cy", 0) > 0.78:
+            return it
+    return None
+
+
 def back_to_main(dev, max_tries=8, log=None):
     """一路点继续/关弹窗/返回，直到回到主界面。"""
     log = log or dev.log
     fails = 0
     start_n = 0
+    last_start_tap = 0.0
+    game_pull = 0
     for i in range(max_tries):
         img = dev.cap()
         if img is None:
@@ -1410,10 +1433,16 @@ def back_to_main(dev, max_tries=8, log=None):
             _tap_download(dev, scan, log)
             continue
         if scan["start"]:
+            # ★ 2026-12-23：启动慢时标题页会停留 20~40 秒，旧逻辑每 9~12 秒又点一次
+            #   （今天 16416 连点 3 次白耗 18 秒）。点过之后 15 秒内只等不再点。
+            if last_start_tap and time.time() - last_start_tap < 15.0:
+                dev.sleep(3.0)
+                continue
             start_n += 1
             if start_n > 5:
                 log("标题页点了 5 次还进不去，停手")
                 return False
+            last_start_tap = time.time()
             if _tap_start(dev, scan["start"], log):
                 dev.sleep(12)
             else:
@@ -1456,6 +1485,29 @@ def back_to_main(dev, max_tries=8, log=None):
             dev.tap(xp["cx"], xp["cy"], "模板:深层面板X")
             dev.sleep(1.0)
             continue
+        # ★ 2026-12-23：活动结束常落回「区域地图选关页」（第 13 区域…，右下「前往王国」），
+        #   以前不认识它 → 记认不出 + 按返回键，每次白耗 20~30 秒。识别后直接点「前往王国」。
+        wm = world_map_btn(img)
+        if wm:
+            log("区域地图选关页 → 点「前往王国」回主界面")
+            dev.tap(wm["cx"], wm["cy"], "OCR:前往王国")
+            dev.sleep(6.0)
+            continue
+        # ★ 2026-12-23：模拟器重启后游戏没回前台，画面是安卓桌面（今天 16416/16448 各卡一次）。
+        #   旧逻辑只会按返回键 8 次空转 1 分钟。这里一发现前台不是游戏就直接拉起游戏。
+        if i >= 1 and game_pull < 2:
+            try:
+                front = dev.adb.front_pkg()
+            except Exception:
+                front = ""
+            if front and front != GAME_PKG:
+                game_pull += 1
+                log("当前前台不是游戏（%s，疑似桌面）→ 拉起游戏" % front)
+                try:
+                    dev.ensure_game(timeout=60)
+                except Exception:
+                    pass
+                continue
         log("认不出当前界面 → 按返回键 (%d/%d)" % (i + 1, max_tries))
         dev.back()
         dev.sleep(1.2)

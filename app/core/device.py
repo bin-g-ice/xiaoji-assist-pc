@@ -60,6 +60,7 @@ class Device:
         self.strict_tap = False     # True 时无证据固定点直接拒绝
         self.use_sdk = True         # MuMu 共享内存截图优先（快 ~10 倍），失败回退 adb
         self.step_shots = False     # 开发者模式「每步截图」开关（由 UI 同步）
+        self.cap_fail_streak = 0    # 连续截图失败次数（runner 据此判断设备掉线）
         self._step_seq = 0
         self._step_day = ""
         self._step_count = 0
@@ -126,8 +127,19 @@ class Device:
         if img is None:
             img = self.adb.screencap()
         if img is None:
-            self.log("截图失败（MuMu SDK / adb screencap 均无输出）")
+            # ★ 2026-12-23：掉线时每轮都打一行，日志被刷屏（今天 00:40 掉线刷了 30+ 行）。
+            #   改为首次 + 每 10 次打一行，并在连续失败时退避，别再空转抢 CPU。
+            self.cap_fail_streak += 1
+            n = self.cap_fail_streak
+            if n == 1 or n % 10 == 0:
+                self.log("截图失败（MuMu SDK / adb screencap 均无输出）"
+                         + (("（连续第 %d 次）" % n) if n > 1 else ""))
+            if n >= 2:
+                time.sleep(min(0.35 * (n - 1), 2.0))
             return None
+        if self.cap_fail_streak >= 3:
+            self.log("截图已恢复（之前连续失败 %d 次）" % self.cap_fail_streak)
+        self.cap_fail_streak = 0
         self._frame = img
         self._frame_at = time.time()
         self.h, self.w = img.shape[:2]

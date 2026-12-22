@@ -2015,6 +2015,21 @@ class MainWindow(QMainWindow):
             buy.setChecked(bool(cur.get("bounty_buy", False)))
             buy.toggled.connect(lambda v: self._save_setting("bounty_buy", v))
             self._form_target.addWidget(buy)
+            # ★ 2026-12-23：单轮悬赏预算，避免一场接一场把后面任务全挤掉（0 = 不限）
+            sp_f = QSpinBox()
+            sp_f.setRange(0, 999)
+            sp_f.setSuffix(" 场")
+            sp_f.setValue(int(cur.get("bounty_max_fights", 6) or 0))
+            sp_f.valueChanged.connect(lambda v: self._save_setting("bounty_max_fights", v))
+            self._add_form_row("单轮最多打", sp_f,
+                               "达到场次就收工、剩余票下次再打；0 = 不限（一次清完）")
+            sp_m = QSpinBox()
+            sp_m.setRange(0, 120)
+            sp_m.setSuffix(" 分钟")
+            sp_m.setValue(int(cur.get("bounty_max_minutes", 7) or 0))
+            sp_m.valueChanged.connect(lambda v: self._save_setting("bounty_max_minutes", v))
+            self._add_form_row("单轮时间上限", sp_m,
+                               "达到分钟数就收工；0 = 不限")
         elif key == "trade":
             lb = QLabel("采集/购买物品清单在左侧任务列表下方的「物品库」里勾选。\n"
                         "商店采购（沙滩交易所/璀璨贝艺廊）尚未移植，清单为后续版本预留。")

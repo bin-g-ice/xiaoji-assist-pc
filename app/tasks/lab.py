@@ -230,7 +230,10 @@ class LabTask(Task):
                 except Exception:
                     pass
                 if queue_empty:
-                    log("研究队列为空（没有进行中的研究）→ 本轮跳过，不存现场图")
+                    # ★ 2026-12-23：16448 点了自动选择研究仍提示没有进行中的研究，
+                    #   没图可查（材料不足？）。留一张现场图便于排查，同画面只存一张。
+                    log("自动选择研究后仍提示「没有进行中的研究」→ 本轮跳过（已存现场图便于排查）")
+                    dev.save_fail_shot("lab_auto_empty", img)
                 else:
                     dev.save_fail_shot("lab_confirm_missing", img)
             if not c_how:

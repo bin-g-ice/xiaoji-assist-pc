@@ -639,6 +639,7 @@ class ParrotCollector:
         skip = 0
         page = 0
         prev = None
+        zero_streak = 0      # 连续几屏没有新增条目（滑到底后空转）
         self._rewind()
         while page <= slide_max:
             img = self.dev.cap()
@@ -649,6 +650,7 @@ class ParrotCollector:
             if prev is not None and _sig_diff(sig, prev) < slide_stop:
                 break
             got = 0
+            out_before = len(out)
             for s, cx in enumerate(slots):
                 if sold_flags[s]:
                     sold += 1
@@ -747,7 +749,17 @@ class ParrotCollector:
                 else:
                     self._close_at(xp)
 
+            new_items = len(out) - out_before
             self.log("第%d屏扫完：新货 %d 件，累计采到 %d 件" % (page + 1, got, len(out)))
+            # ★ 2026-12-23：16416 第4屏 0 件、第5屏只有重复货、第6屏 0 件，仍扫满 6 屏白耗 ~20s。
+            #   连续 2 屏没有新增条目就认定到底，停止翻页。
+            if new_items == 0:
+                zero_streak += 1
+                if zero_streak >= 2:
+                    self.log("连续 %d 屏没有新货 → 到底了，停止翻页" % zero_streak)
+                    break
+            else:
+                zero_streak = 0
             prev = sig
             page += 1
             if page > slide_max:
@@ -1292,6 +1304,7 @@ class BeadsCollector:
         bought = set()
         page = 0
         prev = None
+        zero_streak = 0      # 连续几屏没有新增条目（滑到底后空转）
         self._rewind()
         self._wait_stable()
         while page <= slide_max:
@@ -1386,6 +1399,14 @@ class BeadsCollector:
             if goods == 0:
                 self.log("第%d屏是空的，到底了" % (page + 1))
                 break
+            # ★ 2026-12-23：连续 2 屏没有新增条目 → 判定到底，停止翻页（少扫空屏）
+            if fresh_n == 0:
+                zero_streak += 1
+                if zero_streak >= 2:
+                    self.log("连续 %d 屏没有新货 → 到底了，停止翻页" % zero_streak)
+                    break
+            else:
+                zero_streak = 0
             prev = sig
             page += 1
             if page > slide_max:

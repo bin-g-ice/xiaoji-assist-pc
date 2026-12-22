@@ -1294,7 +1294,10 @@ class ArenaTask(Task):
                     pass
             # ★ 胜负统计：结算页顶部横幅「胜利/失败」读一次就够，一场只记一次；
             #   读不出不猜，下一轮继续认（不因为统计影响任何点击/推进流程）。
-            if battle_seen and not result_read and settle0:
+            # ★ 2026-12-23：16448 三场全记「胜0 负0」，日志里明明点了「胜利」横幅。
+            #   原来要 battle_seen（认到战斗画面）才计数，这轮加载页直接跳结算就漏记。
+            #   改成只要识别到结算页就读横幅计数（一场仍只记一次，读不出不猜）。
+            if not result_read and settle0:
                 result_read = bool(self._record_result(dev, s))
             if lv["score"] >= 0.78:
                 log("结算页 → 点「离开」(%s)" % ("OCR" if lv["score"] == 1 else "%.2f" % lv["score"]))
@@ -1387,6 +1390,13 @@ class ArenaTask(Task):
                 return
             if nav.dismiss_exit_dialog(dev, img):
                 dev.sleep(1.0)
+                continue
+            # ★ 2026-12-23：退出后退到区域地图选关页时直接点「前往王国」，不再空按返回键
+            wm = nav.world_map_btn(img)
+            if wm:
+                log("退出竞技场后到区域地图 → 点「前往王国」回主界面")
+                dev.tap(wm["cx"], wm["cy"], "OCR:前往王国")
+                dev.sleep(6.0)
                 continue
             log("按返回键退出竞技场（第 %d 次）" % (i + 1))
             dev.back()

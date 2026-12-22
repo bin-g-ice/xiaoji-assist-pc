@@ -19,6 +19,8 @@ DEFAULTS = {
     "pass_choice": 3,
     "bounty_buy": False,
     "bounty_level": 1,
+    "bounty_max_fights": 6,      # 单轮悬赏最多打几场（0 = 不限）；防止把后面任务全挤掉
+    "bounty_max_minutes": 7,     # 单轮悬赏时间上限（分钟，0 = 不限）
     "yanshi_level": 0,
     "arena_mode": "all",
     "arena_rounds": 20,        # 单项「竞技场刷场」局数，0 = 不限

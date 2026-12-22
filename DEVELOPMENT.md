@@ -4,7 +4,7 @@
 > **硬性约定：每一次开发/修复/发版都必须同步更新本手册与 `WORKLOG.md`**，这样换模型、换设备、换人都能直接接着做。
 > 任何 AI 编码代理进入本仓库，先读根目录 `AGENTS.md`，再读本文件。
 
-当前版本：**1.5.45**（版本号唯一真源：`app/version.py`）
+当前版本：**1.5.46**（版本号唯一真源：`app/version.py`）
 源码仓库：`https://github.com/bin-g-ice/xiaoji-assist-pc.git`
 主运行目录：`D:\小鸡辅助`
 唯一实机验证实例：**`饼干人2 = 127.0.0.1:16416`**（另有 16448、16449 用于日常运行；测试一律在 16416 做）
@@ -17,7 +17,7 @@
 
 1. `AGENTS.md` —— 强制规则与每次开发必做清单
 2. 本文件 `DEVELOPMENT.md` —— 架构、规范、业务规则、坑位
-3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 14 节）
+3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 18 节）
 4. `README.md` —— 面板功能、已移植任务、用户侧发版流程
 5. `res/update.json` —— 在线更新源与 CDN 地址
 
@@ -179,6 +179,18 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
   - 模板：`res/dog_party_{card,select,start,title,matching,leave}.png`（8 张实机截图矩阵实测：每个模板只在自己那张 1.000，其余 0.000）。
   - 跨 0 点清票：新一天票已重置→不写今日完成，约到 10:00 再来；`MAX_GAMES=8` 防死循环。
 - 矿山：点战斗入口后无面板且仍在矿山主界面 = 空状态返回 `skip`；矿车强化时若上方有「点击完成」结算层先 `nav.tap_continue` 再找 X。
+- **设备掉线与区域地图（v1.5.46，2026-12-23 运行日志）**：
+  - `nav.back_to_main`：新增 `world_map_btn(img)`（OCR 命中「世界地图/大陆探险日志」且右下有「前往王国」）→ 直接点「前往王国」，不再记认不出按返回（活动结束/竞技场退出常落在这里，每次白耗 20~30s）；未知分支发现 `front_pkg != GAME_PKG`（模拟器重启后停在安卓桌面）→ `dev.ensure_game()` 拉起游戏；标题页「点击开始」点过后 15 秒内只等不再连点。
+  - `Device.cap()`：`cap_fail_streak` 计数，连续截图失败只打第一行 + 每 10 次一行，并退避（0.35s/次，上限 2s）；恢复时打一行「截图已恢复」。
+  - `InstanceRunner`：`_device_lost()`（`cap_fail_streak>=5` 或 adb 不在线）+ `_recover_device(max_wait=180)`：等 adb 上线 → 必要时 `mumusdk.ensure_instance_running` → 等截图 → `ensure_game` → `back_to_main`。任务开始前掉线先恢复；任务跑到一半掉线（且非 defer）→ 恢复后**重跑本任务一次**，不算失败、不进 10 分钟重试。
+- **每日悬赏（v1.5.46）**：
+  - 入场券：使用后游戏直接开打（不再回准备页）→ `_ticket_popup_act` 之后用 `_in_fight_or_settle()`（战斗倒计时/自动/胜利失败横幅/结算按钮）确认，是则直接等结算；`_start_fight` 的「再点一次准备战斗」前也先判一次。`_in_battle` 倒计时区域补左上 `[0,0,0.16,0.14]`（实机计时在左上 00:31.07）。
+  - 单轮预算：设置 `bounty_max_fights`（默认 6 场）/ `bounty_max_minutes`（默认 7 分钟），0=不限；面板「单轮最多打 / 单轮时间上限」。到点收工，剩余票下次再打，避免一场接一场把后面任务全挤掉。
+  - 配料弹窗「今日不再显示」：先看原位是否已勾（5 个偏移任一绿度≥12），未勾再用 0.048/0.038/0.058/0.068/0.030 五个偏移勾选。
+- **王国竞技场（v1.5.46）**：胜负计数不再依赖 `battle_seen`——只要 `_on_settle` 为真且本场未记，就读横幅 `_record_result`（读不出不猜）；`_leave_arena` 退到区域地图时直接点「前往王国」。
+- **许愿树（v1.5.46）**：`_refresh` 模板阈值 0.78→0.85；点后等 1.1s 看是否进入刷新倒计时（`_slot_waits` 含该槽或绿键消失），没生效补点一次。
+- **商店采集（v1.5.46）**：道具页（鹦鹉）按「本屏新增条目数」、贝艺廊按 `fresh_n`，连续 2 屏为 0 就判到底停止翻页（实机滑到底后还空扫 1~2 屏）。
+- **研究室（v1.5.46）**：自动选择研究后仍提示「没有进行中的研究」时存 `lab_auto_empty` 现场图（同画面去重），便于排查材料不足。
 - 热更新：`app/core/updater.py` 检查 GitHub latest release；**必须保证线上 Release 附件齐全（全量 zip + version.json + manifest + 增量 + 补丁）**，否则本地新版本不会提示更新。
 
 ---
@@ -230,7 +242,7 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 ## 7. 测试与验收规范
 
 - 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 14 个：
-  `test_arena_recall`、`test_bounty_reward`、`test_candy_arena`、`test_dog_party`、`test_ghost_scope`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_wish_shortage`、`test_yanshi`。
+  `test_arena_recall`、`test_bounty_reward`、`test_candy_arena`、`test_dog_party`、`test_ghost_scope`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_opt_20261223`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_wish_shortage`、`test_yanshi`。
 - 新增修复必须补对应回归测试；改核心识别逻辑优先用真实过程截图 fixture。
 - 实机验证只用 `饼干人2 = 127.0.0.1:16416`；日志审计看任务完成/失败、星星塔 14 场「离开」坐标 `(0.770,0.905)` 为胜、`(0.915)` 为败。
 - 发版前确认：全套测试 rc=0、桌面安装器版本正确、GitHub Release 资产齐全、`git status` 干净。
@@ -265,3 +277,4 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 15 节：星星塔多点冗余识别/预览页三星复核、通行证无 X 确认弹窗、切换设备窗口唤出（v1.5.43）
 - 16 节：每日悬赏技能粉末/砂糖结晶自选持有最少项（v1.5.44）
 - 17 节：蛋糕犬大集合（10-12 / 22-24 开放、窗口内优先清票）+ 贝艺廊售罄改按绿色购买键判定（v1.5.45）
+- 18 节：按 12-23 运行日志修 8 项（掉线自愈/区域地图回主/悬赏入场券与预算/竞技场胜负/许愿树刷新校验/商店空屏停/日志降噪）（v1.5.46）

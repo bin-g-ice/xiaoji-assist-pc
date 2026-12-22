@@ -475,6 +475,74 @@ class InstanceRunner:
             self.current_task = ""
             self.idle_next = None
 
+    def _device_lost(self):
+        """设备是否处于掉线/截图连续失败状态。"""
+        try:
+            if int(getattr(self.dev, "cap_fail_streak", 0) or 0) >= 5:
+                return True
+            return not self.dev.adb.online()
+        except Exception:
+            return False
+
+    def _recover_device(self, max_wait=180):
+        """模拟器/adb 掉线后恢复：等 adb 上线 → 拉起游戏 → 收敛到主界面。
+
+        ★ 2026-12-23：今天 00:40 两台实例同时掉线，任务被拖到失败并进入 10 分钟
+          重试，后续任务全废。掉线属于设备问题，不该算任务失败：暂停队列等设备
+          回来（必要时重启模拟器 + 拉起游戏），恢复后由调用方重跑当前任务。
+        返回 True = 已恢复且游戏可操作。
+        """
+        self.status = "等待模拟器"
+        t0 = time.time()
+        self.log("设备掉线 → 暂停队列，等待模拟器恢复（最多 %d 秒）…" % max_wait)
+        restarted = False
+        while time.time() - t0 < max_wait and not self._stop.is_set():
+            try:
+                if self.dev.adb.online():
+                    break
+            except Exception:
+                pass
+            if not restarted and time.time() - t0 >= 4:
+                restarted = True
+                self.log("实例仍未在线 → 尝试在后台重新启动模拟器…")
+                try:
+                    mumusdk.ensure_instance_running(self.dev.serial, self.dev.adb,
+                                                    log=self.log, name=self.name)
+                except Exception as e:
+                    self.log("重启模拟器异常：%s" % e)
+            self._sleep_break(3, watch_mail=False)
+        try:
+            online = self.dev.adb.online()
+        except Exception:
+            online = False
+        if not online:
+            self.log("设备恢复超时（%d 秒仍未连上）→ 稍后再试" % max_wait)
+            return False
+        self.dev.invalidate()
+        got = False
+        for _ in range(8):
+            if self._stop.is_set():
+                return False
+            if self.dev.cap() is not None:
+                got = True
+                break
+            self._sleep_break(2, watch_mail=False)
+        if not got:
+            self.log("adb 已在线但截图仍失败 → 稍后再试")
+            return False
+        try:
+            if not self.dev.ensure_game(timeout=60):
+                self.log("游戏未能回到前台 → 稍后再试")
+                return False
+        except Exception as e:
+            self.log("拉起游戏异常：%s" % e)
+        try:
+            nav.back_to_main(self.dev, 8)
+        except Exception:
+            pass
+        self.log("设备已恢复（耗时 %.0f 秒）→ 继续队列" % (time.time() - t0))
+        return True
+
     def _scheduled_restart(self):
         """到点重启模拟器；返回 True 表示本轮已处理（调用方 continue）。
 
@@ -662,6 +730,15 @@ class InstanceRunner:
                     self.log("[邮箱] 检查异常：%s" % e)
                 if self._stop.is_set():
                     break
+                # ★ 2026-12-23：进任务前先看设备是否掉线，避免把任务跑在死 adb 上刷失败
+                if self._device_lost():
+                    self.status = "等待模拟器"
+                    self.log("任务开始前发现设备掉线 → 先尝试恢复")
+                    if not self._recover_device():
+                        self.log("设备未恢复 → 本轮任务先不做，稍后重试")
+                        break
+                    if self._stop.is_set():
+                        break
                 self.current_task = task.label
                 self.status = "运行中：" + task.label
                 self.log("---- 任务：%s ----" % task.label)
@@ -679,7 +756,20 @@ class InstanceRunner:
                     self.log("[%s] 异常：%s" % (task.label, traceback.format_exc().strip().splitlines()[-1]))
                     traceback.print_exc()
                     ok = False
-                took = time.time() - t0
+                # ★ 2026-12-23：任务跑到一半设备掉线（截图/点击全失败）→ 不算任务失败，
+                #   恢复设备后重跑本任务一次（悬赏/竞技场等会从当前界面继续）。
+                if not ok and not getattr(task, "defer_until", None) and self._device_lost():
+                    self.log("[%s] 中途设备掉线 → 先恢复设备，再重跑本任务一次" % task.label)
+                    if self._recover_device():
+                        t1 = time.time()
+                        try:
+                            ok = bool(task.run(self.dev))
+                        except Exception:
+                            self.log("[%s] 重跑异常：%s"
+                                     % (task.label, traceback.format_exc().strip().splitlines()[-1]))
+                            ok = False
+                        took = time.time() - t0
+                        self.log("[%s] 恢复后重跑用时 %.1fs" % (task.label, time.time() - t1))
                 if ok:
                     self.stats["ok"] += 1
                     self.log("[%s] 完成，用时 %.1fs" % (task.label, took))

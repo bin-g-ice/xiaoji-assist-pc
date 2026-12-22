@@ -224,7 +224,17 @@ class BountyTask(Task):
         if no_more:
             cys = no_more["cy"]
             ticked = False
-            for off in (0.048, 0.038, 0.058):
+            # ★ 2026-12-23：今天偏移 0.038/0.048/0.058 三次都没勾上（白点 3 下）。
+            #   先看原位是否已勾上；再补 0.068 / 0.030 两个更宽偏移。
+            base_img = dev.cap()
+            if base_img is not None:
+                for off in (0.048, 0.038, 0.058, 0.068, 0.030):
+                    bx0 = min(0.95, no_more["cx"] + off)
+                    if V.greenness(base_img, bx0, cys, 0.014, 0.014) >= 12:
+                        ticked = True
+                        dev.log("「今日不再显示」看起来已经勾上了 → 不再重复点")
+                        break
+            for off in (() if ticked else (0.048, 0.038, 0.058, 0.068, 0.030)):
                 bx = min(0.95, no_more["cx"] + off)
                 dev.log("勾选「今日不再显示」@(%.3f,%.3f)" % (bx, cys))
                 dev.tap(bx, cys, "图色:今日不再显示勾选框")
@@ -284,9 +294,37 @@ class BountyTask(Task):
                     return True
         except Exception:
             pass
+        # ★ 2026-12-23 实机截图：战斗倒计时在左上角（00:31.07），旧区域只看顶部居中
+        #   → 战斗中偶尔认不出，改成左上 + 顶部居中两块都看。
+        for box in ([0.0, 0.0, 0.16, 0.14], [0.30, 0.0, 0.70, 0.14]):
+            try:
+                for it in ocr.read_text(img, box):
+                    if re.search(r"\d{1,2}[:：]\d{2}", str(it["text"])):
+                        return True
+            except Exception:
+                pass
+        return False
+
+    def _in_fight_or_settle(self, img):
+        """入场券使用后/开战后判断：已经在战斗或结算页吗（不用再找「准备战斗」）。
+
+        ★ 2026-12-23：16448 实机，用入场券后游戏直接开打，旧流程又等「准备战斗」
+          20 秒 + 盲点 2 次才靠 OCR 发现已经在打，白耗约 55 秒还存一张失败图。
+        """
+        if img is None:
+            return False
+        if self._in_battle(img):
+            return True
         try:
-            for it in ocr.read_text(img, [0.30, 0.0, 0.70, 0.14]):
-                if re.search(r"\d{1,2}[:：]\d{2}", str(it["text"])):
+            sp = self._settle_buttons(img)
+            if sp.get("again") or sp.get("leave"):
+                return True
+        except Exception:
+            pass
+        try:
+            for it in ocr.read_text(img, [0.30, 0.06, 0.70, 0.32]):
+                t = re.sub(r"\s+", "", str(it.get("text", "")))
+                if any(w in t for w in ("胜利", "失败", "战败")):
                     return True
         except Exception:
             pass
@@ -668,14 +706,28 @@ class BountyTask(Task):
                 self._confirm_warn(dev, img)
                 continue
             if self._ticket_popup_act(dev, img):
-                log("已使用悬赏入场券 → 重新点准备战斗")
-                pb = self._wait_tpl(dev, "bounty_prep_btn.png", [0.62, 0.85, 1.0, 0.99], 0.80, 6)
-                if not pb:
-                    pb = self._wait_word(dev, ["准备战斗"], 3)
-                if pb:
-                    dev.tap(pb["cx"], pb["cy"], "模板:准备战斗")
-                    deadline = time.time() + 25
-                    re_prepped = 0
+                log("已使用悬赏入场券 → 确认是否直接开打")
+                # ★ 2026-12-23：使用入场券后游戏直接进战斗，不再停在准备页。
+                #   先看几秒是不是已经在战斗/结算，是就直接等结果，别再找准备按钮。
+                went = False
+                for _ in range(6):
+                    dev.sleep(1.2)
+                    im = dev.cap()
+                    if self._in_fight_or_settle(im):
+                        log("使用入场券后已在战斗/结算 → 直接等结果")
+                        return True
+                    pb0 = self._word_hit(im, ["准备战斗", "战斗开始"], [0.60, 0.84, 1.0, 0.99]) if im is not None else None
+                    if pb0:
+                        went = True
+                        break
+                if went:
+                    pb = self._wait_tpl(dev, "bounty_prep_btn.png", [0.62, 0.85, 1.0, 0.99], 0.80, 4)
+                    if not pb:
+                        pb = self._wait_word(dev, ["准备战斗", "战斗开始"], 2)
+                    if pb:
+                        dev.tap(pb["cx"], pb["cy"], "模板:准备战斗")
+                        deadline = time.time() + 25
+                        re_prepped = 0
                 continue
             fight_txt = ""
             try:
@@ -718,6 +770,9 @@ class BountyTask(Task):
                     deadline = time.time() + 25
                     re_prepped = 0
                 continue
+            if self._in_fight_or_settle(img):
+                log("已经在战斗/结算画面 → 不再点准备战斗，直接等结果")
+                return True
             if re_prepped < 1:
                 re_prepped += 1
                 log("还没出现「战斗开始」→ 再点一次准备战斗")
@@ -792,7 +847,18 @@ class BountyTask(Task):
         timg = dev.cap()
         if timg is not None and self._ticket_popup_act(dev, timg):
             dev.sleep(1.2)
-            self._start_fight(dev)
+            # ★ 2026-12-23：使用入场券后直接开打（不再回准备页）。先看几秒：
+            #   已在战斗/结算 → 直接交给上层等结算；还在准备页才点开始。
+            for _ in range(6):
+                im = dev.cap()
+                if self._in_fight_or_settle(im):
+                    log("使用入场券后已进入战斗/结算 → 直接等结果")
+                    return True
+                pb0 = self._word_hit(im, ["准备战斗", "战斗开始"], [0.60, 0.84, 1.0, 0.99]) if im is not None else None
+                if pb0:
+                    self._start_fight(dev)
+                    return True
+                dev.sleep(1.5)
             return True
         if not self._buy_ticket(dev):
             log("没出现「补充」弹窗（可能钻石不足/次数上限）")
@@ -942,7 +1008,27 @@ class BountyTask(Task):
 
         fought = 0
         tickets = left
+        # ★ 2026-12-23：悬赏今天占了整轮 1/3~1/2 时间（16416 521s / 16448 849s），
+        #   把后面的任务全挤掉。加可配置预算（场次 / 分钟，0 = 不限），到点收工。
+        try:
+            max_fights = int(settings.get("bounty_max_fights", 6) or 0)
+        except Exception:
+            max_fights = 6
+        try:
+            max_min = float(settings.get("bounty_max_minutes", 7) or 0)
+        except Exception:
+            max_min = 7
+        t_start = time.time()
         for _ in range(40):
+            if max_fights > 0 and fought >= max_fights:
+                log("本次悬赏已打 %d 场（达到上限 %d 场）→ 收工，剩余 %s 张票下次再打"
+                    % (fought, max_fights, "?" if tickets < 0 else tickets))
+                break
+            if max_min > 0 and time.time() - t_start >= max_min * 60:
+                log("本次悬赏已用时 %.1f 分钟（达到上限 %.0f 分钟）→ 收工，剩余 %s 张票下次再打"
+                    % ((time.time() - t_start) / 60.0, max_min,
+                       "?" if tickets < 0 else tickets))
+                break
             sp = self._wait_settle(dev, 200)      # 战斗本身可能 2 分钟以上，留够时间
             if sp is None:
                 log("等结算超时，停手（不标记完成，下次轮询再试）")
