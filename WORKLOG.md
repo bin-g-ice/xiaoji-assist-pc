@@ -239,3 +239,34 @@
 - 星塔显式收集：`_record_fail` →「星塔失败关卡」（塔/层/原因/次数/星数）；`_pick_target` 塔名认不出→「星塔找不到塔」、切塔失败→「星塔切塔失败/找不到下一个塔」、四塔无候选→「星塔找不到可打关卡」；`run` 两处没到地图→「星塔找不到塔/地图」。
 - APK 同步：新增 `lib/问题收集.js`，`主.js` 日志 feed + autoSnap 进收集；`功能/共鸣星星塔.js` 失败关卡/找不到地图/塔名认不出/切塔失败/开战未成功/结算未完成全进收集。
 - 回归：新增 `tests/test_issue_collect.py`（note_issue 上下文+去重、日志兜底、星塔失败入库、找塔分支存在性），全套 17 个测试脚本 rc=0。
+
+### 23. 界面精美化与灵动化（2026-12-24，v1.5.51）
+- 用户：软件 UI 再优化得精美灵动一点，参考了 PySide6-SiliconUI / PyOneDark / BackDrop 等开源方案的思路（玻璃质感、悬停反馈、微动效），不引入第三方依赖，全部用 PySide6 原生控件+QSS+属性动画手写。
+- `app/ui/theme.py`：调色板补全 Disabled 状态色，强调色 #7A6BFF→#5B8CFF。
+- `app/ui/main_window.py`：
+  - STYLE：面板/卡片/物品卡改纵向渐变玻璃质感，圆角 18/13/11；卡片悬停变亮+紫边，选中态斜向渐变+左侧光条；导航选中态胶囊渐变+左侧高亮；主按钮悬停/按下/禁用三态；按钮按下紫色反馈；输入框聚焦高亮；提示框/菜单/滚动条悬停/复选框渐变勾选样式。
+  - BackgroundWidget：缓存缩放底图（不再每帧缩放），叠纵向渐变暗幕 + 左上紫蓝径向柔光；无壁纸时改渐变底。
+  - 顶栏标题旁新增版本号徽章 `vX.Y.Z`；「全部开始」主按钮加紫色柔光投影。
+  - 切页 `_on_page_changed`：同步左侧导航选中态 + 200ms 淡入（QGraphicsOpacityEffect + OutCubic，结束后摘除 effect）。
+  - 首次显示整窗 320ms 淡入（从托盘点出不重复）。
+  - AccountCard 运行状态灯呼吸脉冲（_tick 400ms 变色，离线红/仅连接绿/运行动态绿）。
+- 验证：py_compile 通过；离屏 QApplication 实建 MainWindow + 截图确认布局无异常；全套 17 个测试脚本继续 rc=0。
+
+### 24. 方案 A 主面板（Bento 深色驾驶舱）+ 更新公告（2026-12-24，v1.5.51）
+- 用户看过三套排版实例后选定「方案 A（Bento 驾驶舱）」的主界面，并提三点：
+  1) 单项功能不要「实例」下拉，改为跟随当前选中/正在显示的实例（切画面即切单项目标，不用手动选）；
+  2) 检测到更新也要有公告弹出来告诉玩家更新了哪些；
+  3) 问热更新能否把 UI 一起更新。
+- 重写 `app/ui/main_window.py`：
+  - `STYLE` 全量换成 Bento 深色样式（面板 20 圆角深色渐变 + 细白描边，强调色 #7A6BFF→#5B8CFF，胶囊绿 #5FE3AE，小号 12px 正文密度）；背景 `BackgroundWidget` 暗幕加深（alpha 172/198/224）保证深色卡片对比。
+  - `_build`：去掉底部悬浮 Dock；顶栏 = 图标+小鸡辅助+vX.Y.Z | 横向页签(账号/任务/激活/设置) | 壁纸·已选/在线胶囊/⚙。
+  - `_build_accounts_page` 改三列：左=实时画面卡（头像/账号/ADB/状态胶囊 + 画面内浮层标签 + 开始/停止/删除/连接/模拟器实例 + 状态）+ 运行日志卡；中=账号卡（在线计数 + 列表 + 添加实例）与单项功能卡；右=任务配置卡（新增 `RingWidget` 圆环 + 已勾选/未勾选/轮询间隔 + 「配置 ›」）、全局控制卡（全部开始/暂停/全部停止 + 新增 `ToggleSwitch` 三开关：隐身窗口/开发模式/自动检查更新）、系统卡（壁纸/adb/问题收集/授权状态）。
+  - 单项功能：删掉 `cb_solo_inst` 下拉与「显示该窗口」按钮，改只读标签 `lb_solo_inst`（跟随 `_selected`）；`_refresh_solo_insts / _load_solo_config / _solo_inst` 全部按当前选中账号的 serial 取；`_tick` 同步状态。
+  - 旧 `btn_ghost / cb_dev_bar` 保留为隐藏代理控件，与右侧开关双向同步（`_apply_ghost / _toggle_ghost / _toggle_step_shots`）；`_render_license` 同步系统卡授权状态；`_refresh_sys_card` 跟壁纸/adb 设置刷新。
+- 更新公告（`app/ui/announce_ui.py / update_ui.py / core/updater.py / main_window.py`）：
+  - `AnnounceDialog` 新增 `mode="found"`（顶部「当前 → 新版·增量/全量大小」、正文 notes 分段、按钮「稍后再说 / 立即更新」、「忽略此版本」只在稍后时生效）与 `extra` 参数；底部提示改独占一行防挤压。
+  - `UpdateFlow._on_checked` 用 `AnnounceDialog(found)` 取代原 QMessageBox.question（不再截断 900 字），并把 `announce_version/announce_notes/announce_seen` 写进 `update.json`；`_on_downloaded` 先弹 `AnnounceDialog(update, 10 秒倒计时)` 再覆盖并退出（修掉旧顺序下弹窗与 800ms 退出竞争的问题）。
+  - `updater.set_announce_snoozed()` 落盘「忽略此版本」；主窗口 `_maybe_show_whatsnew()` 启动 1.6s 后检查 `announce_version == APP_VERSION 且未 seen/未 snooze` → 弹 `mode="after"` 公告并记 seen。
+  - 回答用户：热更新 delta 以 exe+_internal 为基准，界面代码都在 exe 里 → 能随更新一起换新 UI；用户壁纸/data/调试不会被覆盖。
+- 验证：`_shot_ui.py` 实窗口抓图确认主界面、任务/设置/激活页、公告弹窗渲染正常；全套 17 个测试脚本 rc=0。
+

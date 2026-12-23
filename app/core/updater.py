@@ -575,6 +575,13 @@ def _start_apply(src_dir, base_dir=None, pid=None):
     return True, "已启动更新，程序将自动重启"
 
 
+def set_announce_snoozed(version):
+    """「忽略此版本」：记住版本号，下次同一版本不再弹更新公告。"""
+    cfg = load_config()
+    cfg["announce_snooze"] = str(version or "").lstrip("vV")
+    save_config(cfg)
+
+
 def apply_update(zip_path, base_dir=None, expect_sha=None, pid=None):
     """全量：解压 zip 到 stage 后覆盖安装目录，主程序退出后自动重启。
 

@@ -5,6 +5,7 @@
 关闭窗口 = 最小化到系统托盘后台运行。"""
 import glob
 import json
+import math
 import os
 import re
 import subprocess
@@ -13,14 +14,19 @@ import time
 import uuid
 
 import cv2
-from PySide6.QtCore import Qt, QTimer, Signal, QObject
-from PySide6.QtGui import QAction, QColor, QIcon, QImage, QPainter, QPixmap
+from PySide6.QtCore import (
+    QEasingCurve, QObject, QPropertyAnimation, QRectF, Qt, QTimer, Signal,
+)
+from PySide6.QtGui import (
+    QAction, QColor, QIcon, QImage, QLinearGradient, QPainter, QPen, QPixmap,
+    QRadialGradient,
+)
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
-    QFrame, QGridLayout, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
-    QSizePolicy, QSpinBox, QStackedWidget, QSystemTrayIcon, QToolBox,
-    QVBoxLayout, QWidget,
+    QAbstractButton, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
+    QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QGridLayout,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
+    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+    QSpinBox, QStackedWidget, QSystemTrayIcon, QToolBox, QVBoxLayout, QWidget,
 )
 
 from ..config import TASK_ORDER, load_config, save_config
@@ -28,6 +34,7 @@ from ..core import applog, gamecfg, license, mumusdk, mumuwindow, paths, setting
 from ..core.runner import AUTO_CD_TASKS, DEFAULT_INTERVAL_MIN, TASK_INTERVAL_MIN, InstanceRunner
 from ..tasks import REGISTRY
 from ..version import APP_VERSION
+from .announce_ui import AnnounceDialog
 from .emulator_dialog import EmulatorDialog
 from .update_ui import UpdateFlow
 
@@ -147,173 +154,336 @@ def make_icon(size=64):
 
 STYLE = """
 * { font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
-QMainWindow, QDialog { background: transparent; color: #EAECF5; }
+QMainWindow, QDialog { background: transparent; color: #E8EAF2; }
 QWidget#bg { background: transparent; }
+QLabel { color: #E8EAF2; }
+
+/* ===== 卡片面板（Bento 深色） ===== */
 QFrame#panel {
-    background: rgba(17, 19, 30, 0.62);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    border-radius: 16px;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(19, 22, 33, 0.94), stop:1 rgba(15, 17, 25, 0.94));
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    border-radius: 20px;
 }
 QFrame#card {
-    background: rgba(26, 29, 43, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.028);
+    border: 1px solid rgba(255, 255, 255, 0.055);
+    border-radius: 13px;
 }
+QFrame#card:hover { background: rgba(255, 255, 255, 0.055); border-color: rgba(255, 255, 255, 0.11); }
 QFrame#card[selected="true"] {
-    background: rgba(86, 80, 178, 0.55);
-    border: 1px solid rgba(150, 140, 255, 0.85);
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+        stop:0 rgba(122, 107, 255, 0.20), stop:1 rgba(91, 140, 255, 0.06));
+    border: 1px solid rgba(122, 107, 255, 0.62);
 }
-QLabel#title { font-size: 20px; font-weight: bold; color: #FFFFFF; }
-QLabel#h1 { font-size: 17px; font-weight: bold; color: #FFFFFF; }
-QLabel#sub { color: #A7ADBF; font-size: 12px; }
-QLabel#chip {
-    background: rgba(80, 200, 140, 0.18);
-    color: #6FE0A8; border: 1px solid rgba(80, 200, 140, 0.5);
-    border-radius: 11px; padding: 3px 12px; font-size: 12px;
-}
-QPushButton { background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.10);
-    border-radius: 9px; padding: 6px 14px; color: #E6E8F2; }
-QPushButton:hover { background: rgba(255,255,255,0.14); }
-QPushButton#primary {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7A6BFF, stop:1 #5B8CFF);
-    border: none; border-radius: 11px; padding: 10px 26px;
-    color: white; font-size: 14px; font-weight: bold;
-}
-QPushButton#primary:hover { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8B7CFF, stop:1 #6C9DFF); }
-QPushButton#danger { background: rgba(200, 70, 90, 0.30); border: 1px solid rgba(230,90,110,0.45); }
-QPushButton#nav {
-    text-align: left; padding: 11px 16px; border-radius: 10px;
-    background: transparent; border: none; color: #B9BECF; font-size: 13px;
-}
-QPushButton#nav:hover { background: rgba(255,255,255,0.06); }
-QPushButton#nav:checked {
-    background: rgba(110, 100, 255, 0.30);
-    color: #FFFFFF; font-weight: bold;
-    border-left: 3px solid #8B7CFF;
-}
-QLineEdit, QSpinBox, QComboBox {
-    background: rgba(10, 12, 20, 0.65);
-    border: 1px solid rgba(255,255,255,0.12);
-    border-radius: 7px; padding: 4px 8px; color: #EAECF5;
-}
-QComboBox QAbstractItemView {
-    background-color: #1B1D2A;
-    color: #EAECF5;
-    selection-background-color: rgba(110, 100, 255, 0.55);
-    border: 1px solid rgba(255,255,255,0.14);
-    outline: none;
-}
-QComboBox::drop-down { border: none; width: 20px; }
-QSpinBox::up-button, QSpinBox::down-button {
-    background: rgba(255,255,255,0.08); border: none; width: 16px;
-}
-QSpinBox QLineEdit, QDoubleSpinBox QLineEdit {
-    color: #EAECF5; background: transparent; border: none; padding: 0;
-}
-QComboBox QLineEdit { color: #EAECF5; background: transparent; }
-QWidget#stepper {
-    background: rgba(10, 12, 20, 0.72);
-    border: 1px solid rgba(255,255,255,0.14);
-    border-radius: 15px;
+QFrame#settingsbox {
+    background: rgba(255, 255, 255, 0.028);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 16px;
 }
 QFrame#itemcard {
-    background: rgba(26, 29, 43, 0.72);
-    border: 1px solid rgba(255,255,255,0.08);
-    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.030);
+    border: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 12px;
 }
-QFrame#itemcard:hover {
-    border-color: rgba(150, 140, 255, 0.55);
-    background: rgba(42, 46, 66, 0.85);
-}
+QFrame#itemcard:hover { border-color: rgba(122, 107, 255, 0.60); background: rgba(122, 107, 255, 0.10); }
 QFrame#itemcard[checked="true"] {
-    background: rgba(86, 80, 178, 0.50);
-    border: 1px solid rgba(150, 140, 255, 0.95);
+    background: rgba(122, 107, 255, 0.20);
+    border: 1px solid rgba(122, 107, 255, 0.75);
 }
-QPushButton#mini { padding: 2px 10px; font-size: 11px; border-radius: 6px; }
-QLabel { color: #E6E8F2; }
-QTableWidget {
-    background: rgba(10, 12, 20, 0.85);
-    alternate-background-color: rgba(18, 20, 30, 0.90);
-    color: #DDE0EA;
-    gridline-color: rgba(255,255,255,0.06);
-    border: 1px solid rgba(255,255,255,0.10);
-    border-radius: 10px;
-    selection-background-color: rgba(110, 100, 255, 0.40);
-    selection-color: #FFFFFF;
+
+/* ===== 文字 ===== */
+QLabel#title { font-size: 16px; font-weight: bold; color: #FFFFFF; }
+QLabel#ver {
+    background: rgba(122, 107, 255, 0.16); color: #B9B1FF;
+    border: 1px solid rgba(122, 107, 255, 0.38); border-radius: 7px;
+    padding: 1px 7px; font-size: 10px; font-weight: bold;
 }
-QHeaderView::section {
-    background: rgba(30, 33, 50, 0.92);
-    color: #C9CEDC;
-    border: none;
-    padding: 6px;
+QLabel#h1 { font-size: 15px; font-weight: bold; color: #FFFFFF; }
+QLabel#h2 { font-size: 15px; font-weight: bold; color: #FFFFFF; }
+QLabel#cardtitle { font-size: 12px; font-weight: bold; color: #CBD1E2; }
+QLabel#sub { color: #8E96AC; font-size: 11.5px; }
+QLabel#kvval { color: #E8EAF2; font-size: 12px; font-weight: bold; }
+QLabel#avatar {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
+        stop:0 rgba(122, 107, 255, 0.30), stop:1 rgba(91, 140, 255, 0.16));
+    border: 1px solid rgba(122, 107, 255, 0.35); border-radius: 11px; font-size: 18px;
 }
-QTableWidget QTableCornerButton::section { background: rgba(30, 33, 50, 0.92); }
-QFrame#settingsbox {
-    background: rgba(28, 31, 48, 0.55);
-    border: 1px solid rgba(255,255,255,0.07);
+QLabel#chip {
+    background: rgba(69, 212, 147, 0.10); color: #5FE3AE;
+    border: 1px solid rgba(69, 212, 147, 0.28); border-radius: 11px;
+    padding: 3px 10px; font-size: 11px; font-weight: bold;
+}
+QLabel#chipdim {
+    background: rgba(255, 255, 255, 0.05); color: #AEB6CB;
+    border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 10px;
+    padding: 3px 9px; font-size: 11px;
+}
+QLabel#overlay {
+    background: rgba(8, 10, 16, 0.62); color: #C9D0E2;
+    border: 1px solid rgba(255, 255, 255, 0.10); border-radius: 7px;
+    padding: 2px 8px; font-size: 10.5px;
+}
+QLabel#logtitle { color: #CBD1E2; font-weight: bold; font-size: 12px; }
+
+/* ===== 按钮 ===== */
+QPushButton {
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.085);
+    border-radius: 10px; padding: 6px 13px; color: #DDE2F0; font-size: 12px;
+}
+QPushButton:hover { background: rgba(255, 255, 255, 0.085); border-color: rgba(255, 255, 255, 0.16); color: #FFFFFF; }
+QPushButton:pressed { background: rgba(122, 107, 255, 0.32); }
+QPushButton:disabled { background: rgba(255, 255, 255, 0.022); color: #5E6478; border-color: rgba(255, 255, 255, 0.05); }
+QPushButton#primary {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7A6BFF, stop:1 #5B8CFF);
+    border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 11px;
+    padding: 9px 20px; color: #FFFFFF; font-size: 13px; font-weight: bold;
+}
+QPushButton#primary:hover {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8A7CFF, stop:1 #6C9BFF);
+    border-color: rgba(255, 255, 255, 0.34);
+}
+QPushButton#primary:pressed {
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #6A5BF0, stop:1 #4C7DF0);
+}
+QPushButton#primary:disabled {
+    background: rgba(122, 107, 255, 0.16); color: #8F93B0;
+    border-color: rgba(122, 107, 255, 0.16);
+}
+QPushButton#danger {
+    background: rgba(238, 111, 134, 0.10); border: 1px solid rgba(238, 111, 134, 0.28);
+    color: #FF96A6;
+}
+QPushButton#danger:hover { background: rgba(238, 111, 134, 0.22); border-color: rgba(238, 111, 134, 0.55); color: #FFC2CB; }
+QPushButton#mini { padding: 2px 9px; font-size: 11px; border-radius: 8px; }
+QPushButton#linkbtn { background: transparent; border: none; color: #8F9BFF; font-size: 11px; padding: 1px 2px; }
+QPushButton#linkbtn:hover { color: #B9C2FF; }
+
+/* ===== 顶部横向页签 ===== */
+QFrame#navdock {
+    background: rgba(255, 255, 255, 0.035);
+    border: 1px solid rgba(255, 255, 255, 0.075);
     border-radius: 14px;
 }
-QCheckBox { font-size: 13px; }
-QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; }
-QComboBox { min-height: 26px; font-size: 13px; }
+QPushButton#navtab {
+    background: transparent; border: 1px solid transparent; border-radius: 10px;
+    padding: 7px 16px; color: #9AA3B8; font-size: 12.5px; font-weight: normal;
+}
+QPushButton#navtab:hover { background: rgba(255, 255, 255, 0.055); color: #FFFFFF; }
+QPushButton#navtab:pressed { background: rgba(122, 107, 255, 0.20); }
+QPushButton#navtab:checked {
+    background: rgba(122, 107, 255, 0.20);
+    border: 1px solid rgba(122, 107, 255, 0.55);
+    color: #FFFFFF; font-weight: bold;
+}
+QFrame#dock { background: rgba(19, 22, 33, 0.92); border: 1px solid rgba(255, 255, 255, 0.075); border-radius: 20px; }
+
+/* ===== 输入控件 ===== */
+QLineEdit, QSpinBox, QComboBox {
+    background: rgba(9, 11, 18, 0.85);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 9px; padding: 5px 9px; color: #E8EAF2; font-size: 12px;
+}
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus {
+    border-color: rgba(122, 107, 255, 0.80); background: rgba(12, 15, 24, 0.95);
+}
+QComboBox:hover { border-color: rgba(255, 255, 255, 0.18); }
+QComboBox::drop-down { border: none; width: 20px; }
+QComboBox QAbstractItemView {
+    background-color: #141827; color: #E8EAF2;
+    selection-background-color: rgba(122, 107, 255, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.10); outline: none;
+}
+QSpinBox::up-button, QSpinBox::down-button {
+    background: rgba(255, 255, 255, 0.06); border: none; width: 15px;
+}
+QSpinBox QLineEdit, QDoubleSpinBox QLineEdit { color: #E8EAF2; background: transparent; border: none; padding: 0; }
+QComboBox QLineEdit { color: #E8EAF2; background: transparent; }
+QToolTip {
+    background: #1A1E2E; color: #E8EAF2;
+    border: 1px solid rgba(122, 107, 255, 0.45); border-radius: 8px; padding: 5px 8px;
+}
+QMenu { background: #171B29; color: #E8EAF2; border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 12px; padding: 6px; }
+QMenu::item { padding: 6px 18px; border-radius: 7px; }
+QMenu::item:selected { background: rgba(122, 107, 255, 0.45); }
+QMessageBox { background: #141827; }
+
+/* ===== 步进器 / 物品库 ===== */
+QWidget#stepper { background: rgba(9, 11, 18, 0.85); border: 1px solid rgba(255, 255, 255, 0.09); border-radius: 14px; }
 QPushButton#stepbtn {
-    background: transparent; border: none; border-radius: 11px;
-    color: #C9CEDC; font-size: 16px; font-weight: bold; padding: 0;
+    background: transparent; border: none; border-radius: 10px;
+    color: #C6CCDE; font-size: 15px; font-weight: bold; padding: 0;
 }
-QPushButton#stepbtn:hover { background: rgba(122, 107, 255, 0.38); color: #FFFFFF; }
-QPushButton#stepbtn:pressed { background: rgba(122, 107, 255, 0.60); }
-QComboBox { padding: 5px 10px; border-radius: 8px; min-height: 20px; }
-QComboBox:hover { border-color: rgba(150, 140, 255, 0.55); }
-QComboBox::drop-down { border: none; width: 22px; }
-QCheckBox::indicator { border-radius: 5px; }
-QCheckBox::indicator:hover { border-color: rgba(150, 140, 255, 0.7); }
+QPushButton#stepbtn:hover { background: rgba(122, 107, 255, 0.35); color: #FFFFFF; }
+
+/* ===== 表格 / 日志 / 文本 ===== */
 QPlainTextEdit {
-    background: rgba(8, 10, 16, 0.70);
-    border: 1px solid rgba(255,255,255,0.08);
-    border-radius: 10px; color: #C9CEDC; font-size: 12px;
+    background: transparent; border: none; color: #AEB6CB;
+    font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px;
 }
-QCheckBox { spacing: 8px; color: #D7DAE6; }
-QCheckBox::indicator { width: 16px; height: 16px; border-radius: 4px;
-    background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.20); }
-QCheckBox::indicator:checked { background: #7A6BFF; border-color: #9C8FFF; }
+QTextEdit, QListWidget {
+    background: rgba(9, 11, 18, 0.85); border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 12px; color: #DDE2F0;
+}
+QTableWidget {
+    background: rgba(9, 11, 18, 0.85); alternate-background-color: rgba(15, 18, 28, 0.85);
+    color: #E2E6F5; gridline-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px;
+    selection-background-color: rgba(122, 107, 255, 0.45); selection-color: #FFFFFF;
+}
+QHeaderView::section { background: rgba(22, 26, 40, 0.94); color: #C6CCDE; border: none; padding: 6px; }
+QTableWidget QTableCornerButton::section { background: rgba(22, 26, 40, 0.94); }
+
+/* ===== 复选框 ===== */
+QCheckBox { spacing: 8px; color: #C6CCDE; font-size: 12px; }
+QCheckBox::indicator {
+    width: 15px; height: 15px; border-radius: 4px;
+    background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.22);
+}
+QCheckBox::indicator:hover { border-color: rgba(122, 107, 255, 0.85); }
+QCheckBox::indicator:checked { background: #7A6BFF; border-color: #A79EFF; }
+
+/* ===== 滚动区 ===== */
 QScrollArea { border: none; background: transparent; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 QScrollArea > QWidget { background: transparent; }
-QScrollBar:vertical { background: transparent; width: 8px; }
-QScrollBar::handle:vertical { background: rgba(255,255,255,0.18); border-radius: 4px; min-height: 30px; }
+QScrollBar:vertical { background: transparent; width: 8px; margin: 2px; }
+QScrollBar::handle:vertical { background: rgba(255, 255, 255, 0.16); border-radius: 4px; min-height: 30px; }
+QScrollBar::handle:vertical:hover { background: rgba(255, 255, 255, 0.30); }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; }
-QLabel#preview { background: rgba(5,6,10,0.85); border-radius: 12px;
-    border: 1px solid rgba(255,255,255,0.08); color: #6B7280; }
-"""
+QScrollBar::add-page, QScrollBar::sub-page { background: transparent; }
 
+/* ===== 预览窗 ===== */
+QLabel#preview {
+    background: #0A0C13; border-radius: 15px;
+    border: 1px solid rgba(255, 255, 255, 0.065); color: #6B7389;
+}
+"""
 
 # ---------------------------------------------------------------- 背景
 class BackgroundWidget(QWidget):
+    """壁纸 + 极光（Aurora）动态柔光背景。
+
+    ★ 2026-12-24：用户反馈「貌似没什么区别」→ 升级成会呼吸的极光背景：
+      底图缓存（不每帧缩放）；上面叠纵向暗幕，再把一张预渲染的极光纹理
+      按正弦轨迹缓慢漂移绘制（纹理只生成一次，每帧只是贴图，开销很低）。
+      窗口隐藏/最小化时停表，不占 CPU。
+    """
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pm = QPixmap()
+        self._scaled = None
+        self._scaled_key = None
+        self._aurora = None
+        self._aurora_key = None
+        self._phase = 0.0
         self.setObjectName("bg")
+        self._timer = QTimer(self)
+        self._timer.setInterval(70)
+        self._timer.timeout.connect(self._tick_aurora)
 
     def set_wallpaper(self, path):
         if path and os.path.exists(path):
             self._pm = QPixmap(path)
         else:
             self._pm = QPixmap()
+        self._scaled = None
+        self._scaled_key = None
         self.update()
+
+    def resizeEvent(self, event):
+        self._scaled = None
+        self._scaled_key = None
+        self._aurora = None
+        self._aurora_key = None
+        super().resizeEvent(event)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._timer.start()
+
+    def hideEvent(self, event):
+        self._timer.stop()
+        super().hideEvent(event)
+
+    def _tick_aurora(self):
+        self._phase = (self._phase + 0.013) % 6.2831853
+        self.update()
+
+    def _bg_pixmap(self):
+        if self._pm.isNull():
+            return None
+        key = (self.width(), self.height())
+        if self._scaled is not None and self._scaled_key == key:
+            return self._scaled
+        self._scaled = self._pm.scaled(self.size(), Qt.KeepAspectRatioByExpanding,
+                                       Qt.SmoothTransformation)
+        self._scaled_key = key
+        return self._scaled
+
+    def _aurora_pixmap(self):
+        """预渲染极光纹理：比窗口大 20%，给漂移留余量（紫 / 青 / 粉三团柔光）。"""
+        w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return None
+        key = (w, h)
+        if self._aurora is not None and self._aurora_key == key:
+            return self._aurora
+        pw, ph = int(w * 1.20), int(h * 1.20)
+        pm = QPixmap(pw, ph)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = max(pw, ph)
+        blobs = [
+            (0.20, 0.26, 0.62, QColor(124, 92, 255, 96)),    # 紫
+            (0.86, 0.12, 0.52, QColor(62, 198, 252, 74)),    # 青
+            (0.74, 0.90, 0.56, QColor(255, 104, 214, 50)),   # 粉
+            (0.05, 0.92, 0.46, QColor(64, 140, 255, 46)),    # 蓝
+        ]
+        for fx, fy, fr, col in blobs:
+            g = QRadialGradient(pw * fx, ph * fy, r * fr)
+            g.setColorAt(0.0, col)
+            c1 = QColor(col)
+            c1.setAlpha(int(col.alpha() * 0.45))
+            g.setColorAt(0.45, c1)
+            g.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(g)
+            p.drawRect(0, 0, pw, ph)
+        p.end()
+        self._aurora = pm
+        self._aurora_key = key
+        return pm
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
-        if not self._pm.isNull():
-            scaled = self._pm.scaled(self.size(), Qt.KeepAspectRatioByExpanding,
-                                     Qt.SmoothTransformation)
-            x = (self.width() - scaled.width()) // 2
-            y = (self.height() - scaled.height()) // 2
+        w, h = self.width(), self.height()
+        scaled = self._bg_pixmap()
+        if scaled is not None:
+            x = (w - scaled.width()) // 2
+            y = (h - scaled.height()) // 2
             p.drawPixmap(x, y, scaled)
         else:
-            p.fillRect(self.rect(), QColor("#141726"))
-        # 暗色蒙层，保证文字可读
-        p.fillRect(self.rect(), QColor(8, 10, 18, 168))
+            g = QLinearGradient(0, 0, w, h)
+            g.setColorAt(0.0, QColor("#1A1E38"))
+            g.setColorAt(1.0, QColor("#0C0E1C"))
+            p.fillRect(self.rect(), g)
+        # 纵向暗幕：比旧版更轻，壁纸颜色透出来
+        g2 = QLinearGradient(0, 0, 0, h)
+        g2.setColorAt(0.0, QColor(8, 10, 18, 172))
+        g2.setColorAt(0.55, QColor(7, 9, 16, 198))
+        g2.setColorAt(1.0, QColor(5, 6, 12, 224))
+        p.fillRect(self.rect(), g2)
+        # 极光纹理：按正弦轨迹缓慢漂移（横向 ±5%，纵向 ±4%）
+        ap = self._aurora_pixmap()
+        if ap is not None:
+            dx = -w * 0.10 + math.sin(self._phase) * w * 0.05
+            dy = -h * 0.10 + math.cos(self._phase * 0.73) * h * 0.04
+            p.drawPixmap(int(dx), int(dy), ap)
         p.end()
 
 
@@ -516,15 +686,15 @@ class AccountCard(QFrame):
         self.setObjectName("card")
         self.setCursor(Qt.PointingHandCursor)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 11, 14, 11)
-        lay.setSpacing(10)
+        lay.setContentsMargins(16, 13, 16, 13)
+        lay.setSpacing(11)
         self.dot = QLabel("●")
-        self.dot.setStyleSheet("color:#9AA0AE; font-size:14px;")
+        self.dot.setStyleSheet("color:#9AA0AE; font-size:16px;")
         lay.addWidget(self.dot)
         col = QVBoxLayout()
-        col.setSpacing(2)
+        col.setSpacing(3)
         self.lb_name = QLabel(inst.get("name", "实例"))
-        self.lb_name.setStyleSheet("font-size:14px; font-weight:bold; color:#F2F3F8;")
+        self.lb_name.setStyleSheet("font-size:15px; font-weight:bold; color:#FFFFFF;")
         self.lb_serial = QLabel(inst.get("serial", ""))
         self.lb_serial.setObjectName("sub")
         col.addWidget(self.lb_name)
@@ -541,14 +711,93 @@ class AccountCard(QFrame):
 
     def update_state(self, st):
         self.lb_state.setText(st)
-        color = "#6FE0A8" if ("运行" in st or "挂机" in st or "连接" in st and "未" not in st) else "#9AA0AE"
+        running = ("运行" in st or "挂机" in st)
         if "离线" in st or "异常" in st:
-            color = "#E06B6B"
-        self.dot.setStyleSheet("color:%s; font-size:14px;" % color)
+            self.dot.setStyleSheet("color:#FF7B8E; font-size:16px;")
+            self.lb_state.setStyleSheet("color:#FF9AA8; font-size:12px; font-weight:bold;")
+            return
+        if running:
+            # 运行中：状态灯做呼吸脉冲（_tick 400ms 刷一次，平滑变色）
+            ph = (time.time() % 1.6) / 1.6
+            k = 0.5 + 0.5 * math.cos(2 * math.pi * ph)      # 1 → 0 → 1
+            alpha = int(105 + 130 * k)
+            self.dot.setStyleSheet(
+                "color:rgba(111,224,168,%d); font-size:16px;" % alpha)
+            self.lb_state.setStyleSheet("color:#93F2E2; font-size:12px; font-weight:bold;")
+            return
+        color = "#6FE0A8" if ("连接" in st and "未" not in st) else "#9AA0AE"
+        self.dot.setStyleSheet("color:%s; font-size:16px;" % color)
+        self.lb_state.setStyleSheet("")
 
     def mousePressEvent(self, event):
         self.clicked.emit(self)
         super().mousePressEvent(event)
+
+
+class RingWidget(QWidget):
+    """任务勾选进度圆环（任务配置卡片中心数字）。"""
+
+    def __init__(self, diameter=82, parent=None):
+        super().__init__(parent)
+        self._done = 0
+        self._total = 0
+        self.setFixedSize(diameter, diameter)
+
+    def setValue(self, done, total):
+        self._done = max(0, int(done))
+        self._total = max(0, int(total))
+        self.update()
+
+    def paintEvent(self, event):
+        try:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            w = min(self.width(), self.height())
+            pen = 6.0
+            rect = QRectF(pen / 2.0 + 2, pen / 2.0 + 2, w - pen - 4, w - pen - 4)
+            p.setPen(QPen(QColor(255, 255, 255, 22), pen, Qt.SolidLine, Qt.RoundCap))
+            p.drawArc(rect, 0, 360 * 16)
+            ratio = (float(self._done) / self._total) if self._total else 0.0
+            ratio = max(0.0, min(1.0, ratio))
+            if ratio > 0:
+                p.setPen(QPen(QColor("#7E86FF"), pen, Qt.SolidLine, Qt.RoundCap))
+                p.drawArc(rect, 90 * 16, -int(360 * 16 * ratio))
+            p.setPen(QColor("#FFFFFF"))
+            f = p.font()
+            f.setPixelSize(17)
+            f.setBold(True)
+            p.setFont(f)
+            p.drawText(self.rect().adjusted(0, -10, 0, -10), Qt.AlignCenter, str(self._done))
+            p.setPen(QColor("#8E96AC"))
+            f.setPixelSize(9)
+            f.setBold(False)
+            p.setFont(f)
+            p.drawText(self.rect().adjusted(0, 22, 0, 22), Qt.AlignCenter, "共 %d 项" % self._total)
+        except Exception:
+            pass
+
+
+class ToggleSwitch(QAbstractButton):
+    """胶囊开关（全局控制卡片用）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(36, 20)
+
+    def paintEvent(self, event):
+        try:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing, True)
+            on = self.isChecked()
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#7A6BFF") if on else QColor(255, 255, 255, 36))
+            p.drawRoundedRect(0, 0, 36, 20, 10, 10)
+            p.setBrush(QColor("#FFFFFF"))
+            p.drawEllipse(18 if on else 2, 2, 16, 16)
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------- 设置对话框
@@ -720,6 +969,29 @@ class MainWindow(QMainWindow):
         self._lic_busy = False
         self.license_sig.connect(self._on_license_result)
         QTimer.singleShot(800, lambda: self._refresh_license_async(False))
+        # ★ 更新后首次启动：再弹一次更新公告（本次更新了哪些，每版一次）
+        QTimer.singleShot(1600, self._maybe_show_whatsnew)
+
+    def _maybe_show_whatsnew(self):
+        """更新完成后的首次启动：把这次的更新公告再展示一遍（每版一次，可忽略）。"""
+        try:
+            cfg = updater.load_config()
+            ver = str(cfg.get("announce_version") or "").lstrip("vV")
+            cur = str(APP_VERSION).lstrip("vV")
+            if not ver or ver != cur:
+                return
+            if str(cfg.get("announce_seen") or "").lstrip("vV") == cur:
+                return
+            if str(cfg.get("announce_snooze") or "").lstrip("vV") == cur:
+                return
+            dlg = AnnounceDialog(self, cur, str(cfg.get("announce_notes") or ""),
+                                 mode="after")
+            dlg.exec()
+            cfg2 = updater.load_config()
+            cfg2["announce_seen"] = cur
+            updater.save_config(cfg2)
+        except Exception:
+            pass
 
     def _migrate_tasks(self):
         """老配置迁移：v2 补全任务；v3 补推图；v4 推图移出日常；v5 补广场挂机；v6 补新移植模块。"""
@@ -755,50 +1027,43 @@ class MainWindow(QMainWindow):
         self.bg.set_wallpaper(_wallpaper_path())
         self.setCentralWidget(self.bg)
         root = QVBoxLayout(self.bg)
-        root.setContentsMargins(18, 14, 18, 12)
+        root.setContentsMargins(18, 14, 18, 14)
         root.setSpacing(12)
 
-        # 顶栏
+        # ===== 顶栏：品牌 | 横向页签 | 壁纸/已选/在线/辅助设置 =====
         head = QHBoxLayout()
+        head.setSpacing(10)
         logo = QLabel()
-        logo.setPixmap(make_icon(64).pixmap(44, 44))
+        logo.setPixmap(make_icon(64).pixmap(38, 38))
         head.addWidget(logo)
-        tcol = QVBoxLayout()
-        tcol.setSpacing(0)
         t1 = QLabel(APP_NAME)
         t1.setObjectName("title")
-        t2 = QLabel(APP_SUB)
-        t2.setObjectName("sub")
-        tcol.addWidget(t1)
-        tcol.addWidget(t2)
-        head.addLayout(tcol)
-        head.addStretch(1)
-        self.lb_conn = QLabel("未连接")
-        self.lb_conn.setObjectName("chip")
-        head.addWidget(self.lb_conn)
-        btn_set_head = QPushButton("设置")
-        btn_set_head.clicked.connect(self._settings)
-        head.addWidget(btn_set_head)
-        root.addLayout(head)
+        head.addWidget(t1)
+        lb_ver = QLabel("v%s" % APP_VERSION)
+        lb_ver.setObjectName("ver")
+        head.addWidget(lb_ver)
+        head.addSpacing(14)
 
-        # 内容：左导航 + 堆叠页
-        body = QHBoxLayout()
-        body.setSpacing(12)
-        side = QFrame()
-        side.setObjectName("panel")
-        side.setFixedWidth(170)
-        sl = QVBoxLayout(side)
-        sl.setContentsMargins(10, 12, 10, 12)
-        sl.setSpacing(6)
-        self.btn_nav_account = QPushButton("  👤  账号管理")
-        self.btn_nav_task = QPushButton("  📋  任务配置")
-        self.btn_nav_lic = QPushButton("  🔑  激活")
-        self.btn_nav_set = QPushButton("  ⚙  辅助设置")
+        # 横向页签导航坞
+        navbox = QFrame()
+        navbox.setObjectName("navdock")
+        nv = QHBoxLayout(navbox)
+        nv.setContentsMargins(4, 3, 4, 3)
+        nv.setSpacing(2)
+        self.btn_nav_account = QPushButton("👤  账号")
+        self.btn_nav_task = QPushButton("📋  任务")
+        self.btn_nav_lic = QPushButton("🔑  激活")
+        self.btn_nav_set = QPushButton("⚙  设置")
+        self.btn_nav_account.setToolTip("账号管理：账号列表 + 实时画面 + 运行日志")
+        self.btn_nav_task.setToolTip("任务配置：任务列表 + 专属参数 + 物品库")
+        self.btn_nav_lic.setToolTip("激活：授权状态与激活码")
+        self.btn_nav_set.setToolTip("辅助设置：壁纸、adb、自动更新等")
         for b in (self.btn_nav_account, self.btn_nav_task,
                   self.btn_nav_lic, self.btn_nav_set):
-            b.setObjectName("nav")
+            b.setObjectName("navtab")
             b.setCheckable(True)
-            sl.addWidget(b)
+            b.setCursor(Qt.PointingHandCursor)
+            nv.addWidget(b)
         self.nav_group = QButtonGroup(self)
         for b in (self.btn_nav_account, self.btn_nav_task,
                   self.btn_nav_lic, self.btn_nav_set):
@@ -807,49 +1072,94 @@ class MainWindow(QMainWindow):
         # 选中账号后才显示其它功能（用户要求）
         self.btn_nav_task.setVisible(False)
         self.btn_nav_set.setVisible(False)
-        sl.addStretch(1)
-        self.lb_side_note = QLabel("选中账号后\n解锁任务配置")
-        self.lb_side_note.setObjectName("sub")
-        sl.addWidget(self.lb_side_note)
-        side.setLayout(sl)
-        body.addWidget(side)
+        self.lb_side_note = QLabel("")
+        self.lb_side_note.setVisible(False)
+        head.addWidget(navbox)
 
+        head.addStretch(1)
+        self.lb_wall = QLabel("壁纸: " + _wallpaper_label())
+        self.lb_wall.setObjectName("sub")
+        head.addWidget(self.lb_wall)
+        lb_dot = QLabel("·")
+        lb_dot.setObjectName("sub")
+        head.addWidget(lb_dot)
+        self.lb_count = QLabel("已选 0 / 0")
+        self.lb_count.setObjectName("sub")
+        head.addWidget(self.lb_count)
+        self.lb_conn = QLabel("未连接")
+        self.lb_conn.setObjectName("chip")
+        head.addWidget(self.lb_conn)
+        btn_set_head = QPushButton("⚙")
+        btn_set_head.setToolTip("打开辅助设置对话框（壁纸 / adb / 自动更新）")
+        btn_set_head.setFixedSize(32, 30)
+        btn_set_head.clicked.connect(self._settings)
+        head.addWidget(btn_set_head)
+        root.addLayout(head)
+
+        # 内容：堆叠页
         self.stack = QStackedWidget()
         self.stack.addWidget(self._build_accounts_page())
         self.stack.addWidget(self._build_tasks_page())
         self.stack.addWidget(self._build_settings_page())
         self.stack.addWidget(self._build_license_page())
-        body.addWidget(self.stack, 1)
-        root.addLayout(body, 1)
-
-        # 底栏
-        foot = QHBoxLayout()
-        self.btn_run = QPushButton("▶  全部开始")
-        self.btn_run.setToolTip(
-            "一键全部开始：挨个启动已添加的模拟器实例 → 连接 → 开始任务（没连上的跳过）")
-        self.btn_run.setObjectName("primary")
-        self.btn_run.clicked.connect(self._start_all_auto)
-        foot.addWidget(self.btn_run)
-        self.btn_pause = QPushButton("⏸  暂停")
-        self.btn_pause.clicked.connect(self._pause_selected)
-        self.btn_pause.setEnabled(False)
-        foot.addWidget(self.btn_pause)
-        self.btn_stop = QPushButton("⏹  全部停止")
-        self.btn_stop.clicked.connect(lambda: self._stop_all())
-        foot.addWidget(self.btn_stop)
-        foot.addStretch(1)
-        self.lb_wall = QLabel("壁纸: " + _wallpaper_label())
-        self.lb_wall.setObjectName("sub")
-        foot.addWidget(self.lb_wall)
-        self.lb_count = QLabel("已选 0 / 0")
-        self.lb_count.setObjectName("sub")
-        foot.addWidget(self.lb_count)
-        root.addLayout(foot)
+        root.addWidget(self.stack, 1)
 
         self.btn_nav_account.clicked.connect(lambda: self.stack.setCurrentIndex(0))
         self.btn_nav_task.clicked.connect(self._goto_task_page)
         self.btn_nav_lic.clicked.connect(self._goto_license_page)
         self.btn_nav_set.clicked.connect(lambda: self.stack.setCurrentIndex(2))
+        self.stack.currentChanged.connect(self._on_page_changed)
+
+    def _on_page_changed(self, idx):
+        btns = {0: self.btn_nav_account, 1: self.btn_nav_task,
+                2: self.btn_nav_set, 3: self.btn_nav_lic}
+        b = btns.get(idx)
+        if b is not None and not b.isChecked():
+            b.setChecked(True)
+        self._animate_page(idx)
+
+    def _animate_page(self, idx):
+        """切页 200ms 淡入（OutCubic），动画完立刻摘掉 effect 不留开销。"""
+        try:
+            w = self.stack.widget(idx)
+            if w is None:
+                return
+            prev = getattr(self, "_page_anim", None)
+            if prev is not None:
+                try:
+                    prev.stop()
+                except Exception:
+                    pass
+            oldw = getattr(self, "_page_fx_widget", None)
+            if oldw is not None and oldw is not w:
+                try:
+                    oldw.setGraphicsEffect(None)
+                except Exception:
+                    pass
+            fx = QGraphicsOpacityEffect(w)
+            fx.setOpacity(0.0)
+            w.setGraphicsEffect(fx)
+            anim = QPropertyAnimation(fx, b"opacity", self)
+            anim.setDuration(200)
+            anim.setStartValue(0.0)
+            anim.setEndValue(1.0)
+            anim.setEasingCurve(QEasingCurve.OutCubic)
+            anim.finished.connect(lambda ww=w: self._page_fade_done(ww))
+            self._page_anim = anim
+            self._page_fx_widget = w
+            anim.start()
+        except Exception:
+            pass
+
+    def _page_fade_done(self, w):
+        try:
+            if getattr(self, "_page_anim", None) is not None:
+                self._page_anim.deleteLater()
+                self._page_anim = None
+            w.setGraphicsEffect(None)
+            self._page_fx_widget = None
+        except Exception:
+            pass
 
     def _build_accounts_page(self):
         page = QWidget()
@@ -857,188 +1167,396 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
 
-        left = QFrame()
-        left.setObjectName("panel")
-        left.setFixedWidth(360)
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(14, 14, 14, 14)
-        top = QHBoxLayout()
-        lb = QLabel("账号管理")
-        lb.setObjectName("h1")
-        top.addWidget(lb)
-        top.addStretch(1)
-        btn_add = QPushButton("＋ 添加实例")
-        btn_add.clicked.connect(self._add_instance)
-        top.addWidget(btn_add)
-        ll.addLayout(top)
-        self.acc_scroll = QScrollArea()
-        self.acc_scroll.setWidgetResizable(True)
-        self.acc_scroll.setFrameShape(QFrame.NoFrame)
-        self.acc_scroll.viewport().setStyleSheet("background: transparent;")
-        holder = QWidget()
-        holder.setStyleSheet("background: transparent;")
-        self.cards_lay = QVBoxLayout(holder)
-        self.cards_lay.setContentsMargins(0, 4, 0, 4)
-        self.cards_lay.setSpacing(8)
-        self.cards_lay.addStretch(1)
-        self.acc_scroll.setWidget(holder)
-        ll.addWidget(self.acc_scroll, 1)
-        lay.addWidget(left)
+        # ---------------- 左列：实时画面 + 运行日志 ----------------
+        left = QVBoxLayout()
+        left.setSpacing(12)
 
-        right = QFrame()
-        right.setObjectName("panel")
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(16, 14, 16, 14)
-        rl.setSpacing(10)
+        prev_card = QFrame()
+        prev_card.setObjectName("panel")
+        pl = QVBoxLayout(prev_card)
+        pl.setContentsMargins(16, 12, 16, 12)
+        pl.setSpacing(10)
+
+        ph = QHBoxLayout()
+        ph.setSpacing(10)
+        avatar = QLabel("🍪")
+        avatar.setObjectName("avatar")
+        avatar.setFixedSize(36, 36)
+        avatar.setAlignment(Qt.AlignCenter)
+        ph.addWidget(avatar)
+        pcol = QVBoxLayout()
+        pcol.setSpacing(1)
         self.lb_detail_title = QLabel("未选择账号")
-        self.lb_detail_title.setObjectName("h1")
-        rl.addWidget(self.lb_detail_title)
-        self.lb_detail_sub = QLabel("在左侧添加实例后，选择账号即可查看实时画面并开始挂机")
+        self.lb_detail_title.setObjectName("h2")
+        self.lb_detail_sub = QLabel("添加实例后选择账号查看实时画面")
         self.lb_detail_sub.setObjectName("sub")
-        rl.addWidget(self.lb_detail_sub)
+        pcol.addWidget(self.lb_detail_title)
+        pcol.addWidget(self.lb_detail_sub)
+        ph.addLayout(pcol)
+        ph.addStretch(1)
+        self.lb_prev_chip = QLabel("未连接")
+        self.lb_prev_chip.setObjectName("chipdim")
+        ph.addWidget(self.lb_prev_chip)
+        pl.addLayout(ph)
 
         self.preview = PreviewView()
         self.preview.setText("选择账号后在这里显示模拟器画面\n可直接点击 / 拖动 / 右键返回操控")
-        self.preview.setMinimumHeight(320)
+        self.preview.setMinimumHeight(240)
         self.preview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.preview.tapped.connect(self._preview_tap)
         self.preview.swiped.connect(self._preview_swipe)
         self.preview.backClicked.connect(self._preview_back)
-        rl.addWidget(self.preview, 1)
+        pl.addWidget(self.preview, 1)
 
-        row = QHBoxLayout()
-        self.lb_run_state = QLabel("状态：未连接")
-        self.lb_run_state.setObjectName("sub")
-        row.addWidget(self.lb_run_state)
-        op_hint = QLabel("画面可直接点击 / 拖动 / 右键返回")
-        op_hint.setObjectName("sub")
-        row.addWidget(op_hint)
-        row.addStretch(1)
-        rl.addLayout(row)
+        # 画面左上角的浮层标签（固定在预览控件左上）
+        chip1 = QLabel("实时画面", self.preview)
+        chip1.setObjectName("overlay")
+        chip1.adjustSize()
+        chip1.move(12, 10)
+        chip1.raise_()
+        chip2 = QLabel("可直接点击 / 拖动操控", self.preview)
+        chip2.setObjectName("overlay")
+        chip2.adjustSize()
+        chip2.move(12 + chip1.width() + 6, 10)
+        chip2.raise_()
 
-        # 按钮单独一行：状态/提示在上，按钮多也不会被挤出窗口右边缘
-        bar = QHBoxLayout()
-        bar.setSpacing(8)
-        # 开发模式：勾上后每个动作（点击/滑动/返回）前都截一张图，
-        # 存到 桌面「小鸡辅助\调试\每步截图\<serial>\<日期>\」
-        self.cb_dev_bar = QCheckBox("开发模式")
-        self.cb_dev_bar.setChecked(bool(settings.get("dev_step_shots")))
-        self.cb_dev_bar.setToolTip(
-            "勾选后给每一步动作逐步截图，用于排查「为什么没点/点错位置」\n"
-            "保存位置：小鸡辅助\\调试\\每步截图\\<设备>\\<日期>\\（每设备每天最多 3000 张，留 3 天）")
-        self.cb_dev_bar.toggled.connect(self._toggle_step_shots)
-        bar.addWidget(self.cb_dev_bar)
+        pf = QHBoxLayout()
+        pf.setSpacing(8)
+        btn_start = QPushButton("▶  开始")
+        btn_start.setObjectName("primary")
+        btn_start.clicked.connect(self._start_selected)
+        pf.addWidget(btn_start)
+        btn_stop_one = QPushButton("■  停止")
+        btn_stop_one.clicked.connect(self._stop_selected)
+        pf.addWidget(btn_stop_one)
+        btn_del = QPushButton("删除")
+        btn_del.setObjectName("danger")
+        btn_del.clicked.connect(self._delete_selected)
+        pf.addWidget(btn_del)
         btn_conn = QPushButton("连接")
         btn_conn.clicked.connect(self._connect_selected)
-        bar.addWidget(btn_conn)
+        pf.addWidget(btn_conn)
         btn_emu = QPushButton("模拟器实例")
         btn_emu.clicked.connect(self._start_emulator)
-        bar.addWidget(btn_emu)
-        self.btn_ghost = QPushButton()
-        self.btn_ghost.setCheckable(True)
-        self.btn_ghost.setChecked(bool(settings.get("ghost_window", True)))
-        self.btn_ghost.setToolTip(
-            "隐身窗口：默认全部隐藏（不弹桌面、不占任务栏，画面只在面板内）\n"
-            "关掉它只会显示「当前选中账号」那一个实例窗口，其它实例仍然隐身")
-        self.btn_ghost.setText("隐身窗口 · 开"
-                               if self.btn_ghost.isChecked() else "隐身窗口 · 关")
-        self.btn_ghost.toggled.connect(self._toggle_ghost)
-        bar.addWidget(self.btn_ghost)
+        pf.addWidget(btn_emu)
         self.cb_test = QComboBox()
         self.cb_test.addItem("单测任务…", "")
         for key, _ in TASK_ORDER:
             if key in REGISTRY:
                 self.cb_test.addItem(REGISTRY[key].label, key)
         self.cb_test.currentIndexChanged.connect(self._test_task)
-        self.cb_test.setToolTip("开发者功能：在「辅助设置」打开开发者模式后可用")
+        self.cb_test.setToolTip("开发者功能：开发者功能：在「辅助设置」打开开发者模式后可用")
         self.cb_test.setVisible(bool(settings.get("dev_mode")))
-        bar.addWidget(self.cb_test)
-        btn_start = QPushButton("开始")
-        btn_start.setObjectName("primary")
-        btn_start.clicked.connect(self._start_selected)
-        bar.addWidget(btn_start)
-        btn_stop_one = QPushButton("停止")
-        btn_stop_one.clicked.connect(self._stop_selected)
-        bar.addWidget(btn_stop_one)
-        btn_del = QPushButton("删除")
-        btn_del.setObjectName("danger")
-        btn_del.clicked.connect(self._delete_selected)
-        bar.addWidget(btn_del)
-        bar.addStretch(1)
-        rl.addLayout(bar)
+        pf.addWidget(self.cb_test)
+        pf.addStretch(1)
+        self.lb_run_state = QLabel("状态：未连接")
+        self.lb_run_state.setObjectName("sub")
+        pf.addWidget(self.lb_run_state)
+        pl.addLayout(pf)
 
-        # ---- 单项功能面板：手机版同款两项，直接选实例窗口执行 ----
+        # 旧版工具栏的两项开关：逻辑仍同步，只是不再占画面区（改由右侧「全局控制」开关控制）
+        self.cb_dev_bar = QCheckBox("开发模式", self)
+        self.cb_dev_bar.setChecked(bool(settings.get("dev_step_shots")))
+        self.cb_dev_bar.setVisible(False)
+        self.cb_dev_bar.toggled.connect(self._toggle_step_shots)
+        self.btn_ghost = QPushButton(self)
+        self.btn_ghost.setCheckable(True)
+        self.btn_ghost.setChecked(bool(settings.get("ghost_window", True)))
+        self.btn_ghost.setVisible(False)
+        self.btn_ghost.toggled.connect(self._toggle_ghost)
+
+        left.addWidget(prev_card, 13)
+
+        log_card = QFrame()
+        log_card.setObjectName("panel")
+        lg = QVBoxLayout(log_card)
+        lg.setContentsMargins(16, 10, 16, 8)
+        lg.setSpacing(6)
+        lh = QHBoxLayout()
+        lt = QLabel("运行日志")
+        lt.setObjectName("logtitle")
+        lh.addWidget(lt)
+        lh.addStretch(1)
+        lr = QLabel("最多 400 行")
+        lr.setObjectName("sub")
+        lh.addWidget(lr)
+        lg.addLayout(lh)
+        self.detail_log = QPlainTextEdit()
+        self.detail_log.setReadOnly(True)
+        self.detail_log.setMaximumBlockCount(400)
+        lg.addWidget(self.detail_log, 1)
+        left.addWidget(log_card, 6)
+        lay.addLayout(left, 1)
+
+        # ---------------- 中列：账号 + 单项功能 ----------------
+        midw = QWidget()
+        midw.setFixedWidth(254)
+        mid = QVBoxLayout(midw)
+        mid.setContentsMargins(0, 0, 0, 0)
+        mid.setSpacing(12)
+
+        acc_card = QFrame()
+        acc_card.setObjectName("panel")
+        al = QVBoxLayout(acc_card)
+        al.setContentsMargins(14, 12, 14, 12)
+        al.setSpacing(8)
+        ah = QHBoxLayout()
+        at = QLabel("账号")
+        at.setObjectName("cardtitle")
+        ah.addWidget(at)
+        ah.addStretch(1)
+        self.lb_acc_count = QLabel("0 / 0 在线")
+        self.lb_acc_count.setObjectName("sub")
+        ah.addWidget(self.lb_acc_count)
+        al.addLayout(ah)
+        self.acc_scroll = QScrollArea()
+        self.acc_scroll.setWidgetResizable(True)
+        self.acc_scroll.setFrameShape(QFrame.NoFrame)
+        self.acc_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.acc_scroll.viewport().setStyleSheet("background: transparent;")
+        holder = QWidget()
+        holder.setStyleSheet("background: transparent;")
+        self.cards_lay = QVBoxLayout(holder)
+        self.cards_lay.setContentsMargins(0, 2, 0, 2)
+        self.cards_lay.setSpacing(6)
+        self.cards_lay.addStretch(1)
+        self.acc_scroll.setWidget(holder)
+        al.addWidget(self.acc_scroll, 1)
+        btn_add = QPushButton("＋ 添加实例")
+        btn_add.setObjectName("linkbtn")
+        btn_add.setCursor(Qt.PointingHandCursor)
+        btn_add.clicked.connect(self._add_instance)
+        al.addWidget(btn_add, 0, Qt.AlignLeft)
+        mid.addWidget(acc_card, 3)
+
         solo_box = QFrame()
-        solo_box.setObjectName("settingsbox")
+        solo_box.setObjectName("panel")
         sv = QVBoxLayout(solo_box)
-        sv.setContentsMargins(12, 8, 12, 9)
-        sv.setSpacing(6)
+        sv.setContentsMargins(14, 12, 14, 12)
+        sv.setSpacing(8)
         sh = QHBoxLayout()
-        lb_solo = QLabel("单项功能")
-        lb_solo.setStyleSheet("font-weight:bold; font-size:13px;")
-        sh.addWidget(lb_solo)
+        st = QLabel("单项功能")
+        st.setObjectName("cardtitle")
+        sh.addWidget(st)
+        sh.addStretch(1)
         self.lb_solo_state = QLabel("就绪")
         self.lb_solo_state.setObjectName("sub")
         sh.addWidget(self.lb_solo_state)
-        sh.addStretch(1)
         sv.addLayout(sh)
 
-        s1 = QHBoxLayout()
-        s1.addWidget(QLabel("实例窗口"))
-        self.cb_solo_inst = QComboBox()
-        self.cb_solo_inst.setToolTip(
-            "单项功能作用在这个实例上，可以和左边选中的账号不同；\n"
-            "切换后局数/打法会自动加载该账号自己的配置")
-        self.cb_solo_inst.currentIndexChanged.connect(self._load_solo_config)
-        s1.addWidget(self.cb_solo_inst, 2)
-        s1.addWidget(QLabel("功能"))
+        # 实例：跟随当前选中的账号（画面切到哪个实例，单项就打哪个，不用手动选）
+        ir = QHBoxLayout()
+        ir.setSpacing(8)
+        il = QLabel("实例")
+        il.setObjectName("sub")
+        ir.addWidget(il)
+        self.lb_solo_inst = QLabel("未选择账号")
+        self.lb_solo_inst.setObjectName("chipdim")
+        self.lb_solo_inst.setToolTip("跟随当前选中的账号：切换上方实时画面的实例，单项功能就作用于它")
+        ir.addWidget(self.lb_solo_inst, 1)
+        sv.addLayout(ir)
+
+        fr = QHBoxLayout()
+        fr.setSpacing(8)
+        fl = QLabel("功能")
+        fl.setObjectName("sub")
+        fr.addWidget(fl)
         self.cb_solo_func = QComboBox()
         self.cb_solo_func.addItem("竞技场刷场", "arena")
         self.cb_solo_func.addItem("推图", "push")
         self.cb_solo_func.currentIndexChanged.connect(self._solo_func_changed)
-        s1.addWidget(self.cb_solo_func, 1)
+        fr.addWidget(self.cb_solo_func, 1)
+        sv.addLayout(fr)
+
+        rr = QHBoxLayout()
+        rr.setSpacing(8)
         lb_solo_rounds = QLabel("局数")
-        s1.addWidget(lb_solo_rounds)
+        lb_solo_rounds.setObjectName("sub")
+        rr.addWidget(lb_solo_rounds)
         self.sp_solo_rounds = QSpinBox()
         self.sp_solo_rounds.setRange(0, 999)
-        self.sp_solo_rounds.setValue(int(settings.get("arena_rounds", 20) or 0))
+        self.sp_solo_rounds.setFixedWidth(58)
         self.sp_solo_rounds.setToolTip("0 = 不限，一直打到点「停止」")
-        s1.addWidget(self.sp_solo_rounds)
+        rr.addWidget(self.sp_solo_rounds)
         lb_solo_mode = QLabel("打法")
-        s1.addWidget(lb_solo_mode)
+        lb_solo_mode.setObjectName("sub")
+        rr.addWidget(lb_solo_mode)
         self.cb_solo_mode = QComboBox()
         self.cb_solo_mode.addItem("有票就全打", "all")
         self.cb_solo_mode.addItem("只打高杯", "higher")
-        mode_i = self.cb_solo_mode.findData(settings.get("arena_mode", "all"))
-        self.cb_solo_mode.setCurrentIndex(max(0, mode_i))
-        s1.addWidget(self.cb_solo_mode)
-        sv.addLayout(s1)
+        rr.addWidget(self.cb_solo_mode, 1)
+        sv.addLayout(rr)
         self._solo_arena_widgets = (
             lb_solo_rounds, self.sp_solo_rounds, lb_solo_mode, self.cb_solo_mode)
 
-        s2 = QHBoxLayout()
+        sr = QHBoxLayout()
+        sr.setSpacing(8)
         btn_solo_start = QPushButton("▶ 开始单项")
         btn_solo_start.setObjectName("primary")
         btn_solo_start.clicked.connect(self._start_solo_panel)
-        s2.addWidget(btn_solo_start)
-        btn_solo_stop = QPushButton("■ 停止单项")
+        sr.addWidget(btn_solo_start, 1)
+        btn_solo_stop = QPushButton("■ 停止")
         btn_solo_stop.clicked.connect(self._stop_solo_panel)
         self.btn_solo_stop = btn_solo_stop
-        s2.addWidget(btn_solo_stop)
-        btn_solo_win = QPushButton("显示该窗口")
-        btn_solo_win.setToolTip("只显示上面选中的实例窗口，其它实例保持隐身")
-        btn_solo_win.clicked.connect(self._show_solo_window)
-        s2.addWidget(btn_solo_win)
-        s2.addStretch(1)
-        sv.addLayout(s2)
-        rl.addWidget(solo_box)
+        sr.addWidget(btn_solo_stop)
+        sv.addLayout(sr)
+        mid.addWidget(solo_box, 2)
+        mid.addStretch(1)
+        lay.addWidget(midw)
 
-        self.detail_log = QPlainTextEdit()
-        self.detail_log.setReadOnly(True)
-        self.detail_log.setMaximumBlockCount(400)
-        self.detail_log.setFixedHeight(150)
-        rl.addWidget(self.detail_log)
-        lay.addWidget(right, 1)
+        # ---------------- 右列：任务配置 + 全局控制 + 系统 ----------------
+        rightw = QWidget()
+        rightw.setFixedWidth(248)
+        right = QVBoxLayout(rightw)
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(12)
+
+        def _kv(key, val, color=""):
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            a = QLabel(key)
+            a.setObjectName("sub")
+            row.addWidget(a)
+            row.addStretch(1)
+            b = QLabel(val)
+            b.setObjectName("kvval")
+            if color:
+                b.setStyleSheet("color:%s;" % color)
+            row.addWidget(b)
+            return row, b
+
+        # 任务配置卡片
+        task_card = QFrame()
+        task_card.setObjectName("panel")
+        tl = QVBoxLayout(task_card)
+        tl.setContentsMargins(14, 12, 14, 12)
+        tl.setSpacing(10)
+        th = QHBoxLayout()
+        tt = QLabel("任务配置")
+        tt.setObjectName("cardtitle")
+        th.addWidget(tt)
+        th.addStretch(1)
+        btn_edit = QPushButton("配置 ›")
+        btn_edit.setObjectName("linkbtn")
+        btn_edit.setCursor(Qt.PointingHandCursor)
+        btn_edit.clicked.connect(self._goto_task_page)
+        th.addWidget(btn_edit)
+        tl.addLayout(th)
+        trow = QHBoxLayout()
+        trow.setSpacing(12)
+        self.ring = RingWidget(82)
+        trow.addWidget(self.ring)
+        tcol = QVBoxLayout()
+        tcol.setSpacing(5)
+        r1, self.lb_stat_sel = _kv("已勾选", "0 项")
+        r2, self.lb_stat_unsel = _kv("未勾选", "0 项")
+        r3, self.lb_stat_interval = _kv("轮询间隔", "%d 分钟" % DEFAULT_INTERVAL_MIN)
+        for r in (r1, r2, r3):
+            tcol.addLayout(r)
+        tcol.addStretch(1)
+        trow.addLayout(tcol, 1)
+        tl.addLayout(trow)
+        right.addWidget(task_card, 3)
+
+        # 全局控制卡片
+        ctrl = QFrame()
+        ctrl.setObjectName("panel")
+        cl = QVBoxLayout(ctrl)
+        cl.setContentsMargins(14, 12, 14, 12)
+        cl.setSpacing(8)
+        ch = QHBoxLayout()
+        ct = QLabel("全局控制")
+        ct.setObjectName("cardtitle")
+        ch.addWidget(ct)
+        ch.addStretch(1)
+        cs = QLabel("一键启停")
+        cs.setObjectName("sub")
+        ch.addWidget(cs)
+        cl.addLayout(ch)
+        self.btn_run = QPushButton("▶  全部开始")
+        self.btn_run.setToolTip(
+            "一键全部开始：挨个启动已添加的模拟器实例 → 连接 → 开始任务（没连上的跳过）")
+        self.btn_run.setObjectName("primary")
+        self.btn_run.setCursor(Qt.PointingHandCursor)
+        self.btn_run.clicked.connect(self._start_all_auto)
+        try:
+            _sh = QGraphicsDropShadowEffect(self.btn_run)
+            _sh.setBlurRadius(22)
+            _sh.setOffset(0, 4)
+            _sh.setColor(QColor(122, 107, 255, 110))
+            self.btn_run.setGraphicsEffect(_sh)
+        except Exception:
+            pass
+        cl.addWidget(self.btn_run)
+        brow = QHBoxLayout()
+        brow.setSpacing(8)
+        self.btn_pause = QPushButton("Ⅱ  暂停")
+        self.btn_pause.clicked.connect(self._pause_selected)
+        self.btn_pause.setEnabled(False)
+        brow.addWidget(self.btn_pause, 1)
+        self.btn_stop = QPushButton("■  全部停止")
+        self.btn_stop.clicked.connect(lambda: self._stop_all())
+        brow.addWidget(self.btn_stop, 1)
+        cl.addLayout(brow)
+
+        self.sw_ghost = ToggleSwitch()
+        self.sw_ghost.setChecked(bool(settings.get("ghost_window", True)))
+        self.sw_ghost.setToolTip("隐身窗口：隐藏实例窗口，画面只在面板内显示")
+        self.sw_ghost.toggled.connect(self._toggle_ghost)
+        self.sw_dev = ToggleSwitch()
+        self.sw_dev.setChecked(bool(settings.get("dev_step_shots")))
+        self.sw_dev.setToolTip("开发模式：每个动作前逐步截图，保存到「调试\\每步截图」")
+        self.sw_dev.toggled.connect(self._toggle_step_shots)
+        self.sw_auto = ToggleSwitch()
+        try:
+            self.sw_auto.setChecked(bool(updater.load_config().get("auto_check", True)))
+        except Exception:
+            self.sw_auto.setChecked(True)
+        self.sw_auto.setToolTip("启动时自动检查更新：发现新版本会弹出更新公告")
+        self.sw_auto.toggled.connect(self._toggle_auto_check)
+        for txt, sw in (("隐身窗口", self.sw_ghost),
+                        ("开发模式", self.sw_dev),
+                        ("自动检查更新", self.sw_auto)):
+            sr2 = QHBoxLayout()
+            sr2.setSpacing(8)
+            sl2 = QLabel(txt)
+            sl2.setStyleSheet("font-size:12px; color:#C6CCDE;")
+            sr2.addWidget(sl2)
+            sr2.addStretch(1)
+            sr2.addWidget(sw)
+            cl.addLayout(sr2)
+        right.addWidget(ctrl, 4)
+
+        # 系统卡片
+        sys_card = QFrame()
+        sys_card.setObjectName("panel")
+        yl = QVBoxLayout(sys_card)
+        yl.setContentsMargins(14, 12, 14, 12)
+        yl.setSpacing(6)
+        yh = QHBoxLayout()
+        yt = QLabel("系统")
+        yt.setObjectName("cardtitle")
+        yh.addWidget(yt)
+        yh.addStretch(1)
+        yv = QLabel("v%s" % APP_VERSION)
+        yv.setObjectName("sub")
+        yh.addWidget(yv)
+        yl.addLayout(yh)
+        rw, self.lb_sys_wall = _kv("壁纸", _wallpaper_label() or "默认")
+        ra, self.lb_sys_adb = _kv("adb 路径", "自带 adb")
+        ri, self.lb_sys_issues = _kv("问题收集", "已开启", "#5FE3AE")
+        rl2, self.lb_sys_lic = _kv("授权状态", "同步中…")
+        for r in (rw, ra, ri, rl2):
+            yl.addLayout(r)
+        yl.addStretch(1)
+        note = QLabel("调试 / 失败截图 / 每步截图 各保留 3 天")
+        note.setObjectName("sub")
+        note.setWordWrap(True)
+        yl.addWidget(note)
+        right.addWidget(sys_card, 3)
+        lay.addWidget(rightw)
+
+        self._refresh_sys_card()
         return page
 
     def _build_tasks_page(self):
@@ -1346,6 +1864,13 @@ class MainWindow(QMainWindow):
                   "expired": "#FF8A80", "error": "#FFB74D",
                   "unknown": "#EAECF5"}
         self.lb_lic_state.setText(texts.get(mode, "未知"))
+        if hasattr(self, "lb_sys_lic"):
+            lic_txt = {"trial": "试用中", "active": "已激活", "expired": "已到期",
+                       "error": "异常", "unknown": "未同步"}.get(mode, "未知")
+            lic_col = "#5FE3AE" if mode in ("trial", "active") else (
+                "#FF96A6" if mode == "expired" else "#F2B45C")
+            self.lb_sys_lic.setText(lic_txt)
+            self.lb_sys_lic.setStyleSheet("color:%s;" % lic_col)
         self.lb_lic_state.setStyleSheet(
             "font-size:20px; font-weight:bold; color:%s;"
             % colors.get(mode, "#EAECF5"))
@@ -1511,7 +2036,7 @@ class MainWindow(QMainWindow):
         inst = card.inst
         self._runner_for(inst)
         self.lb_detail_title.setText(inst.get("name", "实例"))
-        self.lb_detail_sub.setText("ADB: " + inst.get("serial", ""))
+        self.lb_detail_sub.setText("ADB " + inst.get("serial", ""))
         self.lb_task_owner.setText("当前账号：" + inst.get("name", "实例"))
         self.preview.setText("画面加载中…")
         self._preview_serial = inst.get("serial")
@@ -1521,6 +2046,8 @@ class MainWindow(QMainWindow):
         self._sync_task_checks(inst)
         self._update_counts()
         self._refresh_solo_insts()
+        self.lb_stat_interval.setText(
+            "%d 分钟" % TASK_INTERVAL_MIN.get(self._form_task_key, DEFAULT_INTERVAL_MIN))
         if self.stack.currentIndex() == 1:
             try:
                 self._populate_item_lib()   # 物品库勾选也按账号刷新
@@ -2211,8 +2738,13 @@ class MainWindow(QMainWindow):
         card.deleteLater()
         self._selected = None
         self.lb_detail_title.setText("未选择账号")
-        self.lb_detail_sub.setText("在左侧添加实例后，选择账号即可查看实时画面并开始挂机")
+        self.lb_detail_sub.setText("添加实例后选择账号查看实时画面")
         self.preview.setText("")
+        if hasattr(self, "lb_prev_chip"):
+            self.lb_prev_chip.setObjectName("chipdim")
+            self.lb_prev_chip.setText("未连接")
+            self.lb_prev_chip.style().unpolish(self.lb_prev_chip)
+            self.lb_prev_chip.style().polish(self.lb_prev_chip)
         self.detail_log.clear()
         self._update_counts()
         self._refresh_solo_insts()
@@ -2227,31 +2759,30 @@ class MainWindow(QMainWindow):
             self.stack.setCurrentIndex(0)
 
     # ---------------- 单项功能面板 ----------------
+    def _solo_serial(self):
+        """单项功能作用的实例 = 当前选中的账号（画面正在显示的那个）。"""
+        if self._selected:
+            return str(self._selected.inst.get("serial") or "")
+        return ""
+
     def _refresh_solo_insts(self):
-        """实例下拉随账号列表变化；默认跟随左侧当前选中的账号。"""
-        if not hasattr(self, "cb_solo_inst"):
+        """单项功能跟随当前选中的账号：切画面（或切账号）即自动换实例，不用手动选。"""
+        if not hasattr(self, "lb_solo_inst"):
             return
-        cur = self.cb_solo_inst.currentData()
-        self.cb_solo_inst.blockSignals(True)
-        self.cb_solo_inst.clear()
-        for card in self.cards:
-            inst = card.inst
-            serial = str(inst.get("serial") or "")
-            self.cb_solo_inst.addItem(
-                "%s（%s）" % (inst.get("name") or "实例", serial), serial)
-        pick = cur or (self._selected.inst.get("serial") if self._selected else None)
-        if pick:
-            i = self.cb_solo_inst.findData(str(pick))
-            if i >= 0:
-                self.cb_solo_inst.setCurrentIndex(i)
-        self.cb_solo_inst.blockSignals(False)
+        if self._selected:
+            inst = self._selected.inst
+            self.lb_solo_inst.setText("%s · %s" % (inst.get("name") or "实例",
+                                                  inst.get("serial") or ""))
+        else:
+            self.lb_solo_inst.setText("未选择账号")
+        self.lb_solo_state.setText("就绪")
         self._load_solo_config()
 
     def _load_solo_config(self, idx=None):
-        """单项面板按所选实例加载局数/打法，不跟别的账号串配置。"""
+        """单项面板按当前账号加载局数/打法，不跟别的账号串配置。"""
         if not hasattr(self, "sp_solo_rounds"):
             return
-        serial = str(self.cb_solo_inst.currentData() or "")
+        serial = self._solo_serial()
         self.sp_solo_rounds.blockSignals(True)
         self.sp_solo_rounds.setValue(
             int(settings.get("arena_rounds", 20, serial=serial) or 0))
@@ -2263,11 +2794,9 @@ class MainWindow(QMainWindow):
         self.cb_solo_mode.blockSignals(False)
 
     def _solo_inst(self):
-        serial = str(self.cb_solo_inst.currentData() or "") \
-            if hasattr(self, "cb_solo_inst") else ""
-        for card in self.cards:
-            if str(card.inst.get("serial") or "") == serial:
-                return card.inst
+        """单项功能作用的实例：当前选中的账号（与上方实时画面一致）。"""
+        if getattr(self, "_selected", None) is not None:
+            return self._selected.inst
         return None
 
     def _solo_func_changed(self, idx=None):
@@ -2280,7 +2809,7 @@ class MainWindow(QMainWindow):
     def _start_solo_panel(self):
         inst = self._solo_inst()
         if not inst:
-            QMessageBox.information(self, APP_NAME, "请先添加实例，或在下拉里选一个窗口")
+            QMessageBox.information(self, APP_NAME, "请先在上方账号列表里选中一个账号（单项功能跟随当前实例画面）")
             return
         if not self._license_gate():
             return
@@ -3046,6 +3575,11 @@ class MainWindow(QMainWindow):
                 cb.blockSignals(True)
                 cb.setChecked(bool(on))
                 cb.blockSignals(False)
+        sw = getattr(self, "sw_dev", None)
+        if sw is not None and sw.isChecked() != bool(on):
+            sw.blockSignals(True)
+            sw.setChecked(bool(on))
+            sw.blockSignals(False)
         self._update_step_shots()
         if on:
             self.detail_log.appendPlainText(
@@ -3133,6 +3667,10 @@ class MainWindow(QMainWindow):
                 self.btn_ghost.setChecked(on)
                 self.btn_ghost.blockSignals(False)
             self.btn_ghost.setText("隐身窗口 · 开" if on else "隐身窗口 · 关")
+        if hasattr(self, "sw_ghost") and self.sw_ghost.isChecked() != bool(on):
+            self.sw_ghost.blockSignals(True)
+            self.sw_ghost.setChecked(bool(on))
+            self.sw_ghost.blockSignals(False)
         try:
             if on:
                 mumuwindow.hide_mumu_windows()
@@ -3167,8 +3705,16 @@ class MainWindow(QMainWindow):
             self.btn_ghost.blockSignals(True)
             self.btn_ghost.setChecked(True)
             self.btn_ghost.blockSignals(False)
+            if hasattr(self, "sw_ghost"):
+                self.sw_ghost.blockSignals(True)
+                self.sw_ghost.setChecked(True)
+                self.sw_ghost.blockSignals(False)
             return
         self.btn_ghost.setText("隐身窗口 · 开" if on else "隐身窗口 · 关")
+        if hasattr(self, "sw_ghost") and self.sw_ghost.isChecked() != bool(on):
+            self.sw_ghost.blockSignals(True)
+            self.sw_ghost.setChecked(bool(on))
+            self.sw_ghost.blockSignals(False)
         if on:
             n = mumuwindow.hide_mumu_windows()
             self.detail_log.appendPlainText("隐身窗口：已隐藏实例窗口 %d 个" % n)
@@ -3200,6 +3746,7 @@ class MainWindow(QMainWindow):
         self.lb_wall.setText("壁纸: " + os.path.splitext(os.path.basename(path))[0])
         self.bg.set_wallpaper(path)
         self._refresh_wp_preview()
+        self._refresh_sys_card()
 
     def _reset_wallpaper_quick(self):
         merged = settings.load()
@@ -3209,6 +3756,7 @@ class MainWindow(QMainWindow):
         self.lb_wall.setText("壁纸: 默认")
         self.bg.set_wallpaper(DEFAULT_WALLPAPER)
         self._refresh_wp_preview()
+        self._refresh_sys_card()
 
     def _save_settings_page(self):
         self.cfg["adb_path"] = self.ed_adb.text().strip()
@@ -3236,6 +3784,18 @@ class MainWindow(QMainWindow):
             self.lb_wp_name.setText("默认壁纸" if _wallpaper_label() == "默认"
                                     else os.path.basename(_wallpaper_path()))
             self._refresh_wp_preview()
+            self._refresh_sys_card()
+            if hasattr(self, "sw_auto"):
+                try:
+                    self.sw_auto.blockSignals(True)
+                    self.sw_auto.setChecked(bool(updater.load_config().get("auto_check", True)))
+                    self.sw_auto.blockSignals(False)
+                except Exception:
+                    pass
+            if hasattr(self, "sw_ghost"):
+                self.sw_ghost.blockSignals(True)
+                self.sw_ghost.setChecked(bool(settings.get("ghost_window", True)))
+                self.sw_ghost.blockSignals(False)
             # 自动检查更新开关落到 res/update.json（更新器读它）
             try:
                 _u = updater.load_config()
@@ -3273,12 +3833,69 @@ class MainWindow(QMainWindow):
         total = len(self.cards)
         if self._selected:
             inst = self._selected.inst
-            sel = len(inst.get("tasks") or [])
+            sel = len([k for k in (inst.get("tasks") or []) if k in REGISTRY])
             have = len(DAILY_KEYS)
             self.lb_count.setText("已选 %d / %d" % (sel, have))
         else:
+            sel, have = 0, len(DAILY_KEYS)
             self.lb_count.setText("已选 0 / 0")
-        self.lb_conn.setText("实例 %d" % total if total else "未连接")
+        self.lb_conn.setText("● 实例 %d" % total if total else "未连接")
+        self._refresh_task_card(sel, have, total)
+
+    def _refresh_task_card(self, sel=None, total_tasks=None, inst_count=None):
+        """右侧「任务配置」卡片：圆环 + 已勾选/未勾选/轮询间隔。"""
+        if not hasattr(self, "ring"):
+            return
+        have = len(DAILY_KEYS) if total_tasks is None else int(total_tasks)
+        if sel is None:
+            sel = 0
+            if self._selected:
+                sel = len([k for k in (self._selected.inst.get("tasks") or [])
+                           if k in REGISTRY])
+        self.ring.setValue(sel, have)
+        self.lb_stat_sel.setText("%d 项" % sel)
+        self.lb_stat_unsel.setText("%d 项" % max(0, have - sel))
+        if inst_count is not None and hasattr(self, "lb_acc_count"):
+            self.lb_acc_count.setText("%d 个实例" % inst_count)
+
+    def _refresh_sys_card(self):
+        """右侧「系统」卡片：壁纸 / adb / 问题收集 / 授权状态。"""
+        if not hasattr(self, "lb_sys_wall"):
+            return
+        self.lb_sys_wall.setText(_wallpaper_label() or "默认")
+        ap = str(self.cfg.get("adb_path") or "")
+        bundled = ""
+        try:
+            bundled = str(getattr(paths, "ADB_BUNDLED", "") or "")
+        except Exception:
+            bundled = ""
+        try:
+            if ap and bundled and os.path.normcase(os.path.abspath(ap)) == os.path.normcase(os.path.abspath(bundled)):
+                adb_txt = "自带 adb"
+            elif "_internal" in ap.lower():
+                adb_txt = "自带 adb"
+            elif ap:
+                adb_txt = os.path.basename(ap)
+            else:
+                adb_txt = "未设置"
+        except Exception:
+            adb_txt = "自带 adb"
+        self.lb_sys_adb.setText(adb_txt)
+        self.lb_sys_issues.setText("已开启")
+
+    def _toggle_auto_check(self, on):
+        """全局控制卡片里的「自动检查更新」开关。"""
+        merged = settings.load()
+        merged["auto_check_update"] = bool(on)
+        settings.save(merged)
+        try:
+            u = updater.load_config()
+            u["auto_check"] = bool(on)
+            updater.save_config(u)
+        except Exception:
+            pass
+        self.detail_log.appendPlainText(
+            "自动检查更新：%s" % ("已开启（发现新版本会弹出更新公告）" if on else "已关闭"))
 
     def _tick(self):
         online = 0
@@ -3294,7 +3911,11 @@ class MainWindow(QMainWindow):
             if runner.busy():
                 running += 1
         if self.cards:
-            self.lb_conn.setText("在线 %d / %d · 运行 %d" % (online, len(self.cards), running))
+            self.lb_conn.setText("● 在线 %d / %d · 运行 %d" % (online, len(self.cards), running))
+            if hasattr(self, "lb_acc_count"):
+                self.lb_acc_count.setText("%d / %d 在线" % (online, len(self.cards)))
+        elif hasattr(self, "lb_acc_count"):
+            self.lb_acc_count.setText("0 / 0 在线")
         if self._selected:
             runner = self.runners.get(self._selected.inst.get("id"))
             if runner is not None:
@@ -3302,9 +3923,16 @@ class MainWindow(QMainWindow):
                     self.detail_log.appendPlainText(line)
                 st = self._state_text(runner)
                 self.lb_run_state.setText("状态：" + st)
+                if hasattr(self, "lb_prev_chip"):
+                    on = runner.busy()
+                    self.lb_prev_chip.setObjectName("chip" if on else "chipdim")
+                    self.lb_prev_chip.style().unpolish(self.lb_prev_chip)
+                    self.lb_prev_chip.style().polish(self.lb_prev_chip)
+                    self.lb_prev_chip.setText(
+                        ("● " if on else "") + self._state_text(runner, compact=True))
                 # 「全部开始」是全局按钮，不随单个账号忙闲变化（避免看起来像坏了）
                 self.btn_pause.setEnabled(runner.busy())
-        if hasattr(self, "cb_solo_inst"):
+        if hasattr(self, "lb_solo_inst"):
             sinst = self._solo_inst()
             sr = self.runners.get(sinst.get("id")) if sinst else None
             if sr is not None:
@@ -3366,6 +3994,25 @@ class MainWindow(QMainWindow):
                 mumusdk.stop_instance(s, log=lambda m: None)
             except Exception:
                 pass
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # 首次显示：整窗 320ms 淡入（之后从托盘点出来不再闪）
+        if not getattr(self, "_shown_fade_done", False):
+            self._shown_fade_done = True
+            try:
+                self.setWindowOpacity(0.0)
+                self._win_fade = QPropertyAnimation(self, b"windowOpacity", self)
+                self._win_fade.setDuration(320)
+                self._win_fade.setStartValue(0.0)
+                self._win_fade.setEndValue(1.0)
+                self._win_fade.setEasingCurve(QEasingCurve.OutCubic)
+                self._win_fade.start()
+            except Exception:
+                try:
+                    self.setWindowOpacity(1.0)
+                except Exception:
+                    pass
 
     def closeEvent(self, event):
         if self.tray and not self._really_quit:

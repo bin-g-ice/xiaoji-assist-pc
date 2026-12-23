@@ -7,10 +7,11 @@
 import os
 
 from PySide6.QtCore import QObject, QThread, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QMessageBox, QProgressDialog)
+from PySide6.QtWidgets import (QApplication, QDialog, QMessageBox, QProgressDialog)
 
 from ..core import updater
 from ..version import APP_VERSION
+from .announce_ui import AnnounceDialog
 
 APP_TITLE = "小鸡辅助"
 
@@ -128,10 +129,10 @@ class UpdateFlow(QObject):
                     "已是最新版本 v%s" % (r.get("current") or APP_VERSION))
             return
         notes = (r.get("notes") or "").strip()
-        if len(notes) > 900:
-            notes = notes[:900] + "\n……"
         plan = r.get("plan") or {"mode": "full"}
         size = r.get("size") or 0
+        latest = str(r.get("latest") or "").lstrip("vV")
+        cur = r.get("current") or APP_VERSION
         if plan.get("mode") == "delta":
             size_txt = ("增量更新：约 %.1f MB（只下载改动的部分，%d 个文件）"
                         % (plan.get("size", 0) / 1048576.0, plan.get("changed") or 0))
@@ -139,13 +140,24 @@ class UpdateFlow(QObject):
             size_txt = "全量更新：%.1f MB%s" % (
                 size / 1048576.0,
                 ("（%s）" % plan["reason"]) if plan.get("reason") else "")
-        txt = ("发现新版本 v%s（当前 v%s）\n%s\n\n%s"
-               % (r.get("latest"), r.get("current") or APP_VERSION, size_txt,
-                  ("更新内容：\n" + notes) if notes else ""))
-        ret = QMessageBox.question(
-            self.win, APP_TITLE, txt + "\n\n现在下载并更新？（更新完成后程序会自动重启）",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
-        if ret == QMessageBox.Yes:
+        # 记住这一版的公告：更新完首次启动再展示一次「本次更新了哪些」
+        try:
+            uc = updater.load_config()
+            uc["announce_version"] = latest
+            uc["announce_notes"] = r.get("notes") or ""
+            uc["announce_seen"] = ""
+            updater.save_config(uc)
+        except Exception:
+            pass
+        # ★ 2026-12-24 用户：检测到更新也要有公告跳出来告诉玩家更新了哪些
+        try:
+            dlg = AnnounceDialog(
+                self.win, latest, notes, mode="found",
+                extra="当前 v%s  →  新版本 v%s · %s" % (cur, latest, size_txt))
+            ret = dlg.exec()
+        except Exception:
+            ret = QDialog.Rejected
+        if ret == QDialog.Accepted:
             self._start_download(r, plan)
 
     # ---------------- 下载
@@ -196,6 +208,15 @@ class UpdateFlow(QObject):
                 "仍然现在更新？", QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
             if ret != QMessageBox.Yes:
                 return
+        # 先弹「更新公告」（展示本次更新内容 + 倒计时自动重启），读完再覆盖并退出：
+        # 公告是模态的，必须放在 apply 之前；apply 之后 600ms 就退出，不能等用户点按钮。
+        ver = str(info.get("latest") or info.get("version") or "").lstrip("vV")
+        try:
+            ad = AnnounceDialog(self.win, ver, info.get("notes") or "",
+                                mode="update", seconds=10)
+            ad.exec()
+        except Exception:
+            pass
         if mode == "delta":
             ok2, msg2 = updater.apply_delta_from_dir(msg)
         else:
@@ -203,13 +224,7 @@ class UpdateFlow(QObject):
         if not ok2:
             QMessageBox.warning(self.win, APP_TITLE, "更新失败：\n%s" % msg2)
             return
-        # 顺序很关键：先排退出，再弹提示。反过来写的话弹窗是模态阻塞的，
-        # 用户不点 OK 就永远走不到下面那行 → 更新脚本等超时后带锁覆盖失败，
-        # 程序重启回来还是旧版本（2026-12-15 真实事故）。
-        QTimer.singleShot(800, self._quit_for_update)
-        QMessageBox.information(self.win, APP_TITLE,
-                                "更新已就绪，程序即将自动重启完成更新。\n\n"
-                                "（无需手动操作，窗口会自动关闭）")
+        QTimer.singleShot(600, self._quit_for_update)
 
     def _quit_for_update(self):
         app = QApplication.instance()

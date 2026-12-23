@@ -41,6 +41,11 @@ QPushButton#primary {
 QPushButton#primary:hover {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #8B7CFF, stop:1 #6C9DFF);
 }
+QPushButton#ghost {
+    background: transparent; border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 11px; padding: 9px 18px; color: #C3C8DB; font-size: 13px;
+}
+QPushButton#ghost:hover { background: rgba(255, 255, 255, 0.06); color: #FFFFFF; }
 QScrollArea { border: none; background: transparent; }
 QScrollArea > QWidget > QWidget { background: transparent; }
 QScrollBar:vertical { background: transparent; width: 6px; }
@@ -89,10 +94,12 @@ def parse_notes(notes):
 class AnnounceDialog(QDialog):
     """更新公告弹窗。父窗口传主窗口即可，样式表自带不依赖主窗口 STYLE。"""
 
-    def __init__(self, parent, version, notes, mode="after", seconds=30):
+    def __init__(self, parent, version, notes, mode="after", seconds=30, extra=""):
+        # mode: found=检测到新版本（立即更新/稍后）· update=已下载（倒计时重启）· after=更新后首次启动
         super().__init__(parent)
         self._mode = mode
         self._left = int(seconds)
+        self._extra = str(extra or "")
         self._timer = None
         self.setWindowTitle("小鸡辅助 · 更新公告")
         self.setModal(True)
@@ -116,6 +123,11 @@ class AnnounceDialog(QDialog):
         title = QLabel("更新公告")
         title.setObjectName("title")
         root.addWidget(title)
+        if self._extra:
+            lb_extra = QLabel(self._extra)
+            lb_extra.setObjectName("hint")
+            lb_extra.setWordWrap(True)
+            root.addWidget(lb_extra)
         div = QFrame()
         div.setObjectName("divider")
         div.setFixedHeight(1)
@@ -168,17 +180,27 @@ class AnnounceDialog(QDialog):
             scroll.setFixedHeight(320)
         root.addWidget(scroll, 1)
 
-        # ---- 底部：提示 + 勾选框 + 主按钮
-        foot = QHBoxLayout()
-        foot.setSpacing(12)
+        # ---- 底部：提示（独占一行）+ 勾选框 + 按钮
         self.lb_hint = QLabel("")
         self.lb_hint.setObjectName("hint")
         self.lb_hint.setWordWrap(True)
-        foot.addWidget(self.lb_hint, 1)
-        self.cb_snooze = QCheckBox("下次更新前不再显示")
-        self.cb_snooze.setVisible(mode == "after")
-        foot.addWidget(self.cb_snooze, 0, Qt.AlignBottom)
-        self.btn_ok = QPushButton("立即重启更新" if mode == "update" else "开始使用")
+        root.addWidget(self.lb_hint)
+        foot = QHBoxLayout()
+        foot.setSpacing(10)
+        self.cb_snooze = QCheckBox("忽略此版本，下次更新前不再提示")
+        self.cb_snooze.setVisible(mode in ("after", "found"))
+        foot.addWidget(self.cb_snooze, 0, Qt.AlignVCenter)
+        foot.addStretch(1)
+        self.btn_later = None
+        if mode == "found":
+            self.btn_later = QPushButton("稍后再说")
+            self.btn_later.setObjectName("ghost")
+            self.btn_later.setCursor(Qt.PointingHandCursor)
+            self.btn_later.clicked.connect(self.reject)
+            foot.addWidget(self.btn_later, 0, Qt.AlignBottom)
+        self.btn_ok = QPushButton(
+            "立即重启更新" if mode == "update"
+            else ("立即更新" if mode == "found" else "开始使用"))
         self.btn_ok.setObjectName("primary")
         self.btn_ok.setCursor(Qt.PointingHandCursor)
         self.btn_ok.clicked.connect(self.accept)
@@ -190,6 +212,8 @@ class AnnounceDialog(QDialog):
             self._timer = QTimer(self)
             self._timer.timeout.connect(self._tick)
             self._timer.start(1000)
+        elif mode == "found":
+            self.lb_hint.setText("立即更新会下载更新包并在完成后自动重启")
         else:
             self.lb_hint.setText("更新完成，以上是本次更新的全部内容")
 
@@ -207,9 +231,11 @@ class AnnounceDialog(QDialog):
     def done(self, r):
         # 勾选后：这个版本不再弹，直到下次更新（版本号变化）
         try:
-            if self.cb_snooze.isVisible() and self.cb_snooze.isChecked():
-                from ..core import updater
-                updater.set_announce_snoozed(self._ver)
+            if self._mode in ("after", "found") and self.cb_snooze.isChecked():
+                # 「忽略此版本」：after 模式直接生效；found 模式只在点「稍后再说」时生效
+                if self._mode == "after" or r != QDialog.Accepted:
+                    from ..core import updater
+                    updater.set_announce_snoozed(self._ver)
         except Exception:
             pass
         if self._timer is not None:

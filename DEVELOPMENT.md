@@ -4,7 +4,7 @@
 > **硬性约定：每一次开发/修复/发版都必须同步更新本手册与 `WORKLOG.md`**，这样换模型、换设备、换人都能直接接着做。
 > 任何 AI 编码代理进入本仓库，先读根目录 `AGENTS.md`，再读本文件。
 
-当前版本：**1.5.50**（版本号唯一真源：`app/version.py`）
+当前版本：**1.5.51**（版本号唯一真源：`app/version.py`）
 源码仓库：`https://github.com/bin-g-ice/xiaoji-assist-pc.git`
 主运行目录：`D:\小鸡辅助`
 唯一实机验证实例：**`饼干人2 = 127.0.0.1:16416`**（另有 16448、16449 用于日常运行；测试一律在 16416 做）
@@ -232,6 +232,8 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 1. 改 `app/version.py::APP_VERSION`（唯一真源）；同步更新 `APP_CHANNEL`（stable/beta）。
 2. 构建主程序：`build_exe.py`（输出目录用 `XJ_DISTPATH` 避开占用）。
 3. 生成发布产物并上传：`tools/make_release.py --dist ... --base ... --base-version ... --upload`（需 `GITHUB_TOKEN`；产物含全量 zip、delta、bsdiff、manifest、CDN 精简包、`version.json`）。**上传后确认 GitHub latest release 指向新版本且资产齐全**。
+   - **更新公告（v1.5.51）**：Release body / `version.json` 的 `notes` 就是公告正文。检测到新版本先弹 `app/ui/announce_ui.py::AnnounceDialog(mode="found")`（「立即更新 / 稍后再说 / 忽略此版本」）；下载完成后 `mode="update"` 倒计时 10 秒自动重启；更新后首次启动 `mode="after"` 每版展示一次。状态存于 `update.json` 的 `announce_version / announce_notes / announce_seen / announce_snooze`。
+   - **热更新是否含 UI**：`make_release.py` 的 delta 以打包目录（exe + `_internal`）为基准做整文件差异，`main_window.py / theme.py / announce_ui.py` 等界面代码都在 exe 内，更新后替换 exe 即同步换新界面；用户壁纸、`data/`、`调试/` 不在更新包里，`robocopy /E` 不会覆盖。
 4. 构建桌面安装器：`installer/build_installer.py` 用 `XJ_PAYLOAD` 指向本次打包目录，把 `小鸡辅助PC版安装器.exe` 放到 `C:\Users\Administrator\Desktop`。
 5. 本地直接覆盖更新 `D:\小鸡辅助`（用户反馈 Git 下载卡时）：停旧进程 → 备份旧 exe → 复制新 exe + `_internal`，保留 `data`/`installed.txt`/`调试`/日志。
 6. 跑 `tools/tidy_dev.py --dry-run` 核对，再跑 `tools/tidy_dev.py` 只留最新版。
@@ -282,3 +284,5 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 20 节：铁匠塔109层漏扫修复（滑动补滑/不提前 break）+ 全塔打法表按校正版同步 + 失败关卡收集与补星优先级（v1.5.48）
 - 21 节：新赛季「周年庆典」三合一功能（特别热气球/幸运骰子/3周年纪念展，三个子功能可勾选，默认全开）（v1.5.49）
 - 22 节：问题收集（步骤不一致现场：截图+任务+上下文日志落盘 调试/问题收集/；星塔失败/找不到塔/切塔失败/任务异常/任务未完成全进收集；APK 同步）（v1.5.50）
+- 23 节：界面精美化与灵动化（玻璃渐变面板/卡片悬停与左光条/导航胶囊渐变/主按钮柔光投影/切页淡入/启动淡入/运行状态灯呼吸/背景缓存+紫蓝光晕/版本号徽章）（v1.5.51）
+- 24 节：主面板改方案 A「Bento 深色驾驶舱」（顶栏横向页签 + 左中右三列卡片；单项功能去掉实例下拉，跟随当前选中的账号；右列任务勾选圆环/全局控制开关/系统卡）+ 更新公告（检测到新版本先弹公告展示更新内容；下载完倒计时重启；更新后首次启动再展示一次）（v1.5.51）
