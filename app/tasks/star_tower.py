@@ -259,6 +259,13 @@ class StarTowerTask(Task):
         #   用于「全塔到200后补两星；未到200优先打没打过（0金星）」。
         self._state_path = os.path.join(DATA_DIR, "star_tower_state.json")
         self._state = self._load_state()
+        # ★ 2026-12-24 用户：每个账号独立记录每一层星级（data/star_tower_stars.json），
+        #   全满的塔后续不再逐屏滑下去找补星，直接刷 200；未通关优先打最新层。
+        self._stars_path = os.path.join(DATA_DIR, "star_tower_stars.json")
+        self._stars_all = {}
+        self._stars = {}
+        self._stars_serial = ""
+        self._stars_dirty = False
         self._current = None           # 本场正在打的候选（用于结算失败记录）
         self._fail_recorded = False
 
@@ -299,6 +306,122 @@ class StarTowerTask(Task):
         if log:
             log("记录 %s 第200层状态：%s" % (tk, st))
         return True
+
+    # ---------------- 每账号每层星级记录 ----------------
+    def _load_stars(self):
+        try:
+            with open(self._stars_path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_stars(self):
+        """仅在本轮扫描有星级变更时落盘（原子替换，避免多实例读到半截 JSON）。"""
+        if not self._stars_dirty or not self._stars_serial:
+            return False
+        try:
+            os.makedirs(os.path.dirname(self._stars_path), exist_ok=True)
+            self._stars_all[self._stars_serial] = self._stars
+            tmp = self._stars_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._stars_all, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self._stars_path)
+            self._stars_dirty = False
+            return True
+        except Exception:
+            return False
+
+    def _bind_stars(self, dev):
+        """按设备 serial 绑定该账号的星级表；换实例先重读文件，防止串写。"""
+        serial = str(getattr(dev, "serial", "") or "default")
+        if serial != self._stars_serial:
+            self._save_stars()
+            self._stars_all = self._load_stars()
+            self._stars_serial = serial
+            self._stars = self._stars_all.setdefault(serial, {})
+            self._stars_dirty = False
+
+    @staticmethod
+    def _node_stars(nd):
+        """节点状态 → 星数 0/1/2/3；locked/unknown 返回 None（不记）。"""
+        st = nd.get("state")
+        if st == "full":
+            return 3
+        if st == "open":
+            try:
+                return max(0, min(2, int(nd.get("gold") or 0)))
+            except Exception:
+                return 0
+        return None
+
+    def _record_stars(self, tower, nodes):
+        """把本屏识别到的每层星级写入当前账号记录（仅变更标脏，扫描结束统一落盘）。"""
+        tk = self._tower_key(tower)
+        if not tk or not nodes:
+            return
+        for nd in nodes:
+            fl = nd.get("floor")
+            stars = self._node_stars(nd)
+            if stars is None or not fl:
+                continue
+            tk = self._tower_key(nd.get("tower") or tower)
+            if not tk:
+                continue
+            rec = self._stars.setdefault(tk, {})
+            key = str(int(fl))
+            if rec.get(key) != stars:
+                rec[key] = stars
+                self._stars_dirty = True
+
+    def _tower_is_all_full(self, tower):
+        """当前账号该塔是否已全满（200 层 3 星且已记录层全部 3 星）→ 跳过逐屏补星扫描。"""
+        tk = self._tower_key(tower)
+        if not tk:
+            return False
+        rec = self._stars.get(tk) or {}
+        if len(rec) < 10 or rec.get("200") != 3:
+            return False
+        return all(v == 3 for v in rec.values())
+
+    def _scan_to_200_fast(self, dev, log, tower, its):
+        """全满塔快速路径：不逐屏扫描补星，直接滑到顶定位 200 层刷。"""
+        info = {"tower": tower, "cand": None, "all_cands": [], "nodes": {},
+                "floor200": None, "at_top": True}
+        img = dev.cap()
+        stall = 0
+        for _ in range(32):
+            nxt = self._map_scroll(dev, log, "down", "全满塔滑到顶刷200",
+                                   pre_its=its, pre_state="map")
+            if nxt is None:
+                break
+            its = getattr(self, "_last_map_its", None) or self._ocr(nxt)
+            if getattr(self, "_last_map_state", "map") != "map":
+                break
+            if not getattr(self, "_last_scroll_moved", True):
+                stall += 1
+                if stall >= 2:
+                    break
+            else:
+                stall = 0
+            img = nxt
+        its = its or self._ocr(img)
+        for l in self._labels(its):
+            if l["floor"] != 200 or l["cy"] > 0.93:
+                continue
+            f2 = {"floor": 200, "cx": l["cx"], "cy": l["cy"],
+                  "tower": l["tower"] or tower, "state": "full",
+                  "gold": 3, "dark": 0,
+                  "in_band": NODE_CY_BAND[0] <= l["cy"] <= NODE_CY_BAND[1]}
+            info["floor200"] = f2
+            if f2["in_band"]:
+                c = dict(f2)
+                c["prio"] = 2
+                c["farm"] = True
+                info["cand"] = c
+            break
+        log("星级记录：%s 全满（200层满星）→ 跳过逐屏补星扫描，直接刷200层" % tower)
+        return info
 
     def _all_towers_at_200(self):
         """四座塔是否都已开放/通关 200 层（决定补星策略）。"""
@@ -932,7 +1055,8 @@ class StarTowerTask(Task):
         g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         return cv2.resize(g, (96, 54)).astype("float32")
 
-    def _map_scroll(self, dev, log, direction, why="地图滑动", min_diff=2.5, retries=3):
+    def _map_scroll(self, dev, log, direction, why="地图滑动", min_diff=2.5, retries=3,
+                    pre_its=None, pre_state=None):
         """地图上下滑一格：up=手指往上拖（看更低层/第1层方向），
         down=手指往下拖（看更高层）。返回滑动后的截图；出错/离开地图返回 None。
 
@@ -942,36 +1066,66 @@ class StarTowerTask(Task):
           现在滑动后校验画面确实移动了；没动就自动补滑（最多 retries 次），
           并把是否真正移动记在 self._last_scroll_moved，交由 _scan_tower 连续多次
           滑不动才判定到达边界，绝不因单次失效提前结束整塔扫描。
+        ★ 2026-12-24 提速：同一帧的 OCR 结果通过 pre_its / self._last_map_its 复用
+          （旧版每滑一屏对同一帧做 4 次全屏 OCR）；滑动后不再固定睡 1.1/1.5s，
+          改为 0.22s 轮询「画面已移动且停稳」立即返回，动画一停就 OCR。
+          安全闸 _gswipe 与移动校验均保留，不降低识别可靠性。
         """
         self._last_scroll_moved = False
+        self._last_map_its = None
+        self._last_map_state = ""
         if direction == "up":
             x1, y1, x2, y2 = 0.50, 0.68, 0.50, 0.40
         else:
             x1, y1, x2, y2 = 0.50, 0.36, 0.50, 0.64
         pre = dev.cap()
-        if pre is None or self._classify(pre) != "map":
+        if pre is None:
+            return None
+        st = pre_state or self._classify(pre, pre_its)
+        if st != "map":
             return None
         s0 = self._map_sig(pre)
         cur = None
         for attempt in range(retries):
-            if not self._gswipe(dev, x1, y1, x2, y2, 650, why, ("map",), img=pre):
+            if not self._gswipe(dev, x1, y1, x2, y2, 650, why, ("map",),
+                                img=pre, its=pre_its):
                 return None
-            dev.sleep(1.1 if attempt == 0 else 1.5)
-            cur = dev.cap()
-            if cur is None:
-                return None
-            if self._classify(cur) != "map":
+            # 等动画启动并停稳：先见画面移动（>=min_diff），再连续两帧基本不变（<0.8）
+            prev = s0
+            moved = False
+            stable = 0
+            cur = None
+            for _ in range(5):
+                dev.sleep(0.22)
+                cur = dev.cap()
+                if cur is None:
+                    return None
+                sig = self._map_sig(cur)
+                if float(abs(sig - s0).mean()) >= min_diff:
+                    moved = True
+                if moved and float(abs(sig - prev).mean()) < 0.8:
+                    stable += 1
+                    if stable >= 1:
+                        break
+                prev = sig
+            diff = float(abs(self._map_sig(cur) - s0).mean())
+            cur_its = self._ocr(cur)
+            cur_st = self._classify(cur, cur_its)
+            if cur_st != "map":
                 if nav.dismiss_net_dialog(dev, cur, log):
                     dev.sleep(0.8)
                     cur = dev.cap()
-            if cur is None:
-                return None
-            diff = float(abs(self._map_sig(cur) - s0).mean())
+                    if cur is None:
+                        return None
+                    cur_its = self._ocr(cur)
+                    cur_st = self._classify(cur, cur_its)
+            self._last_map_its = cur_its
+            self._last_map_state = cur_st
             if diff >= min_diff:
                 self._last_scroll_moved = True
                 return cur
-            # 这一下没把地图拖动（负载卡顿/动画未开始）→ 用当前帧重试
-            pre, s0 = cur, self._map_sig(cur)
+            # 这一下没把地图拖动（负载卡顿/动画未开始）→ 用当前帧与 OCR 重试
+            pre, s0, pre_its = cur, self._map_sig(cur), cur_its
         return cur
 
     def _scan_tower(self, dev, log, max_swipes=32):
@@ -987,17 +1141,31 @@ class StarTowerTask(Task):
         """
         info = {"tower": "", "cand": None, "all_cands": [], "nodes": {},
                 "floor200": None, "at_top": False}
+        self._bind_stars(dev)
         all_200 = self._all_towers_at_200()
         img = dev.cap()
-        if img is None or self._classify(img) != "map":
+        if img is None:
             return info
+        # ★ 2026-12-24：首屏 OCR 一次，后面每屏复用 _map_scroll 缓存的 OCR 结果
+        its = self._ocr(img)
+        st = self._classify(img, its)
+        if st != "map":
+            return info
+        # 当前账号该塔星级记录已全满 → 不再逐屏滑下去找补星，直接滑到顶刷 200
+        tk_now = self._header_tower(its)
+        if self._tower_is_all_full(tk_now):
+            return self._scan_to_200_fast(dev, log, tk_now, its)
         # 1) 先滑到最底部（第 1 层方向）：连续 2 次「补滑后仍完全滑不动」才算到底
         stall = 0
         for _ in range(max_swipes):
-            nxt = self._map_scroll(dev, log, "up", "地图滑到最底部")
-            if nxt is None or self._classify(nxt) != "map":
+            nxt = self._map_scroll(dev, log, "up", "地图滑到最底部",
+                                   pre_its=its, pre_state="map")
+            if nxt is None:
                 break
             img = nxt
+            its = getattr(self, "_last_map_its", None) or self._ocr(img)
+            if getattr(self, "_last_map_state", "map") != "map":
+                break
             if not getattr(self, "_last_scroll_moved", True):
                 stall += 1
                 if stall >= 2:
@@ -1009,7 +1177,6 @@ class StarTowerTask(Task):
         # 2) 从下往上逐屏扫描，第一个未满三星关卡即目标
         stall = 0
         for _step in range(max_swipes):
-            its = self._ocr(img)
             st = self._classify(img, its)
             if st != "map":
                 if st == "unknown" and nav.dismiss_net_dialog(dev, img, log):
@@ -1017,10 +1184,12 @@ class StarTowerTask(Task):
                     img2 = dev.cap()
                     if img2 is not None:
                         img = img2
+                        its = self._ocr(img)
                         continue
                 log("扫描关卡地图时界面变成「%s」→ 停止本塔扫描" % STATE_CN.get(st, st))
                 break
             tower, nodes = self._scan_nodes(img, its)
+            self._record_stars(tower, nodes)
             if tower:
                 info["tower"] = tower
             for nd in nodes:
@@ -1038,9 +1207,11 @@ class StarTowerTask(Task):
                     info["all_cands"].append(nd)
                 elif nd["prio"] < old["prio"]:
                     info["all_cands"][info["all_cands"].index(old)] = nd
-            # 本塔最优 = 优先级最高，同级取最低层
+            # 本塔最优 = 优先级最高；未通关打最新层（同级高层优先），全到200补星按最低层
             if info["all_cands"]:
-                best = min(info["all_cands"], key=lambda x: (x["prio"], x["floor"]))
+                best = min(info["all_cands"],
+                           key=(lambda x: (x["prio"], x["floor"]) if all_200
+                                else (x["prio"], -x["floor"])))
                 info["cand"] = best
             log("地图 %s 扫描第%d屏：可见 %d 个节点，未满三星 %s；当前最优=第%s层(prio%d)"
                 % (info["tower"] or "?", _step + 1, len(nodes),
@@ -1054,9 +1225,15 @@ class StarTowerTask(Task):
                     % (info["tower"] or "?",
                        "2星补星" if all_200 else "没打过的新",
                        c["floor"], c["gold"], c["dark"]))
+                self._save_stars()
                 return info
-            nxt = self._map_scroll(dev, log, "down", "地图往上滑（从下往上查找）")
-            if nxt is None or self._classify(nxt) != "map":
+            nxt = self._map_scroll(dev, log, "down", "地图往上滑（从下往上查找）",
+                                   pre_its=its, pre_state="map")
+            if nxt is None:
+                info["at_top"] = True
+                break
+            its = getattr(self, "_last_map_its", None) or self._ocr(nxt)
+            if getattr(self, "_last_map_state", "map") != "map":
                 info["at_top"] = True
                 break
             if not getattr(self, "_last_scroll_moved", True):
@@ -1071,7 +1248,7 @@ class StarTowerTask(Task):
             info["at_top"] = True
         # 3) 到顶都没有未满三星关卡 → 看 200 层（当前屏就是最顶部）
         if info["at_top"]:
-            its = self._ocr(img)
+            its = getattr(self, "_last_map_its", None) or self._ocr(img)
             for l in self._labels(its):
                 if l["floor"] != 200 or l["cy"] > 0.93:
                     continue
@@ -1087,6 +1264,7 @@ class StarTowerTask(Task):
                 break
         if info["at_top"]:
             self._update_200_state(info["tower"], info["floor200"], log)
+        self._save_stars()
         return info
 
     def _goto_tower(self, dev, log, target):
@@ -1120,6 +1298,7 @@ class StarTowerTask(Task):
              （月遮塔200未满时两套阵容各打一次；其他塔刷200前先看月遮塔200）。
         """
         all_200 = self._all_towers_at_200()
+        self._bind_stars(dev)
         best = None      # ((prio, floor), cand, tower, info)
         farm200 = None   # (cand, tower, info)
         for _ in range(4):
@@ -1574,8 +1753,9 @@ class StarTowerTask(Task):
         """在「装备宝物」弹窗里找指定宝物，找到返回格子坐标 (x,y) 或 None。
 
         ★ 2026-12-22 用户：右边列表直接就是宝物图标，不用逐个点开看名字。
-          先用图标模板在列表区匹配（命中分数实测 1.00），点一下 + 左侧名字复核；
-          模板没命中（换皮/排序变化）才回退到 4×4 逐格点开读名字。
+        ★ 2026-12-24 用户：第三个宝物（紫闹钟）在列表下面，模板查找也要先滑到
+          底把整页都找完；**全页模板都没命中才回退逐格点开读名字**。
+          旧版一页没中就立刻逐格点 16 格（8 秒+ 还容易点歪），顺序反了。
         """
         n = str(name or "").replace(" ", "")
         tpl_name = ""
@@ -1583,12 +1763,14 @@ class StarTowerTask(Task):
             tpl_name = TREASURE_TPLS[TREASURE_BY_NAME.index(name)]
         except (ValueError, IndexError):
             pass
-        for _page in range(8):
-            cur = dev.cap()
-            if cur is None:
-                break
-            # 1) 图标直接识别：一页最多点 1 次，不再逐格打开
-            if tpl_name:
+        # 1) 模板优先：先回到列表顶部，逐页往上滑到底找图标
+        if tpl_name:
+            dev.swipe(0.68, 0.30, 0.68, 0.78, 400)
+            dev.sleep(0.6)
+            for _page in range(8):
+                cur = dev.cap()
+                if cur is None:
+                    break
                 p = V.find_tpl_pos(cur, tpl_name, TREASURE_GRID_BOX, 0.78)
                 if p.get("score", 0) >= 0.78:
                     x, y = p["cx"], p["cy"]
@@ -1599,8 +1781,14 @@ class StarTowerTask(Task):
                     check = dev.cap()
                     if check is not None and self._treasure_name_hit(check, n):
                         return (x, y)
-                    log("图标命中但左侧名字不符 → 回退逐格扫描")
-            # 2) 兜底：逐格点开读名字（4列×4行）
+                    log("图标命中但左侧名字不符 → 继续往下滑列表找模板")
+                dev.swipe(0.68, 0.78, 0.68, 0.25, 400)
+                dev.sleep(0.8)
+            log("宝物模板「%s」整列表没命中 → 回退逐格点开读名字" % tpl_name)
+        # 2) 兜底：回到顶部，逐格点开读名字（4列×4行）
+        dev.swipe(0.68, 0.30, 0.68, 0.78, 400)
+        dev.sleep(0.6)
+        for _page in range(8):
             for y in TREASURE_ROWS:
                 for x in TREASURE_COLS:
                     dev.tap(x, y, "图色:宝物格子")
@@ -1609,7 +1797,7 @@ class StarTowerTask(Task):
                     if c2 is not None and self._treasure_name_hit(c2, n):
                         return (x, y)
             dev.swipe(0.68, 0.78, 0.68, 0.25, 400)
-            dev.sleep(1.0)
+            dev.sleep(0.8)
         return None
 
     def _auto_setup_lineup(self, dev, log, cookies):

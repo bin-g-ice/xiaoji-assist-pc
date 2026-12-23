@@ -4,7 +4,7 @@
 > **硬性约定：每一次开发/修复/发版都必须同步更新本手册与 `WORKLOG.md`**，这样换模型、换设备、换人都能直接接着做。
 > 任何 AI 编码代理进入本仓库，先读根目录 `AGENTS.md`，再读本文件。
 
-当前版本：**1.5.51**（版本号唯一真源：`app/version.py`）
+当前版本：**1.5.52**（版本号唯一真源：`app/version.py`）
 源码仓库：`https://github.com/bin-g-ice/xiaoji-assist-pc.git`
 主运行目录：`D:\小鸡辅助`
 唯一实机验证实例：**`饼干人2 = 127.0.0.1:16416`**（另有 16448、16449 用于日常运行；测试一律在 16416 做）
@@ -17,7 +17,7 @@
 
 1. `AGENTS.md` —— 强制规则与每次开发必做清单
 2. 本文件 `DEVELOPMENT.md` —— 架构、规范、业务规则、坑位
-3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 19 节）
+3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 28 节）
 4. `README.md` —— 面板功能、已移植任务、用户侧发版流程
 5. `res/update.json` —— 在线更新源与 CDN 地址
 
@@ -121,8 +121,8 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 
 1. **安全闸 `_gtap` / `_gswipe`（`app/core/nav.py`）**：点击/滑动前用 `_classify` 判定界面，只允许白名单状态动作；右上角货币栏禁止点击，避免点错资源。
 2. **证据来源 `dev.tap(x, y, src)`**：`src` 写明 `模板:/OCR:/图色:`；无 src 且附近 2 秒无证据只提示不硬拦（`strict_tap` 可硬拒）。
-3. **居中弹窗 X 优先**：`MODAL_X_BOX = [0.62, 0.02, 0.84, 0.17]`，`find_x` 对弹窗内 X（模板分 ~0.93）优先于页面右上 X（~0.85）。历史教训：一个「宠爱黑糖特殊配料自选宝箱」弹窗连续卡死糖果擂台赛/实证战场/裂隙守护者。
-4. **无 X 居中「确认」弹窗单独识别**（v1.5.43）：`CONFIRM_MODAL_WORDS`（「已移动至仓库 / 请在仓库里确认」）+ `dismiss_confirm_modal()` 点绿色「确认」按钮，挂在 `tap_continue` / `settle_done` / `back_to_main` / `close_any` 入口。历史教训：王国通行证领奖时「所获得的自选宝箱已移动至仓库」弹窗没有 X，旧逻辑每 12 秒点一次页面 X，卡死 2 分钟以上。
+3. **弹窗关闭：返回键优先**（2026-12-24 用户明确要求）：`close_any()` / `settle_into_game()` / `back_to_main()` 先 `dismiss_confirm_modal()`（居中无 X 确认弹窗点绿色「确认」），否则先 `dev.back()`；`back_to_main` 连续返回 2 次仍无效才尝试弹窗自己的 X，绝不反复点页面右上 X。历史教训：糖果擂台赛「排名变动」弹窗反复点 X 16 次关不掉，而返回键一次就能关。弹窗内 X 区域定义仍为 `MODAL_X_BOX = [0.62, 0.02, 0.84, 0.17]`，`find_x` 对弹窗内 X（模板分 ~0.93）优先于页面右上 X（~0.85）。居中弹窗 X 坐标定义仍见第 4 条。
+4. **无 X 居中「确认」弹窗单独识别**（v1.5.43 / 2026-12-24 扩展）：`CONFIRM_MODAL_WORDS`（「已移动至仓库 / 请在仓库里确认 / 排名变动 / 排名变化」）+ `dismiss_confirm_modal()` 点绿色「确认」按钮，挂在 `tap_continue` / `settle_done` / `back_to_main` / `close_any` / `candy_arena._to_arena`。历史教训：王国通行证领奖「自选宝箱已移至仓库」卡死 2 分钟以上；糖果擂台赛排名变动弹窗盖在主界面上被误判 `ca_main` 点「挑战」。
 4. **失败截图降噪**：`save_fail_shot` 同 tag 5 分钟限流 + 画面指纹（32×18 灰度 blake2s）10 分钟内跨 tag 去重；日志仍逐条保留。正常空状态返回 `skip`，不存失败图。
 5. **中文输入统一 `ADB_INPUT_B64`**：内置 `res/ADBKeyboard.apk`，`_ensure_adb_keyboard` 自动 `adb push` + `pm install -r` + `ime enable` + `ime set`；输入法不可用时直接 `return False` 放弃自动配阵容，绝不空输入乱点。
 6. **OCR 容错**：允许的错字/变体要显式容错（如「唐果擂台赛」→糖果擂台赛），但标签类要用精确匹配排除锁提示（裂隙 `_find_tab` 排除「通过/解锁/通关/需要/完成/开启」）。
@@ -135,6 +135,10 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
    - **HUD 排除带**：星区 ROI 顶部 `y0 < 0.09h` 直接判 `unknown`，等滑到屏幕中间再判，绝不把顶部货币栏当星。
    - **进关前二次复核**：地图粗判之外，在关卡预览/详情页再数一次左侧大金星（`STAR_DETAIL_BOX`）；3 金星=已完成直接退回并记 `_full_seen`，2/1/0 金星才允许开战。
    - **每加一条识别规则必须留真实过程截图 fixture 和回归测试**，且至少在 3 类画面（满星 / 缺星 / 锁定）上验证不误判。
+10. **截图方向守卫（`device.py::normalize_frame`）**：模拟器重启后可能返回旋转 90° 的 1080×1920 竖屏帧；`Device.cap()` 统一入口检测 `h>w` 时 `ROTATE_90_COUNTERCLOCKWISE` 旋正为横屏，保证模板/OCR/tap 坐标系一致。日志限频并计数 `frame_rotated_streak`。方向由实机竖屏夹具锁死，勿改成顺时针。
+11. **`_settle` 未知画面熔断（`runner.py`）**：`_settle` 连续 3 次认不出主界面且非 gate/kicked 时设 `_settle_block="unknown"` 并进问题收集，主循环暂停本轮 60 秒不放行任务，连续 3 轮重启游戏自愈。历史教训：04:06~06:00 竖屏帧下放行 24 个任务，四个任务空转 25 分钟全失败。
+12. **任务明细与轮询倒计时（`progress.py` / `runner.py`）**：`TaskProgress(serial)` 按账号写 `data/progress_<serial>.json`，runner 在任务执行期收集本轮日志，`extract_detail()` 提取成果行（如「邮箱领取「魔法粉末」」）后 `record()`；`task_due_map()` 与 `_task_due` 同源为 UI 提供每项倒计时。UI 任务页与账号页任务配置小窗共用 `_refresh_task_progress()`，**两处都要显示完成情况/明细与倒计时**，改动时同步检查。
+13. **小狗邮箱 3 次机会（`plaza.py::pick_mail_offer`）**：两小时一刷，但一天最多领 3 次，满后当天进不去邮箱小狗。**只领玩家物品库勾选的礼物**（勾选顺序=优先级），未命中的不领、留次数等下个窗口；`is_last_mail_window()`（21:40–21:59 = 22:00 轮次）且今日 < 3 次时不挑，随便领一个把次数用掉。决策逻辑必须是纯函数并由 `tests/test_mail_progress.py` 锁死；`mail_got` 与 `mail_got_items` 按天存 `plaza_state_<serial>.json`。
 
 ---
 
@@ -151,6 +155,9 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
   - 3 金星 → `full`（跳过）
   - 进预览页后再用 `_detail_gold_stars` 复核左侧大金星：3 金星=已完成不点「准备战斗」，2/1/0 金星可打；已复核满星的 `(塔,层)` 记入 `_full_seen`，本轮不再点。
 - 扫描策略：每塔先滑到底部，再从下往上逐屏扫描；同屏多个未满星节点选最低层；`NODE_CY_BAND = (0.225, 0.92)`（0.86 会漏掉底部 `cy≈0.88` 节点导致反复切塔）；**整塔扫完才切塔**。
+- 滑动提速（2026-12-24）：`_map_scroll` 用 `pre_its/pre_state` + `self._last_map_its/_last_map_state` 按帧复用 OCR（每屏仅 1 次全屏 OCR，旧版 4 次）；滑动后 0.22s 轮询「画面已移动且停稳」即返回，不再固定睡 1.1/1.5s；`_gswipe` 安全闸与补滑校验保留。
+- 每账号星级记录（2026-12-24）：`data/star_tower_stars.json` 按 serial 分键保存 塔→层→星数（0/1/2/3，locked 不记），扫描时逐屏记录、结束统一落盘（与旧 `star_tower_state.json` 的 failed/200 并存）。`_tower_is_all_full`（200 层 3 星且已记录层全 3 星、≥10 层）→ `_scan_to_200_fast` 直接滑到顶刷 200，不逐屏找补星；未通关时同级优先更高层新关（打最新的）。
+- 宝物模板查找顺序（2026-12-24）：`_find_visible_treasure` 先回到列表顶部、逐页往上滑到底找 `res/treasure_{whistle,book,clock}.png`，全列表都没命中才回退逐格点开读名字（紫闹钟在第二页，模板分 1.00）。
 - 通关到 200 层后重复刷每个关卡的 200 层；月遮塔 200 层特殊：两套阵容 `YZ200_LINEUPS`，第一场打完离开后重新进入，第二场用阵容 2；其他 200 都通了要优先看这个塔有没有通，回来打两次。
 - 自动配阵容：进队伍设定页先点「全部解除」→ 宝物弹窗**只开一次**、一次装好三件再退出 → 复制粘贴名字搜饼干 → 固定阵容配置成功后**跳过 `_apply_synergy`**（不再套推荐共鸣）。
 - 宝物选择（v1.5.43）：三件固定宝物用 `res/treasure_{whistle,book,clock}.png` 图标模板在右侧列表直接匹配（`TREASURE_GRID_BOX`，阈值 0.78），命中后点一下 + 左侧名字复核即可；模板没命中才回退 4×4 逐格点开读名字。实测模板在当前页命中 1.00，不在当前页不会误命中。
@@ -189,6 +196,7 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
   - 配料弹窗「今日不再显示」：先看原位是否已勾（5 个偏移任一绿度≥12），未勾再用 0.048/0.038/0.058/0.068/0.030 五个偏移勾选。
 - **王国竞技场（v1.5.46）**：胜负计数不再依赖 `battle_seen`——只要 `_on_settle` 为真且本场未记，就读横幅 `_record_result`（读不出不猜）；`_leave_arena` 退到区域地图时直接点「前往王国」。
 - **许愿树（v1.5.46）**：`_refresh` 模板阈值 0.78→0.85；点后等 1.1s 看是否进入刷新倒计时（`_slot_waits` 含该槽或绿键消失），没生效补点一次。
+- **小狗邮箱（2026-12-24，每天 3 次机会）**：窗口为偶数整点前 20 分钟（21:40–21:59 = 22:00 轮次），`plaza_state_<serial>.json` 按天维护 `mail_got` / `mail_got_items`；`mail_due()` 满 3 次返回 False，不再进广场邮箱。三选一走纯函数 `pick_mail_offer(names, prefs, got, forced)`：只领 `settings.shop_picks.mail_gift` 勾选的礼物（勾选顺序即优先级），未命中返回 `nopick` 作废本窗口不消耗次数；`forced`（22:00 轮次且没领满）时领第 0 张兜底。领取成功后累加次数并把「时间 + 礼物名」写进 `mail_got_items`，UI「今日完成情况」直接展示。
 - **商店采集（v1.5.46）**：道具页（鹦鹉）按「本屏新增条目数」、贝艺廊按 `fresh_n`，连续 2 屏为 0 就判到底停止翻页（实机滑到底后还空扫 1~2 屏）。
 - **研究室（v1.5.46）**：自动选择研究后仍提示「没有进行中的研究」时存 `lab_auto_empty` 现场图（同画面去重），便于排查材料不足。
 - 热更新：`app/core/updater.py` 检查 GitHub latest release；**必须保证线上 Release 附件齐全（全量 zip + version.json + manifest + 增量 + 补丁）**，否则本地新版本不会提示更新。
@@ -223,7 +231,8 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 3. 取持有最少的那个，关掉数量弹窗；
 4. 用模板 `res/bounty_switch.png` 找「悬赏金清单」右边的切换按钮（实测 0.880,0.596），点开「选择悬赏金」弹窗；
 5. 选择弹窗第 1 个默认「?」项不参与计数，后面图标顺序与数量顺序一一对应：粉末取第 2..9 个（`SEL_POWDER_SLOTS`），砂糖取第 2..5 个（`SEL_SUGAR_SLOTS`）；点目标图标再点绿色「选择」；
-6. 任一环节数量没读全/按钮没找到都只记日志并按默认悬赏金继续，不阻断开战。
+6. 任一环节数量没读全/按钮没找到都只记日志并按默认悬赏金继续，不阻断开战。2026-12-24 实机核查 6 次全部命中最少项（均为砂糖结晶；技能粉末路径仅单测覆盖）。
+- **等结算超时（2026-12-24）**：`_wait_settle(dev, 280)` + `battle_n > 140`，实机战斗约 3 分 15 秒才出「胜利」横幅，旧值 200s 撞线导致误判失败；总时长仍受 `bounty_max_minutes=7` 约束。
 
 ---
 
@@ -243,8 +252,8 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 
 ## 7. 测试与验收规范
 
-- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 14 个：
-  `test_arena_recall`、`test_bounty_reward`、`test_candy_arena`、`test_dog_party`、`test_ghost_scope`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_opt_20261223`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_wish_shortage`、`test_yanshi`。
+- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 22 个：
+  `test_anniversary`、`test_arena_recall`、`test_bounty_reward`、`test_candy_arena`、`test_confirm_rank_modal`、`test_dog_party`、`test_frame_orientation`、`test_ghost_scope`、`test_issue_collect`、`test_mail_progress`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_opt_20261223`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_star_tower_scroll_speed`、`test_star_tower_stars`、`test_wish_shortage`、`test_yanshi`。
 - 新增修复必须补对应回归测试；改核心识别逻辑优先用真实过程截图 fixture。
 - 实机验证只用 `饼干人2 = 127.0.0.1:16416`；日志审计看任务完成/失败、星星塔 14 场「离开」坐标 `(0.770,0.905)` 为胜、`(0.915)` 为败。
 - 发版前确认：全套测试 rc=0、桌面安装器版本正确、GitHub Release 资产齐全、`git status` 干净。
@@ -286,3 +295,7 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 22 节：问题收集（步骤不一致现场：截图+任务+上下文日志落盘 调试/问题收集/；星塔失败/找不到塔/切塔失败/任务异常/任务未完成全进收集；APK 同步）（v1.5.50）
 - 23 节：界面精美化与灵动化（玻璃渐变面板/卡片悬停与左光条/导航胶囊渐变/主按钮柔光投影/切页淡入/启动淡入/运行状态灯呼吸/背景缓存+紫蓝光晕/版本号徽章）（v1.5.51）
 - 24 节：主面板改方案 A「Bento 深色驾驶舱」（顶栏横向页签 + 左中右三列卡片；单项功能去掉实例下拉，跟随当前选中的账号；右列任务勾选圆环/全局控制开关/系统卡）+ 更新公告（检测到新版本先弹公告展示更新内容；下载完倒计时重启；更新后首次启动再展示一次）（v1.5.51）
+- 25 节：截图方向异常自动旋正 + `_settle` unknown 熔断；星塔滑动 OCR 复用与轮询提速；宝物模板先滑到底再回退逐格；每账号每层星级记录与全满塔直刷 200；悬赏等结算超时 200→280s；糖果擂台赛「排名变动」确认弹窗（基于 v1.5.51）
+- 26 节：弹窗关闭返回键优先；方案 A 全页落地（任务/激活/设置页）+ 删除账号页右下角系统卡；账号页任务配置小窗与任务页双处显示每项完成情况/明细/轮询倒计时；`progress.py` 按账号记录每日明细；小狗邮箱「只领勾选礼物、每天最多 3 次、22:00 轮次兜底」策略（v1.5.52）
+- 27 节：账号页全局控制移到左列（实时画面下方，横向两栏：按钮/开关）；右列任务配置拉长对齐整列高度（滚动的每项完成情况/倒计时清单自适应拉伸），中列保持账号+单项功能；v1.5.52 首次发版（含 26 节全部改动）
+- 28 节：周年庆典 7 个模板按裁剪规则重裁（只留稳定图标/文字，去掉多背景；dice 避开彩纸遮挡区），PC/APK res 同步，实机 0.92~1.00 命中、`test_anniversary` 5/5；v1.5.52 重新打包上传 + CDN API 同步 + 本地更新启动

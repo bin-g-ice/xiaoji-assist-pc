@@ -351,7 +351,7 @@ class BountyTask(Task):
                 last_tap = time.time()
                 if battle_n == 1:
                     log("战斗进行中，等它打完（战斗中不盲点）")
-                if battle_n > 100:      # 约 3.5 分钟还没结束，收手
+                if battle_n > 140:      # 约 4.7 分钟还没结束，收手
                     log("战斗超过 %.0f 秒没结束，停手" % (battle_n * 2))
                     return None
                 continue
@@ -1029,7 +1029,10 @@ class BountyTask(Task):
                     % ((time.time() - t_start) / 60.0, max_min,
                        "?" if tickets < 0 else tickets))
                 break
-            sp = self._wait_settle(dev, 200)      # 战斗本身可能 2 分钟以上，留够时间
+            # ★ 2026-12-24：16416/16448 实机两次战斗都打了约 3 分 15 秒才出「胜利」
+            #   横幅，旧值 200s 刚好卡在边界 → 判失败、白耗 10 分钟重试。放宽到 280s，
+            #   总预算仍由 bounty_max_minutes=7 兜住，不会无限等。
+            sp = self._wait_settle(dev, 280)
             if sp is None:
                 log("等结算超时，停手（不标记完成，下次轮询再试）")
                 dev.save_fail_shot("bounty_settle")

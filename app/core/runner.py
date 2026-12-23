@@ -8,7 +8,7 @@ import time
 import traceback
 
 from ..config import TASK_ORDER, DailyState
-from . import cooldown as CD, license as LIC, mumusdk, nav, settings, vision as V
+from . import cooldown as CD, license as LIC, mumusdk, nav, progress, settings, vision as V
 from .device import Device, Stopped
 from .paths import DATA_DIR, LOG_DIR
 
@@ -113,6 +113,40 @@ def _fmt_cd(sec):
     return "%d 秒" % sec
 
 
+def task_due_map(serial, keys, registry=None, task_intervals=None):
+    """每个任务的下次轮询倒计时（秒）；今日已完成的给 None。
+
+    UI 任务页每秒刷新用；与 _task_due 同源（上次运行 + 轮询间隔 / @due / 游戏内 CD）。
+    """
+    clock = TaskClock(serial)
+    cd = CD.Cooldown(serial)
+    state = DailyState(serial)
+    now = time.time() * 1000
+    out = {}
+    for key in keys:
+        task = (registry or {}).get(key)
+        if state.is_done_today(key, getattr(task, "day_offset_hours", 0) if task else 0):
+            out[key] = None
+            continue
+        try:
+            if task is not None and task.in_priority_window():
+                out[key] = 0
+                continue
+        except Exception:
+            pass
+        iv = (task_intervals or {}).get(key)
+        if iv is None:
+            iv = TASK_INTERVAL_MIN.get(key, DEFAULT_INTERVAL_MIN)
+        due = clock.due_ms(key, iv)
+        subs = _TASK_CD_KEYS.get(key)
+        if subs:
+            vals = [cd.get(k) for k in subs if cd.get(k) > 0]
+            if vals:
+                due = max(due, min(vals))
+        out[key] = max(0, int((due - now + 999) // 1000))
+    return out
+
+
 # ★ 2026-12-06 用户：每 4 小时定时重启一次模拟器实例，防内存泄漏 / 显卡崩溃 / adb 半死。
 RESTART_EVERY_SEC = 4 * 3600
 
@@ -165,10 +199,14 @@ class InstanceRunner:
         self._save_boot_at(self._boot_at)
         self._restart_fail = 0       # 定时重启连续失败次数（最多重试 3 次，别把任务卡死）
         self._retry_at = {}           # 任务失败快速重试：key -> (到点时间戳, 已重试次数)
-        self._settle_block = ""       # 收尾被拦截："" / "gate"（登录协议页）/ "kicked"（顶号）
+        self._settle_block = ""       # 收尾被拦截："" / "gate" / "kicked" / "unknown"（画面认不出）
+        self._settle_unknown = 0      # 连续「认不出主界面」轮次（触发重启游戏自愈）
         self._stop = threading.Event()
         self._thread = None
         self._log_clean_day = ""
+        self.progress = progress.TaskProgress(self.serial)
+        self._task_logging = False
+        self._task_lines = []
         try:
             self.task_intervals = dict(settings.get("task_intervals", serial=self.serial) or {})
         except Exception:
@@ -178,7 +216,12 @@ class InstanceRunner:
 
     # ---------------- 日志 ----------------
     def log(self, msg):
-        self.logs.append("%s  %s" % (time.strftime("%H:%M:%S"), msg))
+        line = "%s  %s" % (time.strftime("%H:%M:%S"), msg)
+        self.logs.append(line)
+        if self._task_logging:
+            self._task_lines.append(str(msg))
+            if len(self._task_lines) > 200:
+                self._task_lines = self._task_lines[-200:]
         # 调试日志：桌面「小鸡辅助\调试\日志\<serial>\<日期>.log」，保留最近 14 天
         try:
             safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in str(self.serial))
@@ -424,8 +467,8 @@ class InstanceRunner:
     def _settle(self):
         """公告弹窗 / 标题页 / 加载页 / 资源下载：逐层识别收敛到游戏主界面。
 
-        返回 False 且 self._settle_block 非空 = 被登录/协议页或顶号弹窗拦住
-        （脚本不代登录，任务层跑下去只会空转刷失败图 → 调用方应跳过任务等人工）。
+        返回 False 且 self._settle_block 非空 = 被登录/协议页（gate）、顶号弹窗
+        （kicked）或未知画面（unknown）拦住，调用方应跳过任务等恢复，不要盲点。
         """
         self._settle_block = ""
         info = {}
@@ -459,6 +502,16 @@ class InstanceRunner:
             self.dev.sleep(15)
         self.log("还是没认出主界面，各任务会按自己的门禁停手，不会盲点")
         self.dev.save_fail_shot("settle_main")
+        # ★ 2026-12-24：旧逻辑这里返回 False 但 _settle_block 留空，主循环照旧放行
+        #   24 个任务，结果每个任务都在未知界面上按返回键 8 次、白耗 25 分钟。
+        #   标记 unknown 让主循环熔断（暂停本轮，连败 3 轮重启游戏自愈）。
+        self._settle_block = "unknown"
+        try:
+            self.dev.note_issue("主界面未认出", "连续 3 次未认出主界面 → 暂停本轮任务",
+                                extra={"rotated": self.dev.frame_rotated_streak},
+                                tag="settle_main")
+        except Exception:
+            pass
         return False
 
     def _loop(self):
@@ -699,11 +752,29 @@ class InstanceRunner:
                     self.status = "等待人工登录"
                     self.log("停在登录/协议页 → 本轮不执行任务（需人工处理后自动恢复），120 秒后再收尾")
                     self._sleep_break(120)
+                elif self._settle_block == "unknown":
+                    # ★ 2026-12-24 画面认不出熔断：截图方向/分辨率异常、游戏渲染卡住时，
+                    #   与其让 24 个任务逐个按返回空转，不如先停一轮；连续 3 轮重启游戏自愈。
+                    self._settle_unknown += 1
+                    self.status = "画面异常，暂停任务"
+                    self.log("画面持续认不出（连续第 %d 轮）→ 本轮不跑任务，60 秒后再试"
+                             % self._settle_unknown)
+                    if self._settle_unknown >= 3:
+                        self._settle_unknown = 0
+                        self.log("连续 3 轮认不出主界面 → 重启游戏尝试自愈")
+                        try:
+                            self.dev.adb.force_stop()
+                            self.dev.invalidate()
+                            self.dev.ensure_game(timeout=60)
+                        except Exception as e:
+                            self.log("重启游戏异常：%s" % e)
+                    self._sleep_break(60)
                 else:
                     self.status = "等待处理顶号"
                     self.log("账号顶号弹窗未解除 → 本轮不执行任务（请检查其他设备），120 秒后再收尾")
                     self._sleep_break(120)
                 continue
+            self._settle_unknown = 0
             self._click_star_candy()
 
             self.stats["rounds"] += 1
@@ -746,6 +817,9 @@ class InstanceRunner:
                 self.log("---- 任务：%s ----" % task.label)
                 self.dev.save_step_shot("task_%s_start" % task.key)
                 t0 = time.time()
+                # ★ 2026-12-24：收集本轮任务日志，结束后提取「做了什么 / 领了什么」写进进度
+                self._task_lines = []
+                self._task_logging = True
                 # 任务自己排的「到点时间」只在没开始跑之前有效，这里先清掉
                 try:
                     clock.clear_due(task.key)
@@ -782,6 +856,13 @@ class InstanceRunner:
                 # ★ 无条件计算本任务总耗时（含可能的恢复/重跑），绝不能只在重试分支里赋值，
                 #   否则普通任务走完会在下面的日志里抛 UnboundLocalError: took，把主循环打挂。
                 took = time.time() - t0
+                self._task_logging = False
+                try:
+                    self.progress.record(
+                        task.key, ok,
+                        progress.extract_detail(self._task_lines, task.key, ok))
+                except Exception:
+                    pass
                 if ok:
                     self.stats["ok"] += 1
                     self.log("[%s] 完成，用时 %.1fs" % (task.label, took))

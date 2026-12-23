@@ -160,16 +160,20 @@ def test_map_scroll_retries_when_swipe_has_no_effect():
     class Dev:
         def __init__(self, frames):
             self.frames = list(frames)
+            self.cur = self.frames.pop(0) if self.frames else a
             self.swipes = 0
 
         def cap(self):
-            return self.frames.pop(0) if self.frames else a
+            return self.cur
 
         def sleep(self, s):
             pass
 
         def swipe(self, *args, **kwargs):
             self.swipes += 1
+            # 新版按帧轮询（一次滑动会 cap 多次），帧随 swipe 推进而非 cap 推进
+            if self.frames:
+                self.cur = self.frames.pop(0)
 
     d = Dev([a, a, b])   # 第一次滑动没动，补滑一次才动
     out = t._map_scroll(d, print, "up", "测试补滑")

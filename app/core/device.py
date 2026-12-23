@@ -35,6 +35,25 @@ UI_SOFT = ("模板命中", "OCR", "不盲点", "跳过", "没有可领", "继续
            "暂未打开")
 
 
+def normalize_frame(img):
+    """把旋转 90° 的竖屏截图纠正回横屏；返回 (img, rotated)。
+
+    ★ 2026-12-24：16448 定时重启后，MuMu 共享内存/adb 连续约 2 小时返回
+    1080x1920 竖屏帧（实际是横屏画面逆时针旋转了 90°）。所有模板/OCR 坐标
+    都按 1920x1080 横屏写，竖屏帧下全部错位：_settle 认不出主界面、
+    back_to_main 按返回 8 次也关不掉公告弹窗，4 个任务白耗 25 分钟全失败。
+    在截图统一入口纠正，保证识别与点击坐标系始终一致。
+    方向由实机夹具锁死（见 tests/test_frame_orientation.py）：顺时针旋转会
+    让文字上下颠倒、公告 X 模板分掉到阈值以下。
+    """
+    if img is None:
+        return None, False
+    h, w = img.shape[:2]
+    if h > w:
+        return np.ascontiguousarray(cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)), True
+    return img, False
+
+
 class Stopped(BaseException):
     """用户点了「停止」→ 立刻中断当前任务。
 
@@ -62,6 +81,8 @@ class Device:
         self.use_sdk = True         # MuMu 共享内存截图优先（快 ~10 倍），失败回退 adb
         self.step_shots = False     # 开发者模式「每步截图」开关（由 UI 同步）
         self.cap_fail_streak = 0    # 连续截图失败次数（runner 据此判断设备掉线）
+        self.frame_rotated_streak = 0  # 连续纠正的竖屏帧数（>0 说明截图方向异常）
+        self._rot_log_at = 0.0      # 方向异常日志限频
         self._step_seq = 0
         self._step_day = ""
         self._step_count = 0
@@ -171,6 +192,16 @@ class Device:
         if self.cap_fail_streak >= 3:
             self.log("截图已恢复（之前连续失败 %d 次）" % self.cap_fail_streak)
         self.cap_fail_streak = 0
+        img, rotated = normalize_frame(img)
+        if rotated:
+            self.frame_rotated_streak += 1
+            now = time.time()
+            if now - self._rot_log_at >= 60:
+                self._rot_log_at = now
+                self.log("截图方向异常（竖屏帧）→ 已自动旋正为横屏（连续第 %d 帧）"
+                         % self.frame_rotated_streak)
+        else:
+            self.frame_rotated_streak = 0
         self._frame = img
         self._frame_at = time.time()
         self.h, self.w = img.shape[:2]

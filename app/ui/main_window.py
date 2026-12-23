@@ -25,13 +25,15 @@ from PySide6.QtWidgets import (
     QAbstractButton, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QGridLayout,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
-    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+    QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
     QSpinBox, QStackedWidget, QSystemTrayIcon, QToolBox, QVBoxLayout, QWidget,
 )
 
 from ..config import TASK_ORDER, load_config, save_config
 from ..core import applog, gamecfg, license, mumusdk, mumuwindow, paths, settings, updater
-from ..core.runner import AUTO_CD_TASKS, DEFAULT_INTERVAL_MIN, TASK_INTERVAL_MIN, InstanceRunner
+from ..core.runner import (
+    AUTO_CD_TASKS, DEFAULT_INTERVAL_MIN, TASK_INTERVAL_MIN, InstanceRunner, task_due_map,
+)
 from ..tasks import REGISTRY
 from ..version import APP_VERSION
 from .announce_ui import AnnounceDialog
@@ -203,6 +205,10 @@ QLabel#h1 { font-size: 15px; font-weight: bold; color: #FFFFFF; }
 QLabel#h2 { font-size: 15px; font-weight: bold; color: #FFFFFF; }
 QLabel#cardtitle { font-size: 12px; font-weight: bold; color: #CBD1E2; }
 QLabel#sub { color: #8E96AC; font-size: 11.5px; }
+QLabel#detail { color: #9AA4BC; font-size: 10.5px; }
+QLabel#ok { color: #6FE0A8; font-size: 10.5px; font-weight: bold; }
+QLabel#cd { color: #B9B1FF; font-size: 10.5px; font-weight: bold; }
+QLabel#cdwarn { color: #FFD18A; font-size: 10.5px; font-weight: bold; }
 QLabel#kvval { color: #E8EAF2; font-size: 12px; font-weight: bold; }
 QLabel#avatar {
     background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
@@ -380,11 +386,25 @@ class BackgroundWidget(QWidget):
         self._aurora_key = None
         self._phase = 0.0
         self.setObjectName("bg")
+        # ★ 2026-12-24：用户反馈卡顿严重 → 取消 70ms 极光漂移（整窗重绘最耗 CPU），
+        #   改为一次性合成的静态底图（壁纸+暗幕+柔光），重绘时只贴一张图。
         self._timer = QTimer(self)
         self._timer.setInterval(70)
         self._timer.timeout.connect(self._tick_aurora)
+        self._composite = None
+        self._composite_key = None
+        try:
+            self.setAttribute(Qt.WA_OpaquePaintEvent, True)
+        except Exception:
+            pass
+        try:
+            self._timer.stop()
+        except Exception:
+            pass
 
     def set_wallpaper(self, path):
+        self._composite = None
+        self._composite_key = None
         if path and os.path.exists(path):
             self._pm = QPixmap(path)
         else:
@@ -398,14 +418,15 @@ class BackgroundWidget(QWidget):
         self._scaled_key = None
         self._aurora = None
         self._aurora_key = None
+        self._composite = None
+        self._composite_key = None
         super().resizeEvent(event)
 
     def showEvent(self, event):
         super().showEvent(event)
-        self._timer.start()
+        # 静态柔光背景：不启动动画定时器（省 CPU，避免整窗 14fps 重绘卡顿）
 
     def hideEvent(self, event):
-        self._timer.stop()
         super().hideEvent(event)
 
     def _tick_aurora(self):
@@ -458,32 +479,41 @@ class BackgroundWidget(QWidget):
         self._aurora_key = key
         return pm
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
+    def _composite_pixmap(self):
+        """把 壁纸 + 暗幕 + 柔光 一次性合成到一张不透明底图（缓存到尺寸/壁纸变化）。"""
         w, h = self.width(), self.height()
+        if w <= 0 or h <= 0:
+            return None
+        key = (w, h, id(self._pm))
+        if self._composite is not None and self._composite_key == key:
+            return self._composite
+        pm = QPixmap(w, h)
+        pm.fill(QColor("#0D1018"))
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         scaled = self._bg_pixmap()
         if scaled is not None:
-            x = (w - scaled.width()) // 2
-            y = (h - scaled.height()) // 2
-            p.drawPixmap(x, y, scaled)
-        else:
-            g = QLinearGradient(0, 0, w, h)
-            g.setColorAt(0.0, QColor("#1A1E38"))
-            g.setColorAt(1.0, QColor("#0C0E1C"))
-            p.fillRect(self.rect(), g)
-        # 纵向暗幕：比旧版更轻，壁纸颜色透出来
+            p.drawPixmap((w - scaled.width()) // 2, (h - scaled.height()) // 2, scaled)
         g2 = QLinearGradient(0, 0, 0, h)
         g2.setColorAt(0.0, QColor(8, 10, 18, 172))
         g2.setColorAt(0.55, QColor(7, 9, 16, 198))
         g2.setColorAt(1.0, QColor(5, 6, 12, 224))
-        p.fillRect(self.rect(), g2)
-        # 极光纹理：按正弦轨迹缓慢漂移（横向 ±5%，纵向 ±4%）
+        p.fillRect(0, 0, w, h, g2)
         ap = self._aurora_pixmap()
         if ap is not None:
-            dx = -w * 0.10 + math.sin(self._phase) * w * 0.05
-            dy = -h * 0.10 + math.cos(self._phase * 0.73) * h * 0.04
-            p.drawPixmap(int(dx), int(dy), ap)
+            p.drawPixmap(int(-w * 0.10), int(-h * 0.10), ap)
+        p.end()
+        self._composite = pm
+        self._composite_key = key
+        return pm
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        comp = self._composite_pixmap()
+        if comp is not None:
+            p.drawPixmap(0, 0, comp)
+        else:
+            p.fillRect(self.rect(), QColor("#0D1018"))
         p.end()
 
 
@@ -599,6 +629,16 @@ class PreviewView(QLabel):
         self._pm = pm
         self._rescale()
 
+    def setText(self, text):
+        """显示提示文字时必须清掉上一帧：否则模拟器关了 QLabel 仍优先画旧 pixmap。"""
+        self._pm = None
+        self._draw_rect = (0, 0, 0, 0)
+        try:
+            self.setPixmap(QPixmap())
+        except Exception:
+            pass
+        super().setText(text)
+
     def resizeEvent(self, event):
         self._rescale()
         super().resizeEvent(event)
@@ -641,7 +681,7 @@ class PreviewView(QLabel):
 
 
 class _PreviewSignals(QObject):
-    got = Signal(object)
+    got = Signal(object, bool)
 
 
 class _PreviewWorker(threading.Thread):
@@ -659,7 +699,12 @@ class _PreviewWorker(threading.Thread):
         except Exception:
             img = None
         if img is None:
-            self.signals.got.emit(None)
+            # 在线状态也放到后台线程判定：adb.online() 是子进程调用，放 UI 线程会卡死界面
+            try:
+                online = bool(self.dev.adb.online())
+            except Exception:
+                online = False
+            self.signals.got.emit(None, online)
             return
         try:
             h, w = img.shape[:2]
@@ -671,9 +716,9 @@ class _PreviewWorker(threading.Thread):
             rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
             h, w = rgb.shape[:2]
             qimg = QImage(rgb.data, w, h, 3 * w, QImage.Format_RGB888).copy()
-            self.signals.got.emit(qimg)
+            self.signals.got.emit(qimg, True)
         except Exception:
-            self.signals.got.emit(None)
+            self.signals.got.emit(None, False)
 
 
 # ---------------------------------------------------------------- 账号卡片
@@ -703,31 +748,49 @@ class AccountCard(QFrame):
         self.lb_state = QLabel("未连接")
         self.lb_state.setObjectName("sub")
         lay.addWidget(self.lb_state)
+        self._css_dot = ""
+        self._css_state = ""
+        self._pulse_q = -1
+        self._last_text = ""
 
     def set_selected(self, on):
         self.setProperty("selected", "true" if on else "false")
         self.style().unpolish(self)
         self.style().polish(self)
 
+    def _apply_css(self, dot_css, state_css):
+        """只在样式真的变化时才 setStyleSheet（每 tick 重设会触发整卡 QSS 重算 → 卡顿）。"""
+        if dot_css != self._css_dot:
+            self._css_dot = dot_css
+            self.dot.setStyleSheet(dot_css)
+        if state_css != self._css_state:
+            self._css_state = state_css
+            self.lb_state.setStyleSheet(state_css)
+
     def update_state(self, st):
-        self.lb_state.setText(st)
+        if st != self._last_text:
+            self._last_text = st
+            self.lb_state.setText(st)
         running = ("运行" in st or "挂机" in st)
         if "离线" in st or "异常" in st:
-            self.dot.setStyleSheet("color:#FF7B8E; font-size:16px;")
-            self.lb_state.setStyleSheet("color:#FF9AA8; font-size:12px; font-weight:bold;")
+            self._apply_css("color:#FF7B8E; font-size:16px;",
+                            "color:#FF9AA8; font-size:12px; font-weight:bold;")
             return
         if running:
-            # 运行中：状态灯做呼吸脉冲（_tick 400ms 刷一次，平滑变色）
-            ph = (time.time() % 1.6) / 1.6
+            # 运行中：状态灯呼吸脉冲（量化到 12 档，样式每 ~0.5 秒才变一次）
+            ph = (time.time() % 2.4) / 2.4
             k = 0.5 + 0.5 * math.cos(2 * math.pi * ph)      # 1 → 0 → 1
-            alpha = int(105 + 130 * k)
-            self.dot.setStyleSheet(
-                "color:rgba(111,224,168,%d); font-size:16px;" % alpha)
-            self.lb_state.setStyleSheet("color:#93F2E2; font-size:12px; font-weight:bold;")
+            q = int(round(k * 12))
+            if q == self._pulse_q:
+                return
+            self._pulse_q = q
+            alpha = int(105 + 130 * q / 12.0)
+            self._apply_css("color:rgba(111,224,168,%d); font-size:16px;" % alpha,
+                            "color:#93F2E2; font-size:12px; font-weight:bold;")
             return
+        self._pulse_q = -1
         color = "#6FE0A8" if ("连接" in st and "未" not in st) else "#9AA0AE"
-        self.dot.setStyleSheet("color:%s; font-size:16px;" % color)
-        self.lb_state.setStyleSheet("")
+        self._apply_css("color:%s; font-size:16px;" % color, "")
 
     def mousePressEvent(self, event):
         self.clicked.emit(self)
@@ -945,6 +1008,8 @@ class MainWindow(QMainWindow):
         self.setStyleSheet(STYLE)
         self.resize(1280, 800)
         self._build()
+        self.tick_handlers.append(self._refresh_task_progress)
+        self._refresh_task_progress(force=True)
         self._build_tray()
         # ★ 在线更新：MAA 式「Release 检查 → 整包替换 → 自动重启」
         self.upd_flow = UpdateFlow(self)
@@ -1265,7 +1330,75 @@ class MainWindow(QMainWindow):
         self.btn_ghost.setVisible(False)
         self.btn_ghost.toggled.connect(self._toggle_ghost)
 
-        left.addWidget(prev_card, 13)
+        left.addWidget(prev_card, 10)
+
+        # 全局控制卡片（左列，实时画面下方；横向两栏：左按钮 / 右开关）
+        ctrl = QFrame()
+        ctrl.setObjectName("panel")
+        cl = QHBoxLayout(ctrl)
+        cl.setContentsMargins(16, 10, 16, 10)
+        cl.setSpacing(18)
+
+        cb = QVBoxLayout()
+        cb.setSpacing(6)
+        ch = QHBoxLayout()
+        ct = QLabel("全局控制")
+        ct.setObjectName("cardtitle")
+        ch.addWidget(ct)
+        ch.addStretch(1)
+        cs = QLabel("一键启停")
+        cs.setObjectName("sub")
+        ch.addWidget(cs)
+        cb.addLayout(ch)
+        self.btn_run = QPushButton("▶  全部开始")
+        self.btn_run.setToolTip(
+            "一键全部开始：挨个启动已添加的模拟器实例 → 连接 → 开始任务（没连上的跳过）")
+        self.btn_run.setObjectName("primary")
+        self.btn_run.setCursor(Qt.PointingHandCursor)
+        self.btn_run.clicked.connect(self._start_all_auto)
+        cb.addWidget(self.btn_run)
+        brow = QHBoxLayout()
+        brow.setSpacing(8)
+        self.btn_pause = QPushButton("Ⅱ  暂停")
+        self.btn_pause.clicked.connect(self._pause_selected)
+        self.btn_pause.setEnabled(False)
+        brow.addWidget(self.btn_pause, 1)
+        self.btn_stop = QPushButton("■  全部停止")
+        self.btn_stop.clicked.connect(lambda: self._stop_all())
+        brow.addWidget(self.btn_stop, 1)
+        cb.addLayout(brow)
+        cl.addLayout(cb, 1)
+
+        self.sw_ghost = ToggleSwitch()
+        self.sw_ghost.setChecked(bool(settings.get("ghost_window", True)))
+        self.sw_ghost.setToolTip("隐身窗口：隐藏实例窗口，画面只在面板内显示")
+        self.sw_ghost.toggled.connect(self._toggle_ghost)
+        self.sw_dev = ToggleSwitch()
+        self.sw_dev.setChecked(bool(settings.get("dev_step_shots")))
+        self.sw_dev.setToolTip("开发模式：每个动作前逐步截图，保存到「调试\\每步截图」")
+        self.sw_dev.toggled.connect(self._toggle_step_shots)
+        self.sw_auto = ToggleSwitch()
+        try:
+            self.sw_auto.setChecked(bool(updater.load_config().get("auto_check", True)))
+        except Exception:
+            self.sw_auto.setChecked(True)
+        self.sw_auto.setToolTip("启动时自动检查更新：发现新版本会弹出更新公告")
+        self.sw_auto.toggled.connect(self._toggle_auto_check)
+        cr = QVBoxLayout()
+        cr.setSpacing(4)
+        for txt, sw in (("隐身窗口", self.sw_ghost),
+                        ("开发模式", self.sw_dev),
+                        ("自动检查更新", self.sw_auto)):
+            sr2 = QHBoxLayout()
+            sr2.setSpacing(8)
+            sl2 = QLabel(txt)
+            sl2.setStyleSheet("font-size:12px; color:#C6CCDE;")
+            sr2.addWidget(sl2)
+            sr2.addStretch(1)
+            sr2.addWidget(sw)
+            cr.addLayout(sr2)
+        cl.addLayout(cr, 1)
+        left.addWidget(ctrl, 0)
 
         log_card = QFrame()
         log_card.setObjectName("panel")
@@ -1285,7 +1418,7 @@ class MainWindow(QMainWindow):
         self.detail_log.setReadOnly(True)
         self.detail_log.setMaximumBlockCount(400)
         lg.addWidget(self.detail_log, 1)
-        left.addWidget(log_card, 6)
+        left.addWidget(log_card, 5)
         lay.addLayout(left, 1)
 
         # ---------------- 中列：账号 + 单项功能 ----------------
@@ -1320,6 +1453,7 @@ class MainWindow(QMainWindow):
         self.cards_lay.setContentsMargins(0, 2, 0, 2)
         self.cards_lay.setSpacing(6)
         self.cards_lay.addStretch(1)
+        self.acc_scroll.setMaximumHeight(260)
         self.acc_scroll.setWidget(holder)
         al.addWidget(self.acc_scroll, 1)
         btn_add = QPushButton("＋ 添加实例")
@@ -1327,7 +1461,7 @@ class MainWindow(QMainWindow):
         btn_add.setCursor(Qt.PointingHandCursor)
         btn_add.clicked.connect(self._add_instance)
         al.addWidget(btn_add, 0, Qt.AlignLeft)
-        mid.addWidget(acc_card, 3)
+        mid.addWidget(acc_card, 0)
 
         solo_box = QFrame()
         solo_box.setObjectName("panel")
@@ -1400,11 +1534,11 @@ class MainWindow(QMainWindow):
         self.btn_solo_stop = btn_solo_stop
         sr.addWidget(btn_solo_stop)
         sv.addLayout(sr)
-        mid.addWidget(solo_box, 2)
+        mid.addWidget(solo_box, 0)
         mid.addStretch(1)
         lay.addWidget(midw)
 
-        # ---------------- 右列：任务配置 + 全局控制 + 系统 ----------------
+        # ---------------- 右列：任务配置（拉长对齐整列）----------------
         rightw = QWidget()
         rightw.setFixedWidth(248)
         right = QVBoxLayout(rightw)
@@ -1444,140 +1578,88 @@ class MainWindow(QMainWindow):
         tl.addLayout(th)
         trow = QHBoxLayout()
         trow.setSpacing(12)
-        self.ring = RingWidget(82)
+        self.ring = RingWidget(76)
         trow.addWidget(self.ring)
         tcol = QVBoxLayout()
         tcol.setSpacing(5)
         r1, self.lb_stat_sel = _kv("已勾选", "0 项")
         r2, self.lb_stat_unsel = _kv("未勾选", "0 项")
-        r3, self.lb_stat_interval = _kv("轮询间隔", "%d 分钟" % DEFAULT_INTERVAL_MIN)
+        r3, self.lb_stat_interval = _kv("下次轮询", "—")
         for r in (r1, r2, r3):
             tcol.addLayout(r)
-        tcol.addStretch(1)
         trow.addLayout(tcol, 1)
         tl.addLayout(trow)
-        right.addWidget(task_card, 3)
-
-        # 全局控制卡片
-        ctrl = QFrame()
-        ctrl.setObjectName("panel")
-        cl = QVBoxLayout(ctrl)
-        cl.setContentsMargins(14, 12, 14, 12)
-        cl.setSpacing(8)
-        ch = QHBoxLayout()
-        ct = QLabel("全局控制")
-        ct.setObjectName("cardtitle")
-        ch.addWidget(ct)
-        ch.addStretch(1)
-        cs = QLabel("一键启停")
-        cs.setObjectName("sub")
-        ch.addWidget(cs)
-        cl.addLayout(ch)
-        self.btn_run = QPushButton("▶  全部开始")
-        self.btn_run.setToolTip(
-            "一键全部开始：挨个启动已添加的模拟器实例 → 连接 → 开始任务（没连上的跳过）")
-        self.btn_run.setObjectName("primary")
-        self.btn_run.setCursor(Qt.PointingHandCursor)
-        self.btn_run.clicked.connect(self._start_all_auto)
-        try:
-            _sh = QGraphicsDropShadowEffect(self.btn_run)
-            _sh.setBlurRadius(22)
-            _sh.setOffset(0, 4)
-            _sh.setColor(QColor(122, 107, 255, 110))
-            self.btn_run.setGraphicsEffect(_sh)
-        except Exception:
-            pass
-        cl.addWidget(self.btn_run)
-        brow = QHBoxLayout()
-        brow.setSpacing(8)
-        self.btn_pause = QPushButton("Ⅱ  暂停")
-        self.btn_pause.clicked.connect(self._pause_selected)
-        self.btn_pause.setEnabled(False)
-        brow.addWidget(self.btn_pause, 1)
-        self.btn_stop = QPushButton("■  全部停止")
-        self.btn_stop.clicked.connect(lambda: self._stop_all())
-        brow.addWidget(self.btn_stop, 1)
-        cl.addLayout(brow)
-
-        self.sw_ghost = ToggleSwitch()
-        self.sw_ghost.setChecked(bool(settings.get("ghost_window", True)))
-        self.sw_ghost.setToolTip("隐身窗口：隐藏实例窗口，画面只在面板内显示")
-        self.sw_ghost.toggled.connect(self._toggle_ghost)
-        self.sw_dev = ToggleSwitch()
-        self.sw_dev.setChecked(bool(settings.get("dev_step_shots")))
-        self.sw_dev.setToolTip("开发模式：每个动作前逐步截图，保存到「调试\\每步截图」")
-        self.sw_dev.toggled.connect(self._toggle_step_shots)
-        self.sw_auto = ToggleSwitch()
-        try:
-            self.sw_auto.setChecked(bool(updater.load_config().get("auto_check", True)))
-        except Exception:
-            self.sw_auto.setChecked(True)
-        self.sw_auto.setToolTip("启动时自动检查更新：发现新版本会弹出更新公告")
-        self.sw_auto.toggled.connect(self._toggle_auto_check)
-        for txt, sw in (("隐身窗口", self.sw_ghost),
-                        ("开发模式", self.sw_dev),
-                        ("自动检查更新", self.sw_auto)):
-            sr2 = QHBoxLayout()
-            sr2.setSpacing(8)
-            sl2 = QLabel(txt)
-            sl2.setStyleSheet("font-size:12px; color:#C6CCDE;")
-            sr2.addWidget(sl2)
-            sr2.addStretch(1)
-            sr2.addWidget(sw)
-            cl.addLayout(sr2)
-        right.addWidget(ctrl, 4)
-
-        # 系统卡片
-        sys_card = QFrame()
-        sys_card.setObjectName("panel")
-        yl = QVBoxLayout(sys_card)
-        yl.setContentsMargins(14, 12, 14, 12)
-        yl.setSpacing(6)
-        yh = QHBoxLayout()
-        yt = QLabel("系统")
-        yt.setObjectName("cardtitle")
-        yh.addWidget(yt)
-        yh.addStretch(1)
-        yv = QLabel("v%s" % APP_VERSION)
-        yv.setObjectName("sub")
-        yh.addWidget(yv)
-        yl.addLayout(yh)
-        rw, self.lb_sys_wall = _kv("壁纸", _wallpaper_label() or "默认")
-        ra, self.lb_sys_adb = _kv("adb 路径", "自带 adb")
-        ri, self.lb_sys_issues = _kv("问题收集", "已开启", "#5FE3AE")
-        rl2, self.lb_sys_lic = _kv("授权状态", "同步中…")
-        for r in (rw, ra, ri, rl2):
-            yl.addLayout(r)
-        yl.addStretch(1)
-        note = QLabel("调试 / 失败截图 / 每步截图 各保留 3 天")
-        note.setObjectName("sub")
-        note.setWordWrap(True)
-        yl.addWidget(note)
-        right.addWidget(sys_card, 3)
+        self.lb_mini_overview = QLabel("今日完成 0 项")
+        self.lb_mini_overview.setObjectName("chip")
+        tl.addWidget(self.lb_mini_overview)
+        # 每项任务的完成情况 + 倒计时（滚动小清单，与任务页同源）
+        self.mini_task_scroll = QScrollArea()
+        self.mini_task_scroll.setWidgetResizable(True)
+        self.mini_task_scroll.setFrameShape(QFrame.NoFrame)
+        self.mini_task_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.mini_task_scroll.setMinimumHeight(160)
+        self.mini_task_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.mini_task_scroll.viewport().setStyleSheet("background: transparent;")
+        holder2 = QWidget()
+        holder2.setStyleSheet("background: transparent;")
+        self.mini_task_lay = QVBoxLayout(holder2)
+        self.mini_task_lay.setContentsMargins(0, 0, 0, 0)
+        self.mini_task_lay.setSpacing(4)
+        self.mini_task_rows = {}
+        for key, label in TASK_ORDER:
+            if key not in REGISTRY:
+                continue
+            m = QFrame()
+            m.setObjectName("card")
+            ml2 = QVBoxLayout(m)
+            ml2.setContentsMargins(8, 5, 8, 5)
+            ml2.setSpacing(1)
+            h2 = QHBoxLayout()
+            h2.setSpacing(4)
+            n2 = QLabel(label)
+            n2.setStyleSheet("font-size:11.5px; color:#E8EAF2;")
+            h2.addWidget(n2, 1)
+            s2 = QLabel("—")
+            s2.setObjectName("cd")
+            h2.addWidget(s2)
+            ml2.addLayout(h2)
+            d2 = QLabel("")
+            d2.setObjectName("detail")
+            d2.setMinimumWidth(0)
+            ml2.addWidget(d2)
+            self.mini_task_lay.addWidget(m)
+            self.mini_task_rows[key] = {"frame": m, "name": n2, "state": s2, "detail": d2}
+        self.mini_task_lay.addStretch(1)
+        self.mini_task_scroll.setWidget(holder2)
+        tl.addWidget(self.mini_task_scroll, 1)
+        right.addWidget(task_card, 1)
         lay.addWidget(rightw)
 
-        self._refresh_sys_card()
         return page
 
     def _build_tasks_page(self):
+        """方案 A · 三列 Bento 任务配置（左：任务勾选与完成情况 / 中：专属设置与今日明细 / 右：物品库）。"""
         page = QWidget()
         lay = QHBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
 
+        # ===== 左列：任务勾选两列网格 + 每项状态/明细/倒计时 =====
         left = QFrame()
         left.setObjectName("panel")
-        left.setFixedWidth(400)
         ll = QVBoxLayout(left)
         ll.setContentsMargins(14, 14, 14, 14)
+        ll.setSpacing(8)
         top = QHBoxLayout()
         lb = QLabel("任务配置")
         lb.setObjectName("h1")
         top.addWidget(lb)
         top.addStretch(1)
         btn_all = QPushButton("全选")
+        btn_all.setObjectName("mini")
         btn_all.clicked.connect(lambda: self._check_all(True))
         btn_none = QPushButton("全不选")
+        btn_none.setObjectName("mini")
         btn_none.clicked.connect(lambda: self._check_all(False))
         top.addWidget(btn_all)
         top.addWidget(btn_none)
@@ -1585,69 +1667,132 @@ class MainWindow(QMainWindow):
         self.lb_task_owner = QLabel("当前账号：未选择")
         self.lb_task_owner.setObjectName("sub")
         ll.addWidget(self.lb_task_owner)
+        self.lb_task_overview = QLabel("勾选 0 项 · 今日完成 0 项")
+        self.lb_task_overview.setObjectName("chip")
+        ll.addWidget(self.lb_task_overview)
         self.task_scroll = QScrollArea()
         self.task_scroll.setWidgetResizable(True)
         self.task_scroll.setFrameShape(QFrame.NoFrame)
         self.task_scroll.viewport().setStyleSheet("background: transparent;")
         holder = QWidget()
         holder.setStyleSheet("background: transparent;")
-        self.task_lay = QVBoxLayout(holder)
-        self.task_lay.setContentsMargins(0, 4, 0, 4)
-        self.task_lay.setSpacing(6)
+        grid = QGridLayout(holder)
+        grid.setContentsMargins(0, 2, 0, 2)
+        grid.setHorizontalSpacing(6)
+        grid.setVerticalSpacing(5)
         self.task_boxes = {}
         self.task_info = {}
-        for key, label in TASK_ORDER:
-            if key not in REGISTRY:
-                continue
+        self.task_rows = {}
+        keys = [k for k, _ in TASK_ORDER if k in REGISTRY]
+        for idx, key in enumerate(keys):
+            label = dict(TASK_ORDER)[key]
             row = QFrame()
             row.setObjectName("card")
+            row.setProperty("selected", False)
             row.setCursor(Qt.PointingHandCursor)
             row.mousePressEvent = (lambda event, k=key, lb=label:
                                    self._show_task_desc(k, lb) if event.button() == Qt.LeftButton else None)
-            rl = QHBoxLayout(row)
-            rl.setContentsMargins(12, 8, 12, 8)
+            rl = QVBoxLayout(row)
+            rl.setContentsMargins(9, 6, 9, 6)
+            rl.setSpacing(2)
+            r1 = QHBoxLayout()
+            r1.setSpacing(4)
             cb = QCheckBox(label)
             cb.toggled.connect(self._tasks_changed)
-            rl.addWidget(cb)
-            rl.addStretch(1)
+            r1.addWidget(cb, 1)
             st = QLabel("")
-            st.setObjectName("sub")
-            rl.addWidget(st)
-            self.task_lay.addWidget(row)
+            st.setObjectName("cd")
+            st.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Preferred)
+            r1.addWidget(st)
+            rl.addLayout(r1)
+            dt = QLabel("")
+            dt.setObjectName("detail")
+            dt.setMinimumWidth(0)
+            dt.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            rl.addWidget(dt)
+            grid.addWidget(row, idx // 2, idx % 2)
             self.task_boxes[key] = cb
-            self.task_info[key] = st
-        self.task_lay.addStretch(1)
+            self.task_info[key] = st          # 兼容原有状态标签引用
+            self.task_rows[key] = {"frame": row, "cb": cb, "state": st, "detail": dt}
+        grid.setRowStretch(len(keys) // 2 + 1, 1)
         self.task_scroll.setWidget(holder)
         ll.addWidget(self.task_scroll, 1)
-        lay.addWidget(left)
+        hint = QLabel("勾选后立即保存 · 点击任务行查看专属设置与今日明细")
+        hint.setObjectName("sub")
+        ll.addWidget(hint)
+        lay.addWidget(left, 3)
 
-        right = QFrame()
-        right.setObjectName("panel")
-        rl2 = QVBoxLayout(right)
-        rl2.setContentsMargins(18, 16, 18, 16)
+        # ===== 中列：选中任务的专属设置（方案 A Bento 卡）=====
+        mid = QFrame()
+        mid.setObjectName("panel")
+        mid.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        ml = QVBoxLayout(mid)
+        ml.setContentsMargins(16, 14, 16, 14)
+        ml.setSpacing(8)
+        mh = QHBoxLayout()
         self.lb_task_title = QLabel("任务说明")
         self.lb_task_title.setObjectName("h1")
-        rl2.addWidget(self.lb_task_title)
-        self.lb_task_desc = QLabel("在左侧勾选要执行的任务。\n选中账号后，任务配置会保存到该账号。")
+        mh.addWidget(self.lb_task_title)
+        mh.addStretch(1)
+        tag = QLabel("专属设置")
+        tag.setObjectName("chip")
+        mh.addWidget(tag)
+        ml.addLayout(mh)
+        self.lb_task_desc = QLabel("在左侧勾选要执行的任务。\n点击任务行查看并修改专属设置。")
         self.lb_task_desc.setWordWrap(True)
         self.lb_task_desc.setObjectName("sub")
-        rl2.addWidget(self.lb_task_desc)
+        ml.addWidget(self.lb_task_desc)
         self.lb_task_sel = QLabel("")
         self.lb_task_sel.setObjectName("sub")
-        rl2.addWidget(self.lb_task_sel)
-        # 任务专属配置（动态生成）
+        ml.addWidget(self.lb_task_sel)
+        form_scroll = QScrollArea()
+        form_scroll.setWidgetResizable(True)
+        form_scroll.setFrameShape(QFrame.NoFrame)
+        form_scroll.setMaximumHeight(220)
+        form_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
+        form_scroll.viewport().setStyleSheet("background: transparent;")
         self.task_form = QWidget()
+        self.task_form.setStyleSheet("background: transparent;")
         self.task_form_lay = QVBoxLayout(self.task_form)
-        self.task_form_lay.setContentsMargins(0, 10, 0, 0)
+        self.task_form_lay.setContentsMargins(0, 6, 0, 0)
         self.task_form_lay.setSpacing(8)
-        rl2.addWidget(self.task_form)
+        form_scroll.setWidget(self.task_form)
+        ml.addWidget(form_scroll, 0)
         self.lb_task_saved = QLabel("")
         self.lb_task_saved.setStyleSheet("color:#6FE0A8; font-size:12px;")
-        rl2.addWidget(self.lb_task_saved)
+        ml.addWidget(self.lb_task_saved)
+
+        # 选中任务的今日完成明细（小狗邮箱能直接看到「领了什么」）
+        hist = QFrame()
+        hist.setObjectName("card")
+        hl = QVBoxLayout(hist)
+        hl.setContentsMargins(12, 8, 12, 8)
+        hl.setSpacing(4)
+        hh = QHBoxLayout()
+        ht = QLabel("今日完成情况")
+        ht.setObjectName("cardtitle")
+        hh.addWidget(ht)
+        hh.addStretch(1)
+        self.lb_today_count = QLabel("")
+        self.lb_today_count.setObjectName("cd")
+        hh.addWidget(self.lb_today_count)
+        hl.addLayout(hh)
+        self.lb_today_detail = QLabel("选择账号后显示每项任务的完成情况")
+        self.lb_today_detail.setObjectName("sub")
+        self.lb_today_detail.setWordWrap(True)
+        self.lb_today_detail.setAlignment(Qt.AlignTop)
+        self.lb_today_detail.setMinimumHeight(56)
+        hl.addWidget(self.lb_today_detail, 0)
+        ml.addWidget(hist, 0)
+        lay.addWidget(mid, 0, Qt.AlignTop)
+
+        # ===== 右列：物品库 + 单项功能入口 =====
+        col = QVBoxLayout()
+        col.setSpacing(12)
 
         # 物品库（采集/购买清单，右侧）
         lib = QFrame()
-        lib.setObjectName("card")
+        lib.setObjectName("panel")
         lib_lay = QVBoxLayout(lib)
         lib_lay.setContentsMargins(14, 12, 14, 12)
         lib_lay.setSpacing(6)
@@ -1678,7 +1823,8 @@ class MainWindow(QMainWindow):
             lambda on: settings.set_value("coin_buy", bool(on)))
         lib_lay.addWidget(self.ck_coin_buy)
         self.lib_box = QToolBox()
-        self.lib_box.setFixedHeight(280)
+        self.lib_box.setMinimumHeight(120)
+        self.lib_box.setMaximumHeight(210)
         self.lib_box.setStyleSheet(
             "QToolBox { background: transparent; }"
             "QToolBox::tab { background: rgba(255,255,255,0.06); color: #F2F3F8;"
@@ -1690,7 +1836,7 @@ class MainWindow(QMainWindow):
         self.shop_groups = {}
         self.shop_group_current = "parrot_item"
         self._populate_item_lib()
-        lib_lay.addWidget(self.lib_box)
+        lib_lay.addWidget(self.lib_box, 1)
         extra = QLineEdit(settings.get("extra_items", "") or "")
         extra.setPlaceholderText("追加物品（逗号分隔，可留空）")
         extra.setStyleSheet(
@@ -1698,40 +1844,79 @@ class MainWindow(QMainWindow):
             "border:1px solid rgba(255,255,255,0.12); border-radius:7px; padding:4px 8px; }")
         extra.editingFinished.connect(lambda e=extra: self._save_extra_items(e.text()))
         lib_lay.addWidget(extra)
-        rl2.addWidget(lib)
-        rl2.addStretch(1)
-        btn_back = QPushButton("返回账号管理")
+        col.addWidget(lib, 0)
+        solo = QFrame()
+        solo.setObjectName("card")
+        sl = QVBoxLayout(solo)
+        sl.setContentsMargins(12, 8, 12, 8)
+        sl.setSpacing(4)
+        sh = QHBoxLayout()
+        st = QLabel("单项功能")
+        st.setStyleSheet("font-weight:bold; color:#F2F3F8; font-size:13px;")
+        sh.addWidget(st)
+        sh.addStretch(1)
+        ssub = QLabel("与日常任务互不干扰")
+        ssub.setObjectName("sub")
+        sh.addWidget(ssub)
+        sl.addLayout(sh)
+        btn_back = QPushButton("返回账号管理（使用单项功能）")
         btn_back.clicked.connect(lambda: (self.btn_nav_account.setChecked(True),
                                           self.stack.setCurrentIndex(0)))
-        rl2.addWidget(btn_back, 0, Qt.AlignLeft)
-        lay.addWidget(right, 1)
+        sl.addWidget(btn_back)
+        col.addWidget(solo, 0)
+        col.addStretch(1)
+        lay.addLayout(col, 2)
         return page
 
     # ---------------- 激活页 ----------------
     def _build_license_page(self):
+        """方案 A · 左大卡授权状态 + 右列卡密激活/授权说明。"""
         page = QWidget()
-        lay = QVBoxLayout(page)
+        lay = QHBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
 
+        # ===== 左大卡：授权状态 =====
         card = QFrame()
         card.setObjectName("panel")
         cl = QVBoxLayout(card)
         cl.setContentsMargins(22, 18, 22, 18)
         cl.setSpacing(8)
-        t = QLabel("激活")
+        top = QHBoxLayout()
+        t = QLabel("授权状态")
         t.setObjectName("h1")
-        cl.addWidget(t)
-        hint = QLabel("PC 版试用 1 年；到期后输入卡密激活。卡密时长全部由服务器验证，一机一码。")
-        hint.setObjectName("sub")
-        hint.setWordWrap(True)
-        cl.addWidget(hint)
+        top.addWidget(t)
+        top.addStretch(1)
+        sync_hint = QLabel("自动同步 · 10 分钟内复用缓存")
+        sync_hint.setObjectName("sub")
+        top.addWidget(sync_hint)
+        cl.addLayout(top)
+        cl.addStretch(1)
         self.lb_lic_state = QLabel("正在查询授权…")
-        self.lb_lic_state.setStyleSheet("font-size:20px; font-weight:bold; color:#EAECF5;")
+        self.lb_lic_state.setStyleSheet("font-size:40px; font-weight:bold; color:#6FE0A8;")
         cl.addWidget(self.lb_lic_state)
         self.lb_lic_left = QLabel("")
-        self.lb_lic_left.setStyleSheet("font-size:14px; color:#D7DAE6;")
+        self.lb_lic_left.setStyleSheet("font-size:15px; color:#D7DAE6;")
         cl.addWidget(self.lb_lic_left)
+        self.lic_bar = QProgressBar()
+        self.lic_bar.setRange(0, 100)
+        self.lic_bar.setValue(8)
+        self.lic_bar.setFixedHeight(7)
+        self.lic_bar.setTextVisible(False)
+        self.lic_bar.setStyleSheet(
+            "QProgressBar { background:rgba(255,255,255,0.08); border-radius:4px; }"
+            "QProgressBar::chunk { border-radius:4px;"
+            " background: qlineargradient(x1:0,y1:0,x2:1,y2:0,"
+            " stop:0 #5B8CFF, stop:0.6 #5FE3AE, stop:1 #6FE0A8); }")
+        cl.addWidget(self.lic_bar)
+        self.lb_lic_used = QLabel("")
+        self.lb_lic_used.setObjectName("sub")
+        cl.addWidget(self.lb_lic_used)
+        cl.addSpacing(18)
+        sep = QFrame()
+        sep.setFrameShape(QFrame.HLine)
+        sep.setStyleSheet("color:rgba(255,255,255,0.08);")
+        cl.addWidget(sep)
         self.lb_lic_end = QLabel("")
         self.lb_lic_end.setObjectName("sub")
         cl.addWidget(self.lb_lic_end)
@@ -1739,35 +1924,51 @@ class MainWindow(QMainWindow):
         self.lb_lic_dev.setObjectName("sub")
         self.lb_lic_dev.setTextInteractionFlags(Qt.TextSelectableByMouse)
         cl.addWidget(self.lb_lic_dev)
+        self.lb_lic_mode = QLabel("授权模式：PC 版试用 1 年")
+        self.lb_lic_mode.setObjectName("sub")
+        cl.addWidget(self.lb_lic_mode)
+        cl.addSpacing(10)
         row = QHBoxLayout()
         self.btn_lic_refresh = QPushButton("刷新状态")
+        self.btn_lic_refresh.setObjectName("mini")
         self.btn_lic_refresh.clicked.connect(lambda: self._refresh_license_async(True))
         row.addWidget(self.btn_lic_refresh)
         row.addStretch(1)
         cl.addLayout(row)
-        lay.addWidget(card)
+        cl.addStretch(2)
+        lay.addWidget(card, 1)
 
+        # ===== 右列：卡密激活 + 授权说明 =====
+        right = QVBoxLayout()
+        right.setSpacing(12)
         card2 = QFrame()
         card2.setObjectName("panel")
         c2 = QVBoxLayout(card2)
-        c2.setContentsMargins(22, 18, 22, 18)
+        c2.setContentsMargins(18, 16, 18, 16)
         c2.setSpacing(8)
+        h2 = QHBoxLayout()
         t2 = QLabel("卡密激活")
         t2.setStyleSheet("font-weight:bold; color:#F2F3F8; font-size:13px;")
-        c2.addWidget(t2)
-        row2 = QHBoxLayout()
+        h2.addWidget(t2)
+        h2.addStretch(1)
+        k1 = QLabel("一机一码")
+        k1.setObjectName("sub")
+        h2.addWidget(k1)
+        c2.addLayout(h2)
+        sub2 = QLabel("输入卡密后点击激活，时长由服务器验证")
+        sub2.setObjectName("sub")
+        c2.addWidget(sub2)
         self.ed_lic_code = QLineEdit()
-        self.ed_lic_code.setPlaceholderText("请输入卡密")
+        self.ed_lic_code.setPlaceholderText("请输入卡密（如 X3-XXXX-XXXX-XXXX）")
         self.ed_lic_code.setStyleSheet(
             "QLineEdit { color:#EAECF5; background:rgba(10,12,20,0.65);"
             "border:1px solid rgba(255,255,255,0.12); border-radius:7px; padding:6px 10px; }")
         self.ed_lic_code.returnPressed.connect(self._activate_license)
-        row2.addWidget(self.ed_lic_code, 1)
+        c2.addWidget(self.ed_lic_code)
         self.btn_lic_activate = QPushButton("激活")
         self.btn_lic_activate.setObjectName("primary")
         self.btn_lic_activate.clicked.connect(self._activate_license)
-        row2.addWidget(self.btn_lic_activate)
-        c2.addLayout(row2)
+        c2.addWidget(self.btn_lic_activate)
         self.lb_lic_msg = QLabel("")
         self.lb_lic_msg.setWordWrap(True)
         self.lb_lic_msg.setStyleSheet("font-size:13px; color:#D7DAE6;")
@@ -1776,8 +1977,29 @@ class MainWindow(QMainWindow):
         note.setObjectName("sub")
         note.setWordWrap(True)
         c2.addWidget(note)
-        lay.addWidget(card2)
-        lay.addStretch(1)
+        right.addWidget(card2)
+
+        info = QFrame()
+        info.setObjectName("panel")
+        il = QVBoxLayout(info)
+        il.setContentsMargins(18, 16, 18, 16)
+        il.setSpacing(8)
+        t3 = QLabel("授权说明")
+        t3.setStyleSheet("font-weight:bold; color:#F2F3F8; font-size:13px;")
+        il.addWidget(t3)
+        for k, v in (("PC 版试用", "1 年"), ("到期后", "输入卡密激活"),
+                     ("时长验证", "全部由服务器验证"), ("异常提示", "到「激活」页更新同步")):
+            r = QHBoxLayout()
+            kl = QLabel(k)
+            kl.setObjectName("sub")
+            vl = QLabel(v)
+            vl.setStyleSheet("color:#F2B45C;" if k == "异常提示" else "color:#EAECF5;")
+            r.addWidget(kl)
+            r.addStretch(1)
+            r.addWidget(vl)
+            il.addLayout(r)
+        right.addWidget(info, 1)
+        lay.addLayout(right, 1)
 
         try:
             self.lb_lic_dev.setText("设备码：" + license.device_code())
@@ -1888,6 +2110,12 @@ class MainWindow(QMainWindow):
         if msg and mode in ("expired", "error", "unknown"):
             self.lb_lic_msg.setStyleSheet("font-size:13px; color:#FFB74D;")
             self.lb_lic_msg.setText(msg)
+        if hasattr(self, "lic_bar"):
+            total = 365 * 86400 * 1000
+            used = (max(0, min(100, int(round((1 - left / float(total)) * 100))))
+                    if left > 0 else 100)
+            self.lic_bar.setValue(used)
+            self.lb_lic_used.setText("有效期已使用的 %d%%" % used if mode == "trial" else "")
 
     def _license_gate(self):
         st = license.local_state()
@@ -1904,70 +2132,170 @@ class MainWindow(QMainWindow):
         return False
 
     def _build_settings_page(self):
+        """方案 A · 三列 Bento 辅助设置（面板壁纸 / 运行选项 / adb 路径与关于）。"""
         page = QWidget()
         lay = QHBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
+
+        # ===== 左列：面板壁纸（实时预览）=====
         left = QFrame()
         left.setObjectName("panel")
         ll = QVBoxLayout(left)
-        ll.setContentsMargins(16, 16, 16, 16)
-        lb = QLabel("辅助设置")
+        ll.setContentsMargins(16, 14, 16, 14)
+        ll.setSpacing(10)
+        wh = QHBoxLayout()
+        lb = QLabel("面板壁纸")
         lb.setObjectName("h1")
-        ll.addWidget(lb)
-        note = QLabel("面板壁纸、开发者模式与 adb 路径。各任务参数在「任务配置」里调整。")
-        note.setObjectName("sub")
-        ll.addWidget(note)
+        wh.addWidget(lb)
+        wh.addStretch(1)
+        wp_tag = QLabel("实时预览")
+        wp_tag.setObjectName("sub")
+        wh.addWidget(wp_tag)
+        ll.addLayout(wh)
         self.wp_preview = QLabel()
         self.wp_preview.setObjectName("preview")
         self.wp_preview.setAlignment(Qt.AlignCenter)
         self.wp_preview.setMinimumHeight(220)
         self.wp_preview.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         ll.addWidget(self.wp_preview, 1)
+        swatches = QHBoxLayout()
+        for col in ("#7A6BFF", "#4FD0E8", "#F2B45C"):
+            sw = QLabel()
+            sw.setFixedSize(20, 20)
+            sw.setStyleSheet("background:%s; border-radius:6px;" % col)
+            swatches.addWidget(sw)
+        swatches.addStretch(1)
+        ll.addLayout(swatches)
         row = QHBoxLayout()
         btn_choose = QPushButton("选择壁纸…")
+        btn_choose.setObjectName("mini")
         btn_choose.clicked.connect(self._choose_wallpaper_quick)
         btn_reset = QPushButton("恢复默认壁纸")
+        btn_reset.setObjectName("mini")
         btn_reset.clicked.connect(self._reset_wallpaper_quick)
         self.lb_wp_name = QLabel("默认壁纸" if _wallpaper_label() == "默认"
                                  else os.path.basename(_wallpaper_path()))
         self.lb_wp_name.setObjectName("sub")
         row.addWidget(btn_choose)
         row.addWidget(btn_reset)
-        row.addWidget(self.lb_wp_name, 1)
+        row.addStretch(1)
+        row.addWidget(self.lb_wp_name)
         ll.addLayout(row)
-        ll.addSpacing(10)
-        dev_row = QHBoxLayout()
-        self.cb_dev_mode = QCheckBox("开发者模式")
+        lay.addWidget(left, 3)
+
+        # ===== 中列：运行选项（全局生效）=====
+        mid = QFrame()
+        mid.setObjectName("panel")
+        ml = QVBoxLayout(mid)
+        ml.setContentsMargins(16, 14, 16, 14)
+        ml.setSpacing(10)
+        mh = QHBoxLayout()
+        mt = QLabel("运行选项")
+        mt.setObjectName("h1")
+        mh.addWidget(mt)
+        mh.addStretch(1)
+        mtag = QLabel("全局生效")
+        mtag.setObjectName("sub")
+        mh.addWidget(mtag)
+        ml.addLayout(mh)
+
+        def _opt(title, desc, widget):
+            box = QVBoxLayout()
+            box.setSpacing(3)
+            h = QHBoxLayout()
+            tl = QLabel(title)
+            tl.setStyleSheet("color:#EAECF5; font-size:12px;")
+            h.addWidget(tl)
+            h.addStretch(1)
+            h.addWidget(widget)
+            box.addLayout(h)
+            dl = QLabel(desc)
+            dl.setObjectName("sub")
+            dl.setWordWrap(True)
+            box.addWidget(dl)
+            return box
+
+        self.cb_dev_mode = ToggleSwitch()
         self.cb_dev_mode.setChecked(bool(settings.get("dev_mode")))
         self.cb_dev_mode.toggled.connect(self._toggle_dev_mode)
-        dev_row.addWidget(self.cb_dev_mode)
-        dev_hint = QLabel("开启后账号页显示「单测任务」下拉，可单独运行一个任务")
-        dev_hint.setObjectName("sub")
-        dev_row.addWidget(dev_hint, 1)
-        ll.addLayout(dev_row)
-        self.cb_step_shots = QCheckBox(
-            "每步截图（调试用，保存到「调试\\每步截图」，保留最近 3 天）")
+        ml.addLayout(_opt("开发者模式", "解锁单测任务入口与每步截图开关", self.cb_dev_mode))
+        self.cb_step_shots = ToggleSwitch()
         self.cb_step_shots.setChecked(bool(settings.get("dev_step_shots")))
         self.cb_step_shots.toggled.connect(self._toggle_step_shots)
-        ll.addWidget(self.cb_step_shots)
-        ll.addSpacing(10)
-        adb_row = QHBoxLayout()
-        adb_lb = QLabel("adb.exe 路径")
-        adb_lb.setObjectName("sub")
+        ml.addLayout(_opt("每步截图", "调试用，保存到「调试\\每步截图」，保留最近 3 天", self.cb_step_shots))
+        lay.addWidget(mid, 0)
+
+        # ===== 右列：adb 路径 + 关于 =====
+        right = QVBoxLayout()
+        right.setSpacing(12)
+        adb_card = QFrame()
+        adb_card.setObjectName("panel")
+        al = QVBoxLayout(adb_card)
+        al.setContentsMargins(16, 14, 16, 14)
+        al.setSpacing(8)
+        ah = QHBoxLayout()
+        at = QLabel("adb 路径")
+        at.setObjectName("h1")
+        ah.addWidget(at)
+        ah.addStretch(1)
+        ah.addWidget(QLabel("adb.exe"))
+        al.addLayout(ah)
         self.ed_adb = QLineEdit(self.cfg.get("adb_path", ""))
         self.ed_adb.setStyleSheet(
             "QLineEdit { color:#EAECF5; background:rgba(10,12,20,0.65);"
             "border:1px solid rgba(255,255,255,0.12); border-radius:7px; padding:4px 8px; }")
+        btn_browse = QPushButton("浏览…")
+        btn_browse.setObjectName("mini")
+        btn_browse.clicked.connect(self._browse_adb_quick)
         btn_save = QPushButton("保存")
+        btn_save.setObjectName("mini")
         btn_save.clicked.connect(self._save_settings_page)
-        adb_row.addWidget(adb_lb)
-        adb_row.addWidget(self.ed_adb, 1)
-        adb_row.addWidget(btn_save)
-        ll.addLayout(adb_row)
+        ar = QHBoxLayout()
+        ar.addWidget(self.ed_adb, 1)
+        ar.addWidget(btn_browse)
+        ar.addWidget(btn_save)
+        al.addLayout(ar)
+        adb_note = QLabel("各任务参数（采购间隔、通行证、悬赏预算等）在「任务配置」页调整。")
+        adb_note.setObjectName("sub")
+        adb_note.setWordWrap(True)
+        al.addWidget(adb_note)
+        right.addWidget(adb_card, 0)
+
+        about = QFrame()
+        about.setObjectName("panel")
+        bl = QVBoxLayout(about)
+        bl.setContentsMargins(16, 14, 16, 14)
+        bl.setSpacing(6)
+        bh = QHBoxLayout()
+        bt = QLabel("关于")
+        bt.setStyleSheet("font-weight:bold; color:#F2F3F8; font-size:13px;")
+        bh.addWidget(bt)
+        bh.addStretch(1)
+        bh.addWidget(QLabel("v%s" % APP_VERSION))
+        bl.addLayout(bh)
+        for k, v in (("程序", "小鸡辅助 · 冲呀！饼干人：王国"),
+                     ("自动更新", "已开启")):
+            r = QHBoxLayout()
+            kl = QLabel(k)
+            kl.setObjectName("sub")
+            vl = QLabel(v)
+            vl.setStyleSheet("color:#6FE0A8;" if k == "自动更新" else "color:#EAECF5;")
+            r.addWidget(kl)
+            r.addStretch(1)
+            r.addWidget(vl)
+            bl.addLayout(r)
+        right.addWidget(about, 0)
+        right.addStretch(1)
+        lay.addLayout(right, 2)
         self._refresh_wp_preview()
-        lay.addWidget(left, 1)
         return page
+
+    def _browse_adb_quick(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择 adb.exe", self.ed_adb.text(), "adb.exe (adb.exe);;所有文件 (*.*)")
+        if path:
+            self.ed_adb.setText(path)
 
     @staticmethod
     def _form_row(label, widget):
@@ -2400,6 +2728,7 @@ class MainWindow(QMainWindow):
             item = lay.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
                 w.deleteLater()
                 continue
             sub = item.layout()
@@ -2408,6 +2737,7 @@ class MainWindow(QMainWindow):
                     it2 = sub.takeAt(0)
                     w2 = it2.widget()
                     if w2 is not None:
+                        w2.hide()
                         w2.deleteLater()
 
     def _default_interval(self, key):
@@ -2494,11 +2824,8 @@ class MainWindow(QMainWindow):
         box = QFrame()
         box.setObjectName("settingsbox")
         box_lay = QVBoxLayout(box)
-        box_lay.setContentsMargins(18, 14, 18, 16)
+        box_lay.setContentsMargins(18, 12, 18, 14)
         box_lay.setSpacing(10)
-        head = QLabel("专属设置")
-        head.setStyleSheet("font-weight:bold; color:#CFC9FF; font-size:13px;")
-        box_lay.addWidget(head)
         self._form_target = box_lay
         cur = settings.load()
         if key != "plaza" and key not in AUTO_CD_TASKS:
@@ -2617,6 +2944,7 @@ class MainWindow(QMainWindow):
         self._form_target = None
         self.task_form_lay.addWidget(box)
         self._refresh_task_sel(key)
+        self._refresh_task_progress(force=True)
 
     def _detect_devices(self):
         """adb devices 里在线的设备（模拟器已启动时自动填给新实例）。"""
@@ -2931,12 +3259,38 @@ class MainWindow(QMainWindow):
             return
         if not self._license_gate():
             return
-        runner = self._runner_for(self._selected.inst)
-        if not runner.busy():
+        inst = self._selected.inst
+        runner = self._runner_for(inst)
+        if runner.busy():
+            if runner.is_running():
+                self.detail_log.appendPlainText("该账号已在运行中")
+            return
+        try:
+            online = bool(runner.dev.adb.online())
+        except Exception:
+            online = False
+        if online:
             self.detail_log.appendPlainText("启动账号…")
             runner.start()
-        elif runner.is_running():
-            self.detail_log.appendPlainText("该账号已在运行中")
+            return
+        # ★ 模拟器没开时点「开始」：先自动拉起该实例 → 连接 → 再开始（后台线程，不卡界面）
+        name = inst.get("name") or inst.get("serial") or "实例"
+        self.detail_log.appendPlainText(
+            "模拟器未连接 → 正在启动「%s」（拉起后自动连接并开始任务）…" % name)
+
+        def job():
+            ok = False
+            try:
+                ok = bool(self._auto_prepare(runner, inst))
+            except Exception as e:
+                self.auto_msg_sig.emit("启动失败：%s" % e)
+            if ok:
+                self.auto_one_sig.emit(str(inst.get("id") or ""))
+            else:
+                self.auto_msg_sig.emit(
+                    "「%s」没启动成功：可点「连接」或「模拟器实例」重试" % name)
+
+        threading.Thread(target=job, daemon=True, name="start-selected").start()
 
     def _start_all(self):
         if not self._license_gate():
@@ -3470,17 +3824,14 @@ class MainWindow(QMainWindow):
         worker = _PreviewWorker(runner.dev, self._preview_signals)
         worker.start()
 
-    def _on_preview(self, qimg):
+    def _on_preview(self, qimg, online=False):
         self._preview_busy = False
         if qimg is None:
             self._preview_retry_at = time.time() + 3.0
             if self._selected:
                 inst = self._selected.inst
                 runner = self.runners.get(inst.get("id"))
-                try:
-                    online = bool(runner and runner.dev.adb.online())
-                except Exception:
-                    online = False
+                online = bool(online)
                 if online:
                     # ADB 在线但截图失败：别再说「未连接」，用户看到会以为模拟器掉了
                     self.preview.setText("ADB 已连接，画面截取失败，正在重试…")
@@ -3858,6 +4209,157 @@ class MainWindow(QMainWindow):
         if inst_count is not None and hasattr(self, "lb_acc_count"):
             self.lb_acc_count.setText("%d 个实例" % inst_count)
 
+    @staticmethod
+    def _fmt_due_short(sec):
+        """任务行倒计时文案：1:05:20 / 12:30 / 待运行 / 今日已完成。"""
+        if sec is None:
+            return "今日已完成"
+        sec = max(0, int(sec))
+        if sec <= 0:
+            return "待运行"
+        if sec >= 3600:
+            return "%d:%02d:%02d" % (sec // 3600, (sec % 3600) // 60, sec % 60)
+        return "%d:%02d" % (sec // 60, sec % 60)
+
+    @staticmethod
+    def _short(text, n=24):
+        s = str(text or "")
+        return s if len(s) <= n else s[:n - 1] + "…"
+
+    def _refresh_task_progress(self, force=False):
+        """任务页每秒刷新：每项完成情况、明细、轮询倒计时（方案 A 细致化）。"""
+        if not hasattr(self, "task_rows"):
+            return
+        now = time.time()
+        if not force and now - getattr(self, "_last_prog_tick", 0) < 1.0:
+            return
+        self._last_prog_tick = now
+        from ..core import progress as P
+        from ..tasks.plaza import MAIL_DAILY_MAX
+        names = dict(TASK_ORDER)
+        sel = self._selected
+        runner = self.runners.get(sel.inst.get("id")) if sel else None
+        serial = sel.inst.get("serial", "") if sel else ""
+        prog = P.TaskProgress(serial) if serial else None
+        due_map = (task_due_map(serial, self.task_rows.keys(), REGISTRY,
+                                runner.task_intervals if runner else None)
+                   if serial else {})
+        mail_got, mail_items = P.mail_progress(serial) if serial else (0, [])
+        cur_task = getattr(runner, "current_task", "") if runner else ""
+        done_cnt = 0
+        soon = []
+        for key, row in self.task_rows.items():
+            cb, st, dt = row["cb"], row["state"], row["detail"]
+            checked = cb.isChecked()
+            info = prog.get(key) if prog else {}
+            ok_cnt = int(info.get("ok") or 0)
+            last = str(info.get("last") or "")
+            due = due_map.get(key)
+            if due is None:
+                done_cnt += 1
+            else:
+                soon.append((due, names.get(key, key)))
+            if cur_task and names.get(key) == cur_task:
+                st.setText("进行中")
+                st.setObjectName("ok")
+            elif due is None:
+                st.setText("今日已完成")
+                st.setObjectName("ok")
+            elif key == "plaza" and mail_got >= MAIL_DAILY_MAX:
+                st.setText("邮箱 %d/%d" % (mail_got, MAIL_DAILY_MAX))
+                st.setObjectName("ok")
+            elif checked and due is not None and due <= 0:
+                st.setText("待运行")
+                st.setObjectName("cdwarn")
+            elif due is not None:
+                st.setText(self._fmt_due_short(due))
+                st.setObjectName("cd")
+            else:
+                st.setText("—")
+                st.setObjectName("sub")
+            st.style().unpolish(st)
+            st.style().polish(st)
+            if not serial:
+                txt = "选择账号后显示完成情况"
+            elif key == "plaza":
+                if mail_items:
+                    it = mail_items[-1]
+                    txt = "邮箱 %d/%d · %s 领「%s」" % (
+                        mail_got, MAIL_DAILY_MAX, it.get("t", ""), it.get("name", ""))
+                else:
+                    txt = "邮箱 %d/%d · 只领勾选礼物" % (mail_got, MAIL_DAILY_MAX)
+                if last and "邮箱" not in last and "猫薄荷" not in last:
+                    txt = "邮箱 %d/%d · %s" % (mail_got, MAIL_DAILY_MAX, last[:16])
+            elif ok_cnt > 0 and last:
+                txt = "今日 %d 次 · %s" % (ok_cnt, last)
+            elif last:
+                txt = last
+            else:
+                txt = "尚无完成记录"
+            dt.setText(self._short(txt, 24))
+            dt.setToolTip(txt)
+            mini = self.mini_task_rows.get(key) if hasattr(self, "mini_task_rows") else None
+            if mini is not None:
+                if checked:
+                    mst, mobj = st.text(), st.objectName()
+                else:
+                    mst, mobj = "未勾选", "sub"
+                mini["state"].setText(mst)
+                mini["state"].setObjectName(mobj)
+                mini["state"].style().unpolish(mini["state"])
+                mini["state"].style().polish(mini["state"])
+                mini["detail"].setText(self._short(txt, 20))
+                mini["detail"].setToolTip(txt)
+        for key, row in self.task_rows.items():
+            on = key == self._form_task_key
+            if row["frame"].property("selected") != on:
+                row["frame"].setProperty("selected", on)
+                row["frame"].style().unpolish(row["frame"])
+                row["frame"].style().polish(row["frame"])
+        sel_n = sum(1 for r in self.task_rows.values() if r["cb"].isChecked())
+        soon.sort()
+        near = ("最近「%s」%s" % (soon[0][1], self._fmt_due_short(soon[0][0]))
+                if soon else "今日任务已跑完")
+        self.lb_task_overview.setText("勾选 %d · 今日完成 %d · %s" % (sel_n, done_cnt, near))
+        if hasattr(self, "lb_mini_overview"):
+            self.lb_mini_overview.setText("今日完成 %d · %s" % (done_cnt, near))
+        if hasattr(self, "lb_stat_interval"):
+            self.lb_stat_interval.setText(
+                self._fmt_due_short(soon[0][0]) if soon else "今日已跑完")
+        self._refresh_today_detail(prog, mail_got, mail_items)
+
+    def _refresh_today_detail(self, prog, mail_got, mail_items):
+        """中列「今日完成情况」：按所选任务展示每一次明细（含小狗邮箱领取了什么）。"""
+        key = self._form_task_key
+        if not hasattr(self, "lb_today_detail") or not key:
+            return
+        from ..tasks.plaza import MAIL_DAILY_MAX
+        info = prog.get(key) if prog else {}
+        items = info.get("items") or []
+        if key == "plaza":
+            self.lb_today_count.setText("邮箱 %d/%d" % (mail_got, MAIL_DAILY_MAX))
+            if mail_items:
+                lines = ["%s  领取「%s」" % (it.get("t", ""), it.get("name", ""))
+                         for it in mail_items]
+                lines.append("22:00 轮次未领满则兜底领一个")
+                self.lb_today_detail.setText("\n".join(lines))
+            else:
+                self.lb_today_detail.setText(
+                    "今日尚未领取邮箱礼物（每天最多 %d 次，只领物品库勾选的）" % MAIL_DAILY_MAX)
+            return
+        ok_n = int(info.get("ok") or 0)
+        fail_n = int(info.get("fail") or 0)
+        self.lb_today_count.setText("完成 %d 次" % ok_n if ok_n else "暂无记录")
+        if items:
+            self.lb_today_detail.setText("\n".join(
+                "%s  %s" % (it.get("t", ""), it.get("d", ""))
+                for it in reversed(items[-6:])))
+        elif fail_n:
+            self.lb_today_detail.setText(
+                "今日尝试 %d 次，尚未成功；下次轮询会自动重试" % fail_n)
+        else:
+            self.lb_today_detail.setText("今日尚无完成记录")
+
     def _refresh_sys_card(self):
         """右侧「系统」卡片：壁纸 / adb / 问题收集 / 授权状态。"""
         if not hasattr(self, "lb_sys_wall"):
@@ -3922,14 +4424,21 @@ class MainWindow(QMainWindow):
                 for line in runner.drain_logs():
                     self.detail_log.appendPlainText(line)
                 st = self._state_text(runner)
-                self.lb_run_state.setText("状态：" + st)
+                if st != getattr(self, "_last_run_st", None):
+                    self._last_run_st = st
+                    self.lb_run_state.setText("状态：" + st)
                 if hasattr(self, "lb_prev_chip"):
                     on = runner.busy()
-                    self.lb_prev_chip.setObjectName("chip" if on else "chipdim")
-                    self.lb_prev_chip.style().unpolish(self.lb_prev_chip)
-                    self.lb_prev_chip.style().polish(self.lb_prev_chip)
-                    self.lb_prev_chip.setText(
-                        ("● " if on else "") + self._state_text(runner, compact=True))
+                    cst = self._state_text(runner, compact=True)
+                    key = (on, cst)
+                    if key != getattr(self, "_prev_chip_key", None):
+                        self._prev_chip_key = key
+                        name = "chip" if on else "chipdim"
+                        if self.lb_prev_chip.objectName() != name:
+                            self.lb_prev_chip.setObjectName(name)
+                            self.lb_prev_chip.style().unpolish(self.lb_prev_chip)
+                            self.lb_prev_chip.style().polish(self.lb_prev_chip)
+                        self.lb_prev_chip.setText(("● " if on else "") + cst)
                 # 「全部开始」是全局按钮，不随单个账号忙闲变化（避免看起来像坏了）
                 self.btn_pause.setEnabled(runner.busy())
         if hasattr(self, "lb_solo_inst"):

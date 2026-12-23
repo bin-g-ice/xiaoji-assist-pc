@@ -20,6 +20,51 @@ MAIL_TRIES_MAX = 6
 MAIL_RETRY_SEC = 60
 # scan_mail 能确认「邮箱真实状态」的结论：只有这些才把本窗口标记为已处理
 MAIL_DEFINITIVE = ("ok", "claimed", "nomail", "nopick")
+# ★ 2026-12-24 用户：小狗邮箱两小时刷一次，但一天只能领 3 次，领满后
+#   当天就再也进不去邮箱小狗 → 必须只领物品库勾选的，把 3 次留给最想要的
+MAIL_DAILY_MAX = 3
+
+
+def is_last_mail_window():
+    """当天最后一个邮箱窗口 = 22:00 轮次（21:40–21:59，偶数整点前 20 分钟）。
+
+    这一轮若 3 次还没领完，就不再挑了，随便领一个把次数用掉，不浪费。
+    """
+    n = time.localtime()
+    return n.tm_hour == 21 and n.tm_min >= 40
+
+
+def match_offer_names(names, prefs):
+    """按物品库勾选顺序匹配三选一卡片；完全一致优先，其次互相包含。都不中返回 -1。"""
+    norm = [str(n or "").replace(" ", "") for n in names]
+    for p in prefs:
+        p = str(p).replace(" ", "")
+        for i, n in enumerate(norm):
+            if n and n == p:
+                return i
+    for p in prefs:
+        p = str(p).replace(" ", "")
+        for i, n in enumerate(norm):
+            if n and (p in n or n in p):
+                return i
+    return -1
+
+
+def pick_mail_offer(names, prefs, got, forced=False):
+    """小狗邮箱三选一决策（纯函数，便于回归测试）。
+
+    只领玩家物品库勾选的礼物；一天最多 MAIL_DAILY_MAX 次，领满不再进；
+    22:00 轮次（forced=True）且未满时随便领一个，把次数用掉。
+    返回 (卡序号, 原因)：原因 ∈ "full" / "pick" / "forced" / "nopick"。
+    """
+    if got >= MAIL_DAILY_MAX:
+        return -1, "full"
+    idx = match_offer_names(names, prefs)
+    if idx >= 0:
+        return idx, "pick"
+    if forced:
+        return 0, "forced"
+    return -1, "nopick"
 
 
 def mail_window():
@@ -306,8 +351,12 @@ class PlazaTask(Task):
             pass
         return False
 
-    def scan_mail(self, dev):
-        """整点小狗邮箱：红礼盒 → 浮层 → 蓝色前往 → 领取 → 三选一（默认第一张）。"""
+    def scan_mail(self, dev, state=None, forced=False):
+        """整点小狗邮箱：红礼盒 → 浮层 → 蓝色前往 → 领取 → 三选一（只领勾选的）。
+
+        state 传入时由本方法累加今日领取次数与明细；forced=True 表示 22:00 轮次兜底，
+        不再挑礼物，随便领一个把剩余次数用掉。
+        """
         log = dev.log
         dm = self.T.get("dog_mail", {})
         tpl_box = self.TPL.get("box", "mail_box.png")
@@ -435,18 +484,25 @@ class PlazaTask(Task):
         self._collect_gifts(dev, img, cards, dm)
 
         prefs = self._picked_gifts()
-        if not prefs:
-            log("小狗邮箱：物品库没勾选任何礼物 → 只采集不领，三选一留给玩家")
+        got, got_items = self._mail_day_state(state) if state is not None else (0, [])
+        idx, why = pick_mail_offer(names, prefs, got, forced)
+        if why == "full":
+            log("小狗邮箱：今日 %d/%d 次已领满，本次不领" % (got, MAIL_DAILY_MAX))
             self.last_mail_reason = "nopick"
             self._close_map(dev)
             return True
-        idx = self._match_offer(names, prefs)
-        if idx < 0:
-            log("小狗邮箱：三选一里没有勾选的礼物（%s）→ 只采集不领，等下次"
-                % "、".join(prefs))
+        if why == "nopick":
+            log("小狗邮箱：三选一里没有勾选的礼物（%s）→ 今日 %d/%d，不领，留着次数等下个窗口"
+                % ("、".join(prefs) if prefs else "物品库未勾选", got, MAIL_DAILY_MAX))
             self.last_mail_reason = "nopick"
             self._close_map(dev)
             return True
+        if why == "forced":
+            log("小狗邮箱：22:00 轮次兜底，今日 %d/%d 未领满，随便领「%s」"
+                % (got, MAIL_DAILY_MAX, names[idx] or "未知礼物"))
+        else:
+            log("小狗邮箱：命中勾选礼物「%s」（今日 %d/%d）"
+                % (names[idx], got + 1, MAIL_DAILY_MAX))
 
         # 落点用该卡名字的 OCR 中心 x（识别结果），y 用勾选点高度
         tx = cards[idx]["cx"] if cards and cards[idx]["cx"] else xs[idx]
@@ -501,7 +557,14 @@ class PlazaTask(Task):
                 break
             self._tap_got_layer(dev, img)
             dev.sleep(0.8)
-        log("小狗邮箱领取完成，本次选「%s」" % names[idx])
+        got_name = names[idx] or "未知礼物"
+        log("小狗邮箱领取完成，本次选「%s」（今日 %d/%d）"
+            % (got_name, got + 1, MAIL_DAILY_MAX))
+        if state is not None:
+            got, got_items = self._mail_day_state(state)
+            state["mail_got"] = got + 1
+            got_items.append({"t": time.strftime("%H:%M"), "name": got_name})
+            state["mail_got_items"] = got_items[-MAIL_DAILY_MAX:]
         self.last_mail_reason = "ok"
         self._close_map(dev)
         return True
@@ -554,18 +617,7 @@ class PlazaTask(Task):
 
     def _match_offer(self, names, prefs):
         """返回命中的卡序号；完全一致优先，其次互相包含。都不中返回 -1。"""
-        norm = [str(n or "").replace(" ", "") for n in names]
-        for p in prefs:
-            p = str(p).replace(" ", "")
-            for i, n in enumerate(norm):
-                if n and n == p:
-                    return i
-        for p in prefs:
-            p = str(p).replace(" ", "")
-            for i, n in enumerate(norm):
-                if n and (p in n or n in p):
-                    return i
-        return -1
+        return match_offer_names(names, prefs)
 
     def _collect_gifts(self, dev, img, cards, dm):
         """裁三张卡图标 + 记名字，合并进本机 mail_gift 清单（供界面勾选）。"""
@@ -813,11 +865,31 @@ class PlazaTask(Task):
             return False
         return True
 
+    def _mail_day_state(self, state):
+        """当日邮箱领取次数与明细（跨天自动归零，避免读旧数据）。"""
+        today = time.strftime("%Y-%m-%d")
+        if state.get("mail_day") != today:
+            state["mail_day"] = today
+            state["mail_got"] = 0
+            state["mail_got_items"] = []
+        try:
+            got = int(state.get("mail_got") or 0)
+        except Exception:
+            got = 0
+        items = state.get("mail_got_items")
+        if not isinstance(items, list):
+            items = []
+        return got, items
+
     def mail_due(self, dev):
-        """当前是否处于整点邮箱窗口且本窗口还没确认处理过。"""
+        """当前是否处于整点邮箱窗口、本窗口没处理过且今日未满 3 次。"""
         if not mail_window():
             return False
-        return self._mail_pending(self._load_state(dev))
+        st = self._load_state(dev)
+        got, _ = self._mail_day_state(st)
+        if got >= MAIL_DAILY_MAX:
+            return False
+        return self._mail_pending(st)
 
     def visit_tasks(self, dev):
         """广场里的默认往来：猫薄荷（每天一次）+ 偶数整点小狗邮箱。"""
@@ -830,13 +902,19 @@ class PlazaTask(Task):
                     self._save_state(dev, state)
             except Exception as e:
                 dev.log("猫薄荷异常：%s" % e)
+        got, _ = self._mail_day_state(state)
         if mail_window():
             slot = _mail_slot()
-            if self._mail_pending(state):
+            if got >= MAIL_DAILY_MAX:
+                dev.log("小狗邮箱：今日 %d/%d 次已领完，不再进入邮箱小狗"
+                        % (got, MAIL_DAILY_MAX))
+            elif self._mail_pending(state):
                 self.last_mail_reason = ""
                 ok = False
+                # ★ 22:00 轮次（当天最后一个窗口）没领满 3 次 → 不挑，随便领一个
+                forced = is_last_mail_window() and got < MAIL_DAILY_MAX
                 try:
-                    ok = self.scan_mail(dev)
+                    ok = self.scan_mail(dev, state=state, forced=forced)
                 except Exception as e:
                     dev.log("小狗邮箱异常：%s" % e)
                 reason = self.last_mail_reason
@@ -851,8 +929,10 @@ class PlazaTask(Task):
                 else:
                     state["mail_try"] = t
                 self._save_state(dev, state)
+                got, _ = self._mail_day_state(state)
                 if ok:
-                    dev.log("小狗邮箱窗口已处理（%s）" % slot)
+                    dev.log("小狗邮箱窗口已处理（%s，今日 %d/%d）"
+                            % (slot, got, MAIL_DAILY_MAX))
                 elif definitive:
                     dev.log("小狗邮箱：本窗口确认无信/已领过（%s，%s）→ 不再重试"
                             % (reason, slot))

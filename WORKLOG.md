@@ -270,3 +270,57 @@
   - 回答用户：热更新 delta 以 exe+_internal 为基准，界面代码都在 exe 里 → 能随更新一起换新 UI；用户壁纸/data/调试不会被覆盖。
 - 验证：`_shot_ui.py` 实窗口抓图确认主界面、任务/设置/激活页、公告弹窗渲染正常；全套 17 个测试脚本 rc=0。
 
+### 25. 卡顿根因排查（截图方向/等结算超时/星塔扫描慢）+ 星塔提速与每账号星级记录（2026-12-24 上午，基于 v1.5.51 未打包改动）
+- 数据来源：`调试/日志/127_0_0_1_16416|16448/2026-12-24.log` + `调试/问题收集/2026-12-24.md` + 15 张现场失败截图。
+- **用户反馈**：实例「停留在一个界面几十秒/卡住」；星星塔滑动查找慢；宝物第三个在下面要滑到底；悬赏「选最少」是否正常；给每个账号加星塔每层星级记录。
+- **根因 1：定时重启后截图变成旋转 90° 的竖屏帧**。16448 03:55 定时重启后，MuMu/adb 连续约 2 小时返回 1080×1920 竖屏帧（横屏画面逆时针转 90°）。`Device.cap()` 无方向校验，`self.h,self.w` 被设反，所有模板/OCR 坐标全错位；04:06 起 `_settle` 反复「还没认出主界面」，05:22 开始放行 24 个任务，公告弹窗 X（旋正后 @0.927,0.075 模板分 0.893）认不出，连按返回 8 次关不掉，生产 635s / 领取免费奖励 373s / 许愿树 352s / 热气球 204s 四个任务全废。
+  - 修复：`app/core/device.py` 新增 `normalize_frame(img)`，`h>w` 时 `cv2.rotate(img, ROTATE_90_COUNTERCLOCKWISE)` 旋正为横屏，在 `Device.cap()` 统一入口调用；`frame_rotated_streak` 计数 + 60 秒限频日志「截图方向异常（竖屏帧）→ 已自动旋正为横屏」。方向由实机竖屏公告夹具锁死（顺时针会让文字上下颠倒、X 模板分掉到阈值下）。
+  - 配套熔断：`app/core/runner.py::_settle` 连续 3 次认不出主界面且非 gate/kicked 时标记 `_settle_block="unknown"` 并进问题收集；主循环遇 unknown 暂停本轮任务 60 秒、不放行 24 个任务盲点，连续 3 轮 `force_stop + ensure_game` 重启游戏自愈。
+- **根因 2：悬赏等结算超时太紧**。16416 04:47 与 16448 06:15 两场战斗都打约 3 分 15 秒才出「胜利」横幅，旧 `_wait_settle(dev, 200)` 刚好撞线 → 判失败、白耗 10 分钟重试。现放宽到 280s，`battle_n > 140`（约 280s），总预算仍由 `bounty_max_minutes=7` 兜住。
+- **根因 3：星星塔滑动查找慢**。每滑一屏对同一帧做 4 次全屏 OCR（`_map_scroll` 入口 `_classify(pre)`、`_gswipe` 内 `_classify(pre)`、滑动后 `_classify(cur)`、`_scan_tower` 下一轮 `_ocr(cur)`），外加固定睡 1.1/1.5s。
+  - 修复：`_map_scroll` 新增 `pre_its/pre_state`，用 `self._last_map_its/_last_map_state` 按帧复用 OCR，每屏只做 1 次全屏 OCR；滑动后改 0.22s 轮询「画面已移动且停稳」立即返回，保留 `_gswipe` 安全闸与补滑校验。
+- **宝物模板查找顺序纠正**：`_find_visible_treasure` 旧版一页没中立刻回退逐格点 16 格（8 秒+ 易点歪）。改成先回到列表顶部、逐页往上滑到底找 `treasure_{whistle,book,clock}.png`，全列表模板都没命中才回退逐格点开读名字；紫闹钟在第二页实测 `treasure_clock.png` 1.00 命中。
+- **每账号星塔每层星级记录**：新增 `data/star_tower_stars.json`（按 serial 分键，塔→层→星数 0/1/2/3，locked 不记）。`_bind_stars/_record_stars/_save_stars` 扫描时逐屏记录、扫描结束统一原子落盘；`_tower_is_all_full`（200 层 3 星且已记录层全 3 星、≥10 层）→ `_scan_to_200_fast` 直接滑到顶刷 200，不再逐屏滑下去找补星；未通关时同级优先更高层新关（打最新的）。与旧 `star_tower_state.json`（failed/200）并存，互不干扰。
+- **悬赏「选最少」实机核查**：12-23、12-24 共 6 次（16416 3 次 + 16448 3 次）全部读全数量并点中最少项，0 次回退默认：如 16448 06:15:43 `砂糖结晶 持有 3037/2559/575/4624 → 选最少的第 3 个 575`。实机路径均为「砂糖结晶」，「技能粉末」仅单测覆盖尚未实机跑到。
+- **擂台赛「排名变动」弹窗加入识别**（用户实机图 `MuMu-20261224-062848-558.png`）：居中无 X、只有绿色「确认」@(0.50,0.696)，盖在糖果擂台赛主界面上；旧逻辑 `_on_ca_main` 只认左上标题+右下「挑战」→ 误判 `ca_main` 点「挑战」被弹窗挡住，`CONFIRM_MODAL_WORDS` 也不含「排名变动」。修复：`nav.CONFIRM_MODAL_WORDS` 加「排名变动/排名变化」、`_confirm_modal_scan` OCR 区域上扩到 y=0.18（标题 @0.284）、`confirm_modal_open(img, its)` 支持复用 OCR；`candy_arena._classify` 提前返回 `confirm`（安全闸拦住其他点击），`_to_arena` 与 `run()` 挑战等待循环调 `dismiss_confirm_modal` 点「确认」。
+- 回归：新增 `tests/test_frame_orientation.py`（3 项，含竖屏夹具 `tests/fixtures_orient/orient_announce_portrait.png`）、`tests/test_star_tower_scroll_speed.py`（2 项）、`tests/test_star_tower_stars.py`（4 项）、`tests/test_confirm_rank_modal.py`（2 项，含夹具 `tests/fixtures_confirm_rank.png`）；同步更新 `tests/test_opt_20261223.py` 的 Dev 帧序列以适配轮询模型；全套 21 个测试脚本 rc=0。
+
+### 26. 弹窗返回键优先 + 方案 A 全页改版 + 任务完成情况明细 + 小狗邮箱 3 次机会（2026-12-24 上午，基于 v1.5.51 未打包改动）
+- **弹窗关闭改为「返回键优先」**（用户明确反馈「我都说了优先返回键，擂台赛卡死一直点 X 关不掉弹窗，明明返回键能直接关掉」）：实机日志 06:30–06:37 显示反复点 `关闭弹窗 X (分0.86) @(0.977,0.058)` 16 次，糖果擂台赛/实证战场失败。改 `app/core/nav.py`：`close_any()` / `settle_into_game()` / `back_to_main()` 先 `dismiss_confirm_modal()`（有 X 的居中确认弹窗点绿色「确认」），否则先 `dev.back()`；`back_to_main` 连续返回 2 次仍无效才尝试弹窗自己的 X，绝不点页面右上 X。`tests/test_confirm_rank_modal.py` 新增 `test_close_any_prefers_back_over_x`，3/3 通过。
+- **方案 A 全页落地**（用户指出「UI 怎么就账号主界面改了，任务激活那些没有按方案A_详细配置.png 改动」）：
+  - 任务页 `_build_tasks_page`：三列 Bento，左列两列任务卡（含状态徽章 + 明细 + 轮询倒计时）、中列「专属设置 + 今日完成情况」、右列物品库 + 单项入口。
+  - 激活页 `_build_license_page`：左大授权状态卡（`QProgressBar` 进度条、`_render_license` 同步）+ 右列卡密激活/授权说明；设置页 `_build_settings_page`：三列壁纸预览/运行选项（ToggleSwitch）/adb 与关于，新增 `_browse_adb_quick()`。
+  - 修复 `_build_license_page` 漏导入 `QProgressBar` 导致的 `NameError`；修复 `_clear_layout` 只 `deleteLater` 不 `hide` 导致的「专属设置」重复渲染幽灵控件。
+- **账号页删掉右下角「系统」卡**（壁纸/adb/问题收集/授权状态），并把「任务配置」小窗改成带滚动的每项状态清单：圆环 + 已勾选/未勾选/下次轮询 + 今日完成概览 + 26 项任务的完成情况/明细/倒计时，和任务页同源。各列卡片改紧凑自适应，减少深色卡片内的大片空白。
+- **每任务完成情况明细与轮询倒计时**（`app/core/progress.py` 新增 + `runner.py` 接入 + `_refresh_task_progress` 每秒刷新）：
+  - `TaskProgress(serial)` 按账号持久化 `data/progress_<serial>.json`（今日完成/失败次数、最近明细、逐条明细，保留 7 天）；runner 任务执行期收集本轮日志，`extract_detail()` 自动提取成果行（如「邮箱领取「魔法粉末」」「每日悬赏第 3 关完成」），无需改 26 个任务文件。
+  - `task_due_map(serial, keys, ...)` 与 `_task_due` 同源，按 `task_last` / `@due` / CD 子键 / 每日完成标记算每项倒计时；今日已完成显示「今日已完成」，未到点显示 `12:30` / `1:05:20`，已到点显示「待运行」，执行中显示「进行中」。
+- **小狗邮箱「一天 3 次机会」策略**（用户澄清机制：两小时刷一次，但领满 3 次后当天无法再进邮箱小狗，只领玩家物品库勾选的；22:00 轮次三次没领完就随便领一个）：
+  - `app/tasks/plaza.py`：新增 `MAIL_DAILY_MAX=3`、`is_last_mail_window()`（21:40–21:59 = 22:00 轮次）、纯函数 `pick_mail_offer(names, prefs, got, forced)` 与 `match_offer_names()`；`plaza_state_<serial>.json` 按天记 `mail_got` 与 `mail_got_items`（时间 + 礼物名）。
+  - 非 22:00 轮次：只领物品库勾选的礼物（勾选顺序即优先级），没勾选一律不领、留次数等下个窗口；满 3 次 `mail_due()` 返回 False，runner 不再进入邮箱。`22:00 轮次`且今日 < 3 次：不挑，随便领一个把次数用掉（仍优先勾选中的）。
+  - UI 任务行与「今日完成情况」卡直接显示「邮箱 2/3 · 06:05 领「神秘礼盒」」及逐条领取记录。
+- 回归：新增 `tests/test_mail_progress.py`（6 项：决策分支、22:00 兜底、mail_due 满 3 次、日志明细提取、进度持久化、倒计时映射），6/6 通过；离屏 `QApplication` 实建 `MainWindow` 逐页截图核对账号/任务/激活/设置四页排版；全套 22 个测试脚本 rc=0。
+
+### 27. 账号页全局控制移到左列 + 任务配置拉长对齐 + v1.5.52 发版（2026-12-24 上午）
+- 用户要求：「把全局控制放到左边，然后任务配置对齐拉长，然后不用测试了这个改好直接更新」。
+- `app/ui/main_window.py::_build_accounts_page`：
+  - 「全局控制」卡从左列外（原右列下方）移到**左列实时画面下方**（画面/日志之间），横向两栏布局：左栏标题+全部开始+暂停/全部停止，右栏隐身窗口/开发模式/自动检查更新三开关，压缩高度；左列比例 预览 10 : 日志 5。
+  - 右列只剩「任务配置」卡并 `right.addWidget(task_card, 1)` 拉长占满整列，与左列顶部/底部对齐；`mini_task_scroll` 由固定 206px 改为最小 160px + Expanding，滚动清单随卡片拉长自适应填充。
+  - 中列不变（账号卡 + 单项功能卡 + 底部 stretch）。
+- 本次 v1.5.52 首次打包发版，合入第 26 节全部改动（返回键优先 / 方案 A 全页 / 任务完成明细+倒计时 / 小狗邮箱 3 次机会策略）。
+- 验证：`py_compile` 通过；离屏实建 MainWindow 截图确认账号页新布局；按用户要求本轮不重跑测试套件（上一轮 22/22 全部通过，仅 UI 布局变更）。
+- 发版：`app/version.py` 1.5.51→1.5.52；`build_exe.py` 混淆打包到 `release/out/dist_v1.5.52`；`make_release.py --dist ... --base ... --base-version 1.5.51 --upload` 上传 GitHub Release + CDN；构建桌面安装器；本地覆盖 `D:\小鸡辅助`（保留 data/installed.txt/调试）；`tidy_dev.py`；git commit。
+
+
+### 28. 周年庆典模板按裁剪规则重裁（2026-12-24 07:30，v1.5.52 发版同日）
+- 用户质疑 `anniv_hub_museum.png / anniv_hub_dice.png / anniv_entry.png` 等模板背景过多，未按开发文档第四节「只保留稳定不变部分、不带边框/多余背景」规则裁剪。
+- 重裁 7 个模板（PC `res/` 与 `小鸡辅助-APK/res/` 同步，旧模板备份 `_开发归档/tpl_backup_anniv/`）：
+  - `anniv_entry.png` 269×184 → 64×69：只留「周年庆典」白字（去掉小熊/金币/角标数字）。
+  - `anniv_hub_balloon.png` 307×388 → 95×90：只留热气球红色花形徽标（无气球边缘/天空）。
+  - `anniv_hub_dice.png` 211×173 → 59×76：只留骰子主体左上部分与暗红底，避开右下角被大界面飘落彩纸遮挡的区域。
+  - `anniv_hub_museum.png` 211×184 → 80×71：只留金色画框图标（无圆底/角标/周围场景）。
+  - `anniv_story_skip.png` 115×83 → 55×36：只留双三角+竖线跳过图标。
+  - `anniv_dice_checked.png` / `anniv_dice_unchecked.png` 105×76 → 67×66：只留复选框（去掉右侧文字白条和大片绿色底）。
+- 验证（1920×1080 实机图）：entry 1.000（013901 与 015922 两个不同角标号主界面）、balloon 1.000（013908）、dice 1.000（013923/013908）与 0.923（014212，彩纸遮挡右下角，旧模板仅 0.803 不达阈值 0.86）、museum 1.000（3 张 hub）、skip 1.000（014328）；负样本最高：dice 0.571 / museum 低分 / balloon 无假命中；`tests/test_anniversary.py` 5/5 PASS（含 hub_cd 不误命中）。
+- 模板坐标中心变化（均由匹配中心直接点击）：entry (0.866,0.775)、balloon (0.503,0.312)、dice (0.178,0.339)、museum (0.752,0.386)、skip (0.937,0.069)，均落在目标图标可点区域内；`anniversary.py` 的 BOX/THR 无须改动。
+- 发版收尾：新模板已重新打入 `dist_v1.5.52`（build_exe.py RC=0）并重新上传 Release（`xiaoji_v1.5.52_win64.zip` 精简包 15.89MB + `delta_v1.5.52_from_v1.5.51.zip` 0.66MB + `manifest_v1.5.52.json` + `patch_v1.5.52_from_v1.5.51_exe.bsdiff` 1.99MB）；CDN 走 `cdn_api_push.py --tag v1.5.52` 成功（401/201，TAG be54a0d2）。本地已覆盖 `D:/小鸡辅助`（旧版 PID 7964 占用 `_internal/libcrypto-3.dll` 导致 robocopy 重试卡住，taskkill 后 `/R:1 /W:1` 复制完成）并启动新版 PID 31196（app.log `启动 PID=31196 frozen=True`）。

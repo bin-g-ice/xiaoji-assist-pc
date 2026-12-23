@@ -52,6 +52,7 @@ STATE_CN = {
     "battle": "战斗中", "warn": "确认弹窗", "buyout": "次数用完提示",
     "notice": "提示弹窗（对手信息更新/正在被攻击）",
     "upgr": "升级/达成浮层（点击完成）",
+    "confirm": "居中确认提示弹窗（排名变动等）",
     "unknown": "未识别界面", "none": "无画面",
 }
 
@@ -238,6 +239,11 @@ class CandyArenaTask(Task):
             return "notice"
         if self._overlay_done(its):
             return "upgr"
+        # ★ 2026-12-24：排名变动弹窗盖在擂台赛主界面上，但背景的「糖果擂台赛」
+        #   标题和右下「挑战」仍在 → 旧逻辑误判 ca_main 直接点「挑战」被弹窗挡住。
+        #   这类居中无 X 确认弹窗先识别并点绿色「确认」，安全闸也拦住其他点击。
+        if nav.confirm_modal_open(img, its):
+            return "confirm"
         if self._on_ca_result(its):
             return "ca_result"
         if self._on_ca_team(img, its):
@@ -575,6 +581,10 @@ class CandyArenaTask(Task):
                 continue
             its = self._ocr(img)
             st = self._classify(img, its)
+            if st == "confirm":
+                if nav.dismiss_confirm_modal(dev, img, log):
+                    dev.sleep(0.8)
+                continue
             if st in ("ca_main", "ca_list"):
                 return img, its, st
             if st == "adv":
@@ -1132,6 +1142,9 @@ class CandyArenaTask(Task):
                         break
                     if s2 == "warn":
                         self._confirm_warn(dev, im2, i2, ("warn",))
+                        dev.sleep(0.8)
+                        continue
+                    if s2 == "confirm" and nav.dismiss_confirm_modal(dev, im2, log):
                         dev.sleep(0.8)
                         continue
                     if s2 == "unknown" and nav.is_modal(im2) and nav.net_dialog_open(im2):

@@ -30,7 +30,9 @@ CLAIM_EXACT = {"一次领回", "一次领取", "全部领取", "领取全部",
 # ★ 2026-12-22：王国通行证领奖时弹出「所获得的自选宝箱已移动至仓库，请在仓库里确认」，
 #   居中弹窗没有 X，只有绿色「确认」按钮。旧逻辑反复点页面右上 X → 卡死 2 分钟+。
 CONFIRM_MODAL_WORDS = ("已移动至仓库", "请在仓库里确认", "仓库里确认",
-                       "自选宝箱已移动", "已移至仓库")
+                       "自选宝箱已移动", "已移至仓库",
+                       # 2026-12-24 糖果擂台赛排名变动弹窗（居中无 X，只有绿色「确认」）
+                       "排名变动", "排名变化")
 CONFIRM_MODAL_BOX = [0.28, 0.52, 0.72, 0.84]
 CONFIRM_OK_WORDS = {"确认", "确定", "知道了", "好", "确认!"}
 
@@ -553,15 +555,16 @@ def tap_story(dev, img, log=None):
 
 
 def close_any(dev, img, log=None):
-    """关弹窗：True=点了X；"back"=没X按了返回；False=没有弹窗特征。"""
+    """关弹窗：True=点了确认/弹窗X；"back"=按了返回键；False=没有弹窗特征。
+
+    ★ 2026-12-24 用户：优先返回键，别反复点页面右上 X（排名变动弹窗点 X 16 次无效）。
+    """
     log = log or dev.log
     if not is_modal(img):
         return False
     if dismiss_confirm_modal(dev, img, log):
         return True
-    if tap_close_x(dev, img, log):
-        return True
-    log("弹窗没有可用 X → 按返回键")
+    log("弹窗 → 优先按返回键关闭")
     dev.back()
     dev.sleep(1.0)
     return "back"
@@ -635,7 +638,7 @@ def _confirm_modal_scan(img):
     except Exception:
         return None, None
     try:
-        items = ocr.read_text(img, [0.10, 0.30, 0.90, 0.90], scale=0.8)
+        items = ocr.read_text(img, [0.10, 0.18, 0.90, 0.90], scale=0.8)
     except Exception:
         return None, None
     hit = None
@@ -650,9 +653,21 @@ def _confirm_modal_scan(img):
     return hit, btn
 
 
-def confirm_modal_open(img):
-    hit, _btn = _confirm_modal_scan(img)
-    return hit is not None
+def confirm_modal_open(img, its=None):
+    """居中无 X 确认弹窗是否打开；its 为已有全屏 OCR 结果时直接复用，不重复 OCR。"""
+    if its is None:
+        hit, _btn = _confirm_modal_scan(img)
+        return hit is not None
+    try:
+        if not is_modal(img):
+            return False
+    except Exception:
+        return False
+    for it in its or []:
+        t = re.sub(r"\s+", "", str(it.get("text") or ""))
+        if any(w in t for w in CONFIRM_MODAL_WORDS):
+            return True
+    return False
 
 
 def dismiss_confirm_modal(dev, img, log=None):
@@ -741,9 +756,15 @@ def settle_done(dev, rounds=4, log=None):
             acted = True
             continue
         if is_modal(img):
-            if tap_close_x(dev, img, log):
+            if dismiss_confirm_modal(dev, img, log):
                 acted = True
                 continue
+            # ★ 2026-12-24 用户：弹窗优先返回键，别点页面右上 X
+            log("弹窗 → 优先按返回键关闭")
+            dev.back()
+            dev.sleep(1.0)
+            acted = True
+            continue
             p = V.find_tpl_pos(img, "qd_done.png", [0.20, 0.25, 0.80, 0.98], 0.80)
             if p["score"] >= 0.80:
                 log("完成提示：模板命中 (分%.2f)，点命中位置继续" % p["score"])
@@ -1376,6 +1397,7 @@ def back_to_main(dev, max_tries=8, log=None):
     start_n = 0
     last_start_tap = 0.0
     game_pull = 0
+    back_n = 0
     for i in range(max_tries):
         img = dev.cap()
         if img is None:
@@ -1460,8 +1482,26 @@ def back_to_main(dev, max_tries=8, log=None):
             continue
         if tap_continue(dev, img):
             continue
-        if is_modal(img) and tap_close_x(dev, img, log):
-            continue
+        if is_modal(img):
+            if dismiss_confirm_modal(dev, img, log):
+                continue
+            # ★ 2026-12-24 用户明确要求：弹窗优先返回键，别一直点页面右上 X。
+            #   06:30~06:37 排名变动弹窗上点 @(0.977,0.058) 16 次全无效，
+            #   返回键一下就能关。连按 2 次仍不消失，才尝试「弹窗自己的 X」。
+            if back_n < 2:
+                back_n += 1
+                log("弹窗 → 优先按返回键关闭 (%d/2)" % back_n)
+                dev.back()
+                dev.sleep(1.0)
+                continue
+            inner = V.find_tpl_pos(img, "btn_close_x.png", MODAL_X_BOX, 0.74)
+            if inner.get("score", 0) >= 0.74:
+                log("弹窗返回键无效 → 点弹窗自己的 X @(%.3f,%.3f)"
+                    % (inner["cx"], inner["cy"]))
+                dev.tap(inner["cx"], inner["cy"], "模板:弹窗X")
+                dev.sleep(1.0)
+                back_n = 0
+                continue
         p = V.find_tpl_pos(img, "qd_done.png", [0.20, 0.25, 0.80, 0.98], 0.80)
         if p["score"] >= 0.80:
             dev.tap(p["cx"], p["cy"], "模板:qd_done")
