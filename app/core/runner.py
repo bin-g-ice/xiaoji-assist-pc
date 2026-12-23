@@ -23,6 +23,7 @@ TASK_INTERVAL_MIN = {
     "star_tower": 60, "candy_arena": 60, "yanshi": 60, "rift_guardian": 60,
     # 2026-12-23 蛋糕犬大集合：开放时段内 runner 会强制立即到点，这里只是窗口外兜底
     "dog_party": 60,
+    "anniversary": 60,
 }
 DEFAULT_INTERVAL_MIN = 30
 

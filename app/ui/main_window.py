@@ -86,6 +86,7 @@ TASK_DESC = {
     "guide": "王国向导：四个标签页的任务卡与宝箱奖励，按红点判断该领哪页",
     "star": "梦幻繁星岛：点饼干对白 / 回忆小岛 / 好友小岛三条日常 + 任务面板领奖（每天一次）",
     "farm": "刷图·世界探险：香脆世界找目标关卡反复刷，打完「再一次」循环，次数用完「离开」",
+    "anniversary": "3周年纪念庆典：特别热气球（一天一次）+ 幸运骰子（清骰子）+ 3周年纪念展（补拼图），三项可单独勾选",
 }
 DEFAULT_WALLPAPER = os.path.join(paths.RES_DIR, "wallpaper_default.png")
 
@@ -2030,6 +2031,26 @@ class MainWindow(QMainWindow):
             sp_m.valueChanged.connect(lambda v: self._save_setting("bounty_max_minutes", v))
             self._add_form_row("单轮时间上限", sp_m,
                                "达到分钟数就收工；0 = 不限")
+        elif key == "anniversary":
+            lb = QLabel("勾选要执行的子功能（默认全部勾选）：")
+            lb.setStyleSheet("font-size:12px; color:#CFC9FF;")
+            self._form_target.addWidget(lb)
+            for ck, title, tip in (
+                ("anniv_balloon", "特别热气球（一天发车一次）",
+                 "点热气球进探险基地 → 探险开始；发车后出现倒计时，回来若有结算点完成"),
+                ("anniv_dice", "苹果糖饼干的幸运骰子（用完所有骰子）",
+                 "勾「一次使用所有骰子」→ 掷骰子 → 最多 → 一次使用 → 点击完成，循环到用完"),
+                ("anniv_museum", "3周年纪念展（补拼图/领奖）",
+                 "一次回忆 → 最多 → 回忆拼图 → 点击以继续 → 跳过动画 → 领奖 → 下一个；道具不足即今日完成"),
+            ):
+                cb = QCheckBox(title)
+                cb.setChecked(bool(cur.get(ck, True)))
+                cb.toggled.connect(lambda v, k=ck: self._save_setting(k, v))
+                self._form_target.addWidget(cb)
+                hint = QLabel(tip)
+                hint.setObjectName("sub")
+                hint.setWordWrap(True)
+                self._form_target.addWidget(hint)
         elif key == "trade":
             lb = QLabel("采集/购买物品清单在左侧任务列表下方的「物品库」里勾选。\n"
                         "商店采购（沙滩交易所/璀璨贝艺廊）尚未移植，清单为后续版本预留。")

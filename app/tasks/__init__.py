@@ -26,6 +26,7 @@ from .wish import WishTask
 from .yanshi import YanshiTask
 from .rift_guardian import RiftGuardianTask
 from .dog_party import DogPartyTask
+from .anniversary import AnniversaryTask
 
 TASK_CLASSES = [
     FreeRewardTask,
@@ -52,6 +53,7 @@ TASK_CLASSES = [
     YanshiTask,
     RiftGuardianTask,
     DogPartyTask,
+    AnniversaryTask,
     PassTask,
     PlazaTask,
 ]

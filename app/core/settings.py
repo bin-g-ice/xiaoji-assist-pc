@@ -32,6 +32,10 @@ DEFAULTS = {
     "task_intervals": None,
     "dev_step_shots": False,
     "ghost_window": True,      # 隐身窗口：默认隐藏 MuMu 实例窗口
+    # 3周年纪念庆典三个子功能（默认全部勾选）
+    "anniv_balloon": True,
+    "anniv_dice": True,
+    "anniv_museum": True,
 }
 
 # 这些设置跟「整个程序」有关，不按账号拆

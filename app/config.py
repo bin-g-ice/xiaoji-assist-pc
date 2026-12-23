@@ -39,6 +39,8 @@ TASK_ORDER = [
     # ★ 2026-12-23 用户：蛋糕犬大集合（每日 10:00-12:00、22:00-24:00 开放；
     #   开放时段调度排最前，见 runner._task_due / run_order）
     ("dog_party", "蛋糕犬大集合"),
+    # ★ 2026-12-24 用户：3周年纪念庆典（热气球/幸运骰子/纪念展三个子功能可勾选）
+    ("anniversary", "周年庆典"),
 ]
 
 # 单项功能（不在日常任务列表里，只能从账号页「单项」按钮单独运行）
@@ -95,7 +97,8 @@ def load_config():
 
 # 新增任务：老配置里的实例 tasks 列表不含新 key，首次加载时默认补上（只补一次，
 # 之后用户手动关掉不会被再次打开）。
-NEW_DEFAULT_TASKS = ["star_tower", "candy_arena", "yanshi", "rift_guardian", "dog_party"]
+NEW_DEFAULT_TASKS = ["star_tower", "candy_arena", "yanshi", "rift_guardian", "dog_party",
+                     "anniversary"]
 
 
 def ensure_new_tasks(cfg):
