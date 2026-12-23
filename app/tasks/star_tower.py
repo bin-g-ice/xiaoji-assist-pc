@@ -27,6 +27,7 @@
   2) 点击走 _tap_once：socket 单次发送，失败也不再用子进程补点，避免同一坐标点两次；
   3) 套用后先等弹窗自动关闭，最多等 ~3 秒，绝不抢着点 X。
 """
+import json
 import os
 import re
 import time
@@ -35,7 +36,7 @@ import cv2
 
 from .base import Task
 from ..core import nav, ocr, vision as V
-from ..core.paths import RES_DIR
+from ..core.paths import DATA_DIR, RES_DIR
 
 TPL = {
     "card": "star_tower_card.png",
@@ -152,10 +153,10 @@ LINEUP = {
         100: ["巴斯克起司饼干", "永恒砂糖", "黄金起司", "烟熏起司", "棉花糖兔"],
         111: ["烈焰香料", "永恒砂糖", "百合饼干", "纯香草饼干", "烤布蕾饼干"],
         123: ["宁静黑盐", "巧克力淋酱饼干", "百合饼干", "棉花糖兔"],
-        131: ["巴斯克起司饼干", "永恒砂糖", "黄金起司饼干", "烟熏起司饼干", "意大利宽面"],
+        131: ["巴斯克起司饼干", "永恒砂糖", "黄金起司饼干", "百合饼干", "意大利宽面"],
         143: ["费南雪", "永恒砂糖", "百合饼干", "纯香草饼干", "烤布蕾饼干"],
         150: ["宁静黑盐", "巧克力淋酱饼干", "永恒砂糖", "百合饼干", "棉花糖兔"],
-        159: ["巴斯克起司饼干", "永恒砂糖", "黄金起司饼干", "烟熏起司饼干", "意大利宽面"],
+        159: ["巴斯克起司饼干", "百合饼干", "黄金起司饼干", "烟熏起司饼干", "意大利宽面"],
         166: ["法式焦糖", "永恒砂糖", "费南雪", "纯香草饼干", "烤布蕾饼干"],
         173: ["宁静黑盐", "巧克力淋酱饼干", "黑巧克力", "黑可可", "棉花糖兔"],
         189: ["巴斯克起司饼干", "百合饼干", "黄金起司饼干", "烟熏起司饼干", "意大利宽面"],
@@ -254,6 +255,91 @@ class StarTowerTask(Task):
         self._yz200_state = None       # 已知的月遮塔200层状态（full/open/None）
         self._pending_special = None   # 月遮塔200第一场打完 → 第二场（阵容2）待打
         self._full_seen = set()        # 预览页复核为三金星的 (塔,层) → 本轮不再点
+        # ★ 2026-12-23 用户：持久化「失败关卡」+「各塔200层状态」，
+        #   用于「全塔到200后补两星；未到200优先打没打过（0金星）」。
+        self._state_path = os.path.join(DATA_DIR, "star_tower_state.json")
+        self._state = self._load_state()
+        self._current = None           # 本场正在打的候选（用于结算失败记录）
+        self._fail_recorded = False
+
+    # ---------------- 失败关卡 / 塔200状态持久化 ----------------
+    def _load_state(self):
+        try:
+            with open(self._state_path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict):
+                return {"failed": d.get("failed") or {}, "200": d.get("200") or {}}
+        except Exception:
+            pass
+        return {"failed": {}, "200": {}}
+
+    def _save_state(self):
+        try:
+            os.makedirs(os.path.dirname(self._state_path), exist_ok=True)
+            tmp = self._state_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._state, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, self._state_path)
+        except Exception:
+            pass
+
+    def _update_200_state(self, tower, floor200, log=None):
+        """记录扫描到的塔200层开放状态（open/full/locked）。"""
+        tk = self._tower_key(tower)
+        if not tk or not floor200:
+            return False
+        st = str(floor200.get("state") or "")
+        if st not in ("open", "full", "locked"):
+            return False
+        m = self._state.setdefault("200", {})
+        if m.get(tk) == st:
+            return False
+        m[tk] = st
+        self._save_state()
+        if log:
+            log("记录 %s 第200层状态：%s" % (tk, st))
+        return True
+
+    def _all_towers_at_200(self):
+        """四座塔是否都已开放/通关 200 层（决定补星策略）。"""
+        m = self._state.get("200") or {}
+        return all(m.get(tk) in ("open", "full") for tk in LINEUP)
+
+    def _record_fail(self, c, why, log):
+        """把失败关卡 (塔,层) 累计写入 data/star_tower_state.json。"""
+        if self._fail_recorded:
+            return
+        if not c:
+            return
+        tk = self._tower_key(c.get("tower")) or str(c.get("tower") or "?")
+        try:
+            fl = int(c.get("floor") or 0)
+        except Exception:
+            return
+        if fl <= 0:
+            return
+        rec = self._state.setdefault("failed", {}).setdefault(tk, {})
+        e = rec.get(str(fl)) or {"count": 0}
+        e["count"] = int(e.get("count", 0)) + 1
+        e["last"] = time.strftime("%Y-%m-%d %H:%M")
+        e["why"] = str(why or "")
+        rec[str(fl)] = e
+        self._save_state()
+        self._fail_recorded = True
+        log("收集失败关卡：%s第%d层（%s，累计 %d 次）" % (tk, fl, why or "战斗失败", e["count"]))
+
+    @staticmethod
+    def _cand_class(c, all_200):
+        """候选优先级（数字越小越优先）：
+        未全塔到200 → 0金星（没打过的新关）> 2星 > 1星；
+        全塔已到200 → 2星（补两星）> 1星 > 0星。同级按最低层。"""
+        try:
+            g = int(c.get("gold") or 0)
+        except Exception:
+            g = 0
+        if all_200:
+            return 0 if g == 2 else (1 if g == 1 else 2)
+        return 0 if g == 0 else (1 if g == 2 else 2)
 
     # ---------------- 基础 helpers ----------------
     @staticmethod
@@ -836,9 +922,18 @@ class StarTowerTask(Task):
         g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         return cv2.resize(g, (96, 54)).astype("float32")
 
-    def _map_scroll(self, dev, log, direction, why="地图滑动"):
+    def _map_scroll(self, dev, log, direction, why="地图滑动", min_diff=2.5, retries=3):
         """地图上下滑一格：up=手指往上拖（看更低层/第1层方向），
-        down=手指往下拖（看更高层）。返回滑动后的截图；出错/离开地图返回 None。"""
+        down=手指往下拖（看更高层）。返回滑动后的截图；出错/离开地图返回 None。
+
+        ★ 2026-12-23 铁匠塔109层漏识别根因：双实例同时跑时偶尔一次 swipe 没生效
+          （截图信号几乎没变），原调用方把它当作「已经到底/到顶」直接 break，
+          导致从半山腰就开始往上扫，低层的未满三星关卡（如铁匠塔109）整段被跳过。
+          现在滑动后校验画面确实移动了；没动就自动补滑（最多 retries 次），
+          并把是否真正移动记在 self._last_scroll_moved，交由 _scan_tower 连续多次
+          滑不动才判定到达边界，绝不因单次失效提前结束整塔扫描。
+        """
+        self._last_scroll_moved = False
         if direction == "up":
             x1, y1, x2, y2 = 0.50, 0.68, 0.50, 0.40
         else:
@@ -846,17 +941,30 @@ class StarTowerTask(Task):
         pre = dev.cap()
         if pre is None or self._classify(pre) != "map":
             return None
-        if not self._gswipe(dev, x1, y1, x2, y2, 650, why, ("map",), img=pre):
-            return None
-        dev.sleep(1.1)
-        cur = dev.cap()
-        if cur is not None and self._classify(cur) != "map":
-            if nav.dismiss_net_dialog(dev, cur, log):
-                dev.sleep(0.8)
-                cur = dev.cap()
+        s0 = self._map_sig(pre)
+        cur = None
+        for attempt in range(retries):
+            if not self._gswipe(dev, x1, y1, x2, y2, 650, why, ("map",), img=pre):
+                return None
+            dev.sleep(1.1 if attempt == 0 else 1.5)
+            cur = dev.cap()
+            if cur is None:
+                return None
+            if self._classify(cur) != "map":
+                if nav.dismiss_net_dialog(dev, cur, log):
+                    dev.sleep(0.8)
+                    cur = dev.cap()
+            if cur is None:
+                return None
+            diff = float(abs(self._map_sig(cur) - s0).mean())
+            if diff >= min_diff:
+                self._last_scroll_moved = True
+                return cur
+            # 这一下没把地图拖动（负载卡顿/动画未开始）→ 用当前帧重试
+            pre, s0 = cur, self._map_sig(cur)
         return cur
 
-    def _scan_tower(self, dev, log, max_swipes=24):
+    def _scan_tower(self, dev, log, max_swipes=32):
         """当前塔地图：先滑到最底部，再**从下往上**逐屏找未满三星的已开启关卡。
 
         ★ 2026-12-21 用户：
@@ -867,21 +975,29 @@ class StarTowerTask(Task):
         返回 info = {"tower","cand","nodes","floor200","at_top"}。
         （旧逻辑一屏没认到就切塔 → 现在必须整塔从下往上扫完才切。）
         """
-        info = {"tower": "", "cand": None, "nodes": {}, "floor200": None, "at_top": False}
+        info = {"tower": "", "cand": None, "all_cands": [], "nodes": {},
+                "floor200": None, "at_top": False}
+        all_200 = self._all_towers_at_200()
         img = dev.cap()
         if img is None or self._classify(img) != "map":
             return info
-        # 1) 先滑到最底部（第 1 层方向）
+        # 1) 先滑到最底部（第 1 层方向）：连续 2 次「补滑后仍完全滑不动」才算到底
+        stall = 0
         for _ in range(max_swipes):
-            s0 = self._map_sig(img)
             nxt = self._map_scroll(dev, log, "up", "地图滑到最底部")
             if nxt is None or self._classify(nxt) != "map":
                 break
             img = nxt
-            if float(abs(self._map_sig(nxt) - s0).mean()) < 0.8:
-                break
+            if not getattr(self, "_last_scroll_moved", True):
+                stall += 1
+                if stall >= 2:
+                    break
+            else:
+                stall = 0
+        else:
+            log("地图滑到最底部达到滑动上限，按当前位置开始扫描")
         # 2) 从下往上逐屏扫描，第一个未满三星关卡即目标
-        prev_sig = None
+        stall = 0
         for _step in range(max_swipes):
             its = self._ocr(img)
             st = self._classify(img, its)
@@ -903,27 +1019,43 @@ class StarTowerTask(Task):
                 info["nodes"][nd["floor"]] = nd
             opens = [nd for nd in nodes if nd["state"] == "open"
                      and NODE_CY_BAND[0] <= nd["cy"] <= NODE_CY_BAND[1]]
-            if opens:
-                c = min(opens, key=lambda x: x["floor"])
-                if not c.get("tower"):
-                    c["tower"] = info["tower"]
-                info["cand"] = c
-                log("地图 %s：从下往上找到未满三星关卡 第%d层（金星%d/暗星%d）"
-                    % (info["tower"] or "?", c["floor"], c["gold"], c["dark"]))
+            for nd in opens:
+                if not nd.get("tower"):
+                    nd["tower"] = info["tower"]
+                nd["prio"] = self._cand_class(nd, all_200)
+                old = next((x for x in info["all_cands"] if x["floor"] == nd["floor"]), None)
+                if old is None:
+                    info["all_cands"].append(nd)
+                elif nd["prio"] < old["prio"]:
+                    info["all_cands"][info["all_cands"].index(old)] = nd
+            # 本塔最优 = 优先级最高，同级取最低层
+            if info["all_cands"]:
+                best = min(info["all_cands"], key=lambda x: (x["prio"], x["floor"]))
+                info["cand"] = best
+            log("地图 %s 扫描第%d屏：可见 %d 个节点，未满三星 %s；当前最优=第%s层(prio%d)"
+                % (info["tower"] or "?", _step + 1, len(nodes),
+                   [x["floor"] for x in opens] or "无",
+                   info["cand"]["floor"] if info["cand"] else "-",
+                   info["cand"]["prio"] if info["cand"] else -1))
+            # 找到最高优先档（未到200=0金星新关 / 全到200=2星补星）即可收工，不必扫到顶
+            if info["cand"] and info["cand"]["prio"] == 0:
+                c = info["cand"]
+                log("地图 %s：找到%s关卡 第%d层（金星%d/暗星%d）"
+                    % (info["tower"] or "?",
+                       "2星补星" if all_200 else "没打过的新",
+                       c["floor"], c["gold"], c["dark"]))
                 return info
-            sig = self._map_sig(img)
-            if prev_sig is not None and float(abs(sig - prev_sig).mean()) < 0.8:
-                info["at_top"] = True
-                break      # 连续两屏没变化 → 到顶了
-            prev_sig = sig
             nxt = self._map_scroll(dev, log, "down", "地图往上滑（从下往上查找）")
             if nxt is None or self._classify(nxt) != "map":
                 info["at_top"] = True
                 break
-            if float(abs(self._map_sig(nxt) - sig).mean()) < 0.8:
-                img = nxt
-                info["at_top"] = True
-                break
+            if not getattr(self, "_last_scroll_moved", True):
+                stall += 1
+                if stall >= 2:
+                    info["at_top"] = True
+                    break      # 连续两次补滑仍不动 → 真到顶了
+            else:
+                stall = 0
             img = nxt
         else:
             info["at_top"] = True
@@ -943,6 +1075,8 @@ class StarTowerTask(Task):
                     "in_band": NODE_CY_BAND[0] <= l["cy"] <= NODE_CY_BAND[1],
                 }
                 break
+        if info["at_top"]:
+            self._update_200_state(info["tower"], info["floor200"], log)
         return info
 
     def _goto_tower(self, dev, log, target):
@@ -966,52 +1100,75 @@ class StarTowerTask(Task):
         return False
 
     def _pick_target(self, dev, log):
-        """选本轮要打的关卡（当前塔 → 最多切 4 个塔）。返回 (cand, tower, info)。
+        """选本轮要打的关卡（最多比较 4 个塔）。返回 (cand, tower, info)。
 
-        规则（用户 2026-12-21）：
-          1) 每塔从最下往上找；有未满三星（最右星没亮）的已开启关卡 → 打最低的那个；
-          2) 整塔没有未满关卡：
-             - 200 层已开放（state=open/full）→ 已通关到200 → 重复刷第200层；
-             - 200 层未开放 → 切右侧箭头看下一个塔；
-          3) 月遮塔 200 层特殊（两套阵容打两次）：其他塔只会刷200时先看月遮塔200通没通，
-             没通就优先回月遮塔打（它的未满关卡/200层）。
+        规则（2026-12-21 + 2026-12-23 用户更新）：
+          1) 未全塔到200 → **优先打没打过的关卡（0金星新关）**，其次补 2 星、1 星；
+          2) 所有塔都打到200 → **优先补两星关卡（2金星+1暗星）**，其次 1 星；
+          3) 同级按最低层（从下往上）；未开启关卡（头顶无星）不进候选；
+          4) 四塔都没有未满三星关卡 → 已通关到200的重复刷第200层
+             （月遮塔200未满时两套阵容各打一次；其他塔刷200前先看月遮塔200）。
         """
+        all_200 = self._all_towers_at_200()
+        best = None      # ((prio, floor), cand, tower, info)
+        farm200 = None   # (cand, tower, info)
         for _ in range(4):
             info = self._scan_tower(dev, log)
             tower = info.get("tower") or ""
             tk = self._tower_key(tower)
+            if tk:
+                self._update_200_state(tower, info.get("floor200"))
             if tk == "月遮塔":
                 f2 = info.get("floor200")
                 if f2 is not None and f2.get("state") in ("open", "full"):
                     self._yz200_state = f2["state"]
-            if info.get("cand"):
-                return info["cand"], tower, info
-            f2 = info.get("floor200")
-            if f2 is not None and f2.get("state") in ("open", "full") and f2.get("in_band"):
-                if tk == "月遮塔":
-                    c = dict(f2)
-                    c["tower"] = c.get("tower") or tower
-                    c["farm"] = (c["state"] == "full")
-                    log("地图 %s：没有未满三星关卡，已通关到200层 → 重复刷第200层%s"
-                        % (tower or "?",
-                           "（已满星，单套阵容刷）" if c["farm"] else "（月遮塔200未满，两套阵容各打一次）"))
-                    return c, tower, info
-                if self._yz200_state != "full":
-                    log("地图 %s：本塔已通关到200 → 先看月遮塔200通了没（月遮塔200优先打两次）"
-                        % (tower or "?"))
-                    if self._goto_tower(dev, log, "月遮塔"):
-                        continue
-                c = dict(f2)
+            c = info.get("cand")
+            if c:
+                c = dict(c)
+                prio = c.get("prio", self._cand_class(c, all_200))
+                c["prio"] = prio
                 c["tower"] = c.get("tower") or tower
-                c["farm"] = True
-                log("地图 %s：没有未满三星关卡，已通关到200层 → 重复刷第200层" % (tower or "?"))
-                return c, tower, info
-            log("地图 %s：从下往上扫完整塔没有可重打的未满三星关卡（200层未开放）→ 右侧箭头换下一个塔"
-                % (tower or "?"))
+                key = (prio, int(c["floor"]))
+                if best is None or key < best[0]:
+                    best = (key, c, tower, info)
+                if prio == 0:
+                    break        # 最高档（新关 / 两星补星），不可能有更优，直接打
+            else:
+                f2 = info.get("floor200")
+                if f2 is not None and f2.get("state") in ("open", "full") and f2.get("in_band"):
+                    fc = dict(f2)
+                    fc["tower"] = fc.get("tower") or tower
+                    fc["farm"] = (fc["state"] == "full")
+                    if farm200 is None or tk == "月遮塔":
+                        farm200 = (fc, tower, info)
+                    log("地图 %s：本塔已满星/无未满关卡，200层已开放（候选刷200）" % (tower or "?"))
             if not self._tap_next_tower(dev, log, tower):
-                log("切塔失败 → 停手")
-                return None, tower, info
+                log("切塔失败 → 停止继续切换")
+                break
             dev.sleep(1.2)
+        if best:
+            _, c, tower, info = best
+            why = ("补两星" if all_200 else
+                   ("没打过的新关卡" if int(c.get("gold") or 0) == 0 else "补星"))
+            log("选定 %s第%d层（%s，金星%d/暗星%d）"
+                % (c["tower"] or tower or "?", c["floor"], why,
+                   int(c.get("gold") or 0), int(c.get("dark") or 0)))
+            return c, tower, info
+        if farm200:
+            c, tower, info = farm200
+            if self._tower_key(tower) == "月遮塔":
+                log("地图 %s：没有未满三星关卡，已通关到200层 → 重复刷第200层%s"
+                    % (tower or "?",
+                       "（已满星，单套阵容刷）" if c["farm"] else "（月遮塔200未满，两套阵容各打一次）"))
+                return c, tower, info
+            if self._yz200_state != "full":
+                log("地图 %s：本塔已通关到200 → 先看月遮塔200通了没（月遮塔200优先打两次）"
+                    % (tower or "?"))
+                if self._goto_tower(dev, log, "月遮塔"):
+                    return None, tower, {"retry_yz200": True}
+            log("地图 %s：没有未满三星关卡，已通关到200层 → 重复刷第200层" % (tower or "?"))
+            return c, tower, info
+        log("四个塔都扫完：没有可重打的未满三星关卡，200层也未开放")
         return None, "", {}
 
     def _choose_tower(self, dev, img, its, log):
@@ -1787,6 +1944,10 @@ class StarTowerTask(Task):
                 nav.reset_cont_stick()
                 continue
             if st == "result":
+                # ★ 2026-12-23 用户：收集失败的关卡（结算页中央「失败」横幅）
+                s = "".join(str(it.get("text") or "") for it in (its or []))
+                if "失败" in s or "战败" in s:
+                    self._record_fail(self._current, "战斗失败", log)
                 leave = self._find_leave(its)
                 if not leave:
                     unknown += 1
@@ -2125,13 +2286,17 @@ class StarTowerTask(Task):
                 log("月遮塔200层 第二场（阵容2）→ 重新进入关卡 @(%.3f,%.3f)"
                     % (c["cx"], c["cy"]))
             else:
-                # 每塔从下往上扫；本塔找不到未满三星就切塔；整塔满星且通了200 → 刷200
+                # 四塔按「未到200优先新关 / 全到200优先补两星」比较选目标
                 c, cur_tower, _info = self._pick_target(dev, log)
+                if not c and _info.get("retry_yz200"):
+                    continue
             if not c:
                 log("四个塔都扫完：没有未满三星的关卡，200 层也未开放 → 今日结束")
                 self.completed_today = True
                 break
 
+            self._current = c
+            self._fail_recorded = False
             res = self._enter_level(dev, log, c, lineup_idx=lineup_idx)
             if res == "skip_full":
                 dev.sleep(1.0)
@@ -2145,6 +2310,7 @@ class StarTowerTask(Task):
                 self.completed_today = True
                 break
             if res != "started":
+                self._record_fail(c, "开战未成功:" + str(res), log)
                 log("星塔 %s第%d层 开战未成功 → 停手（不标记完成，稍后重试）"
                     % (c["tower"], c["floor"]))
                 return False
@@ -2155,6 +2321,7 @@ class StarTowerTask(Task):
                 self.completed_today = True
                 break
             if st != "left":
+                self._record_fail(c, "结算未完成:" + str(st), log)
                 log("星塔 %s第%d层 等结算未完成（%s）→ 停手（不标记完成，稍后重试）"
                     % (c["tower"], c["floor"], st))
                 return False

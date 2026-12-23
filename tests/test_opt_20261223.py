@@ -27,6 +27,7 @@ from app.core import settings  # noqa: E402
 from app.core.device import Device  # noqa: E402
 from app.core.runner import InstanceRunner as Runner  # noqa: E402
 from app.tasks.bounty import BountyTask  # noqa: E402
+from app.tasks.star_tower import StarTowerTask  # noqa: E402
 
 FIX = os.path.join(ROOT, "tests", "fixtures_opt")
 DP = os.path.join(ROOT, "tests", "fixtures_dp")
@@ -133,6 +134,135 @@ def test_loop_body_took_always_assigned():
     load_i = next((i for i, st in enumerate(body) if first_load(st)), None)
     assert store_i is not None and load_i is not None and store_i < load_i, (
         "took 未在循环体顶层无条件赋值：store=%s load=%s" % (store_i, load_i))
+
+def test_tiejiang_109_real_frame():
+    """★ 2026-12-23 用户：铁匠塔109层有新关卡（3暗星）必须判为可重打。"""
+    import app.tasks.star_tower as st
+    assert st.LINEUP["月遮塔"][131] == ["巴斯克起司饼干", "永恒砂糖", "黄金起司饼干", "百合饼干", "意大利宽面"]
+    assert st.LINEUP["月遮塔"][159] == ["巴斯克起司饼干", "百合饼干", "黄金起司饼干", "烟熏起司饼干", "意大利宽面"]
+    t = StarTowerTask()
+    im = img(os.path.join(ROOT, "tests", "fixtures_st_map_tj109.png"))
+    tower, nodes = t._scan_nodes(im, t._ocr(im))
+    assert tower == "铁匠塔", tower
+    st_map = {n["floor"]: n["state"] for n in nodes}
+    assert st_map.get(109) == "open", "铁匠塔109层（3暗星）应可重打：%r" % st_map
+    assert st_map.get(100) == "full", "铁匠塔100层应已满三星"
+    assert st_map.get(122) == "locked" and st_map.get(129) == "locked", st_map
+
+
+def test_map_scroll_retries_when_swipe_has_no_effect():
+    """★ 双实例负载下偶发一次 swipe 未生效：必须补滑，不能当作到底/到顶。"""
+    t = StarTowerTask()
+    a = img(os.path.join(ROOT, "tests", "fixtures_st_map_tj109.png"))
+    b = img(os.path.join(ROOT, "tests", "fixtures_st_map_tj.jpg"))
+    t._classify = lambda im, its=None: "map"
+
+    class Dev:
+        def __init__(self, frames):
+            self.frames = list(frames)
+            self.swipes = 0
+
+        def cap(self):
+            return self.frames.pop(0) if self.frames else a
+
+        def sleep(self, s):
+            pass
+
+        def swipe(self, *args, **kwargs):
+            self.swipes += 1
+
+    d = Dev([a, a, b])   # 第一次滑动没动，补滑一次才动
+    out = t._map_scroll(d, print, "up", "测试补滑")
+    assert d.swipes == 2 and t._last_scroll_moved is True, (d.swipes, t._last_scroll_moved)
+    assert out is b
+
+    d2 = Dev([a, a, a, a])
+    out2 = t._map_scroll(d2, print, "up", "测试真到底", retries=2)
+    assert d2.swipes == 2 and t._last_scroll_moved is False and out2 is a
+
+
+def test_scan_tower_not_stopped_by_single_stalled_swipe():
+    """单次滑动失效时 _scan_tower 必须继续扫完，不能漏掉低层未满三星关卡。"""
+    t = StarTowerTask()
+    a = img(os.path.join(ROOT, "tests", "fixtures_st_map_tj109.png"))
+    b = img(os.path.join(ROOT, "tests", "fixtures_st_map_tj.jpg"))
+    t._classify = lambda im, its=None: "map"
+    # 下滑序列：第1次失效(stall)，不提前 break；下一屏就能扫到 109
+    up_seq = [(b, True), (b, False), (b, False)]
+    down_seq = [(a, False), (b, True), (a, True)]
+    calls = []
+
+    def fake_scroll(dev, log, direction, why="地图滑动", **kw):
+        calls.append(direction)
+        fr, moved = (up_seq if direction == "up" else down_seq).pop(0)
+        t._last_scroll_moved = moved
+        return fr
+
+    t._map_scroll = fake_scroll
+    t._scan_nodes = lambda im, its=None: (
+        "铁匠塔", [{"floor": 109, "cx": 0.44, "cy": 0.5, "tower": "铁匠塔",
+                    "state": "open", "gold": 0, "dark": 3}]) if im is a else (
+        "铁匠塔", [{"floor": 12, "cx": 0.3, "cy": 0.5, "tower": "铁匠塔",
+                    "state": "full", "gold": 3, "dark": 0}])
+    logs = []
+    info = t._scan_tower(type("D", (), {"cap": lambda self: b, "sleep": lambda self, s: None})(),
+                         logs.append)
+    assert info["cand"] and info["cand"]["floor"] == 109, (info, logs)
+    assert calls.count("down") >= 1, calls
+
+
+def test_star_tower_priority_and_fail_collection(tmp_path=None):
+    """★ 2026-12-23 用户：未全塔到200优先没打过的新关；全到200补两星；收集失败关卡。"""
+    import tempfile
+    import app.tasks.star_tower as st
+    t = StarTowerTask()
+    # 优先级档位
+    assert t._cand_class({"gold": 0}, False) == 0
+    assert t._cand_class({"gold": 2}, False) == 1
+    assert t._cand_class({"gold": 1}, False) == 2
+    assert t._cand_class({"gold": 2}, True) == 0
+    assert t._cand_class({"gold": 1}, True) == 1
+    assert t._cand_class({"gold": 0}, True) == 2
+    # 四塔全到200 判定
+    assert t._all_towers_at_200() is False
+    t._state["200"] = {k: "open" for k in st.LINEUP}
+    assert t._all_towers_at_200() is True
+    t._state["200"] = {k: "open" for k in st.LINEUP}
+    t._state["200"]["铁匠塔"] = "locked"
+    assert t._all_towers_at_200() is False
+
+    # 未到200：铁匠塔58(2星) 与 109(0星新关) 同屏 → 选 109
+    t._state["200"] = {}
+    a = img(os.path.join(ROOT, "tests", "fixtures_st_map_tj109.png"))
+    cands = [{"floor": 58, "gold": 2, "dark": 1, "state": "open", "cx": 0.5, "cy": 0.5, "tower": "铁匠塔"},
+             {"floor": 109, "gold": 0, "dark": 3, "state": "open", "cx": 0.44, "cy": 0.62, "tower": "铁匠塔"}]
+    t._map_scroll = lambda *a, **k: None
+    t._scan_tower = lambda dev, log: {
+        "tower": "铁匠塔",
+        "cand": min(cands, key=lambda x: (t._cand_class(x, t._all_towers_at_200()), x["floor"])),
+        "all_cands": cands, "nodes": {}, "floor200": None, "at_top": False}
+    t._tap_next_tower = lambda *a, **k: False
+    c, tower, _ = t._pick_target(type("D", (), {"cap": lambda self: a})(), print)
+    assert c["floor"] == 109, c
+
+    # 全到200：优先补两星（58层的 2星 > 109层的 0星）
+    t._state["200"] = {k: "open" for k in st.LINEUP}
+    c, tower, _ = t._pick_target(type("D", (), {"cap": lambda self: a})(), print)
+    assert c["floor"] == 58, c
+
+    # 失败关卡收集（写 data/star_tower_state.json 同结构，隔离到临时目录）
+    with tempfile.TemporaryDirectory() as tmp:
+        t._state_path = os.path.join(tmp, "star_tower_state.json")
+        t._state = {"failed": {}, "200": {}}
+        logs = []
+        t._record_fail({"tower": "月遮塔", "floor": 131}, "战斗失败", logs.append)
+        t._fail_recorded = False
+        t._record_fail({"tower": "月遮塔", "floor": 131}, "战斗失败", logs.append)
+        import json
+        data = json.load(open(t._state_path, encoding="utf-8"))
+        assert data["failed"]["月遮塔"]["131"]["count"] == 2, data
+        assert len(logs) == 2 and "收集失败关卡" in logs[0], logs
+
 
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
