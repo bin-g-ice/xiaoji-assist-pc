@@ -230,3 +230,12 @@
 - 勾选配置：PC `settings.DEFAULTS` 新增 `anniv_balloon/anniv_dice/anniv_museum = True`，`main_window._show_task_desc` 加三项 QCheckBox；APK `lib/配置.js` 新增 `getAnnivOn/setAnnivOn`，`主.js` 加 `cfgAnniv` 点击勾选行。两端 `config.TASK_ORDER` / `主.js TASKS` 末尾登记 `anniversary`，老配置首次加载自动补上。
 - 安全闸：所有点击前先 `_classify` 识别界面，只点白名单界面上的已确认按钮；右上角货币栏禁点，认不出只观察/存现场图停手。
 - 回归：`tests/test_anniversary.py` 5 项 + 16 张实机夹具 `tests/fixtures_anniv/`，16/16 界面分类通过、模板与按钮位置全通过；全套 16 个测试脚本 rc=0。
+
+### 22. 问题收集：步骤不一致现场（截图 + 上下文日志）2026-12-24，v1.5.50
+- 用户：失败截图看不出什么，其他活动跟给定步骤不一致的地方（星星塔失败、星星塔找不到塔等）都要收集，后续分析再改脚本。
+- 新增 `app/core/issues.py`：记录写 `调试/问题收集/<日期>.jsonl`（程序分析）+ `<日期>.md`（人看），每条含 时间/实例/任务/类型/说明/extra/截图路径/最近 40 行日志；同实例+类型+说明 60 秒去重。
+- `Device`：`task_label`（runner 进任务写入）+ `_log_tail` 环形缓冲；`note_issue(kind, detail, extra, tag, img)`；`_shot_unrecognized` 命中的同时进问题收集。
+- runner：任务抛异常记「任务运行异常」（带 traceback），任务未完成记「任务未完成」；进入/结束任务清 `task_label`。
+- 星塔显式收集：`_record_fail` →「星塔失败关卡」（塔/层/原因/次数/星数）；`_pick_target` 塔名认不出→「星塔找不到塔」、切塔失败→「星塔切塔失败/找不到下一个塔」、四塔无候选→「星塔找不到可打关卡」；`run` 两处没到地图→「星塔找不到塔/地图」。
+- APK 同步：新增 `lib/问题收集.js`，`主.js` 日志 feed + autoSnap 进收集；`功能/共鸣星星塔.js` 失败关卡/找不到地图/塔名认不出/切塔失败/开战未成功/结算未完成全进收集。
+- 回归：新增 `tests/test_issue_collect.py`（note_issue 上下文+去重、日志兜底、星塔失败入库、找塔分支存在性），全套 17 个测试脚本 rc=0。

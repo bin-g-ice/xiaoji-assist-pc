@@ -305,7 +305,7 @@ class StarTowerTask(Task):
         m = self._state.get("200") or {}
         return all(m.get(tk) in ("open", "full") for tk in LINEUP)
 
-    def _record_fail(self, c, why, log):
+    def _record_fail(self, c, why, log, dev=None):
         """把失败关卡 (塔,层) 累计写入 data/star_tower_state.json。"""
         if self._fail_recorded:
             return
@@ -327,6 +327,16 @@ class StarTowerTask(Task):
         self._save_state()
         self._fail_recorded = True
         log("收集失败关卡：%s第%d层（%s，累计 %d 次）" % (tk, fl, why or "战斗失败", e["count"]))
+        # ★ 2026-12-24 用户：星塔失败这类「步骤与预期不一致」要连上下文一起收集
+        if dev is not None:
+            try:
+                dev.note_issue(
+                    "星塔失败关卡", "%s第%d层 %s（累计 %d 次）" % (tk, fl, why or "战斗失败", e["count"]),
+                    extra={"tower": tk, "floor": fl, "why": str(why or ""), "count": e["count"],
+                           "gold": int(c.get("gold") or 0), "dark": int(c.get("dark") or 0)},
+                    tag="星塔失败-%s-%d" % (tk, fl))
+            except Exception:
+                pass
 
     @staticmethod
     def _cand_class(c, all_200):
@@ -1116,6 +1126,16 @@ class StarTowerTask(Task):
             info = self._scan_tower(dev, log)
             tower = info.get("tower") or ""
             tk = self._tower_key(tower)
+            if not tk:
+                # ★ 2026-12-24：地图上一个塔名都认不出 → 收集现场（带节点数/日志上下文）
+                try:
+                    dev.note_issue(
+                        "星塔找不到塔", "地图扫描认不出当前塔名（%s）" % (tower or "空"),
+                        extra={"nodes": len(info.get("nodes") or {}),
+                               "cand": bool(info.get("cand"))},
+                        tag="星塔找不到塔")
+                except Exception:
+                    pass
             if tk:
                 self._update_200_state(tower, info.get("floor200"))
             if tk == "月遮塔":
@@ -1144,6 +1164,12 @@ class StarTowerTask(Task):
                     log("地图 %s：本塔已满星/无未满关卡，200层已开放（候选刷200）" % (tower or "?"))
             if not self._tap_next_tower(dev, log, tower):
                 log("切塔失败 → 停止继续切换")
+                try:
+                    dev.note_issue("星塔切塔失败/找不到下一个塔",
+                                   "右侧切塔箭头点击失败（当前塔 %s）" % (tower or "?"),
+                                   extra={"tower": tower or ""}, tag="星塔切塔失败")
+                except Exception:
+                    pass
                 break
             dev.sleep(1.2)
         if best:
@@ -1169,6 +1195,12 @@ class StarTowerTask(Task):
             log("地图 %s：没有未满三星关卡，已通关到200层 → 重复刷第200层" % (tower or "?"))
             return c, tower, info
         log("四个塔都扫完：没有可重打的未满三星关卡，200层也未开放")
+        try:
+            dev.note_issue("星塔找不到可打关卡",
+                           "四塔扫完没有未满三星关卡，200层也未开放",
+                           extra={"all_200": bool(all_200)}, tag="星塔找不到可打关卡")
+        except Exception:
+            pass
         return None, "", {}
 
     def _choose_tower(self, dev, img, its, log):
@@ -1947,7 +1979,7 @@ class StarTowerTask(Task):
                 # ★ 2026-12-23 用户：收集失败的关卡（结算页中央「失败」横幅）
                 s = "".join(str(it.get("text") or "") for it in (its or []))
                 if "失败" in s or "战败" in s:
-                    self._record_fail(self._current, "战斗失败", log)
+                    self._record_fail(self._current, "战斗失败", log, dev=dev)
                 leave = self._find_leave(its)
                 if not leave:
                     unknown += 1
@@ -2245,6 +2277,11 @@ class StarTowerTask(Task):
             if self.completed_today is True:
                 return True
             log("没有到达共鸣星星塔关卡地图 → 本轮停手")
+            try:
+                dev.note_issue("星塔找不到塔/地图", "没有到达共鸣星星塔关卡地图",
+                               tag="星塔找不到地图")
+            except Exception:
+                pass
             return False
 
         # 读票（塔详情页 / 地图顶部都有）
@@ -2266,6 +2303,13 @@ class StarTowerTask(Task):
                 if self.completed_today is True:
                     return True
                 log("第 %d 轮开始时没有到达关卡地图 → 停手" % (rnd + 1))
+                try:
+                    dev.note_issue("星塔找不到塔/地图",
+                                   "第 %d 轮开始时没有到达关卡地图" % (rnd + 1),
+                                   extra={"round": rnd + 1, "done": done},
+                                   tag="星塔找不到地图")
+                except Exception:
+                    pass
                 return False
             tk = self._read_tickets(img)
             if tk == 0:
@@ -2310,7 +2354,7 @@ class StarTowerTask(Task):
                 self.completed_today = True
                 break
             if res != "started":
-                self._record_fail(c, "开战未成功:" + str(res), log)
+                self._record_fail(c, "开战未成功:" + str(res), log, dev=dev)
                 log("星塔 %s第%d层 开战未成功 → 停手（不标记完成，稍后重试）"
                     % (c["tower"], c["floor"]))
                 return False
@@ -2321,7 +2365,7 @@ class StarTowerTask(Task):
                 self.completed_today = True
                 break
             if st != "left":
-                self._record_fail(c, "结算未完成:" + str(st), log)
+                self._record_fail(c, "结算未完成:" + str(st), log, dev=dev)
                 log("星塔 %s第%d层 等结算未完成（%s）→ 停手（不标记完成，稍后重试）"
                     % (c["tower"], c["floor"], st))
                 return False

@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """设备上下文：截图缓存 / 点击（带轻量证据门禁）/ 失败截图 / 日志。"""
+import collections
 import hashlib
 import os
 import re
@@ -10,7 +11,7 @@ import time
 import cv2
 import numpy as np
 
-from . import mumusdk
+from . import issues, mumusdk
 from .adb import Adb, GAME_PKG
 from .paths import BASE_DIR, DATA_DIR, FAILS_DIR, STEP_DIR
 from .vision import imwrite_unicode
@@ -65,9 +66,15 @@ class Device:
         self._step_day = ""
         self._step_count = 0
         self._step_clean_day = ""
+        self.task_label = ""          # 当前任务名（runner 进任务前写入，问题收集用）
+        self._log_tail = collections.deque(maxlen=40)   # 最近日志，问题记录当上下文
 
     # ---------------- 日志 ----------------
     def log(self, msg):
+        try:
+            self._log_tail.append(str(msg))
+        except Exception:
+            pass
         if self.logger:
             try:
                 self.logger(msg)
@@ -78,6 +85,22 @@ class Device:
         except Exception:
             pass
 
+    def note_issue(self, kind, detail="", extra=None, tag=None, img=None):
+        """★ 2026-12-24 用户：收集「与步骤不一致」的现场，不只截图，还要带上下文。
+
+        截图走 save_fail_shot（5 分钟同 tag / 同画面去重），再写一条结构化记录到
+        调试/问题收集/<日期>.jsonl + .md（含任务名、说明、extra 与最近 40 行日志）。
+        同一实例+类型+说明 60 秒内只记一次，反复重试不会刷屏。
+        """
+        shot = None
+        try:
+            shot = self.save_fail_shot(tag or ("问题-" + kind), img=img)
+        except Exception:
+            shot = None
+        return issues.record(
+            kind, detail, task=self.task_label, serial=self.serial,
+            shot=shot or "", extra=extra, logs=list(self._log_tail))
+
     def _shot_unrecognized(self, msg):
         """★ 2026-12-08 用户：所有「认不出界面」的分支都必须留失败截图。
 
@@ -85,6 +108,7 @@ class Device:
         都会自动存一张现场截图，不用逐个分支去加 save_fail_shot，
         以后新写的分支只要日志这么说也自动有图。
         同一句（数字归一后）5 分钟内只存一张，避免刷屏。
+        ★ 2026-12-24：命中的同时进「问题收集」，带上上下文日志供事后分析。
         """
         if not msg:
             return
@@ -98,7 +122,14 @@ class Device:
             return
         key = re.sub(r"\d+", "#", head).replace("/", "_").replace("\\", "_")
         key = key.strip().replace(" ", "")[:16]
-        self.save_fail_shot("认不出界面-%s" % key)
+        tag = "认不出界面-%s" % key
+        shot = self.save_fail_shot(tag)
+        try:
+            issues.record("认不出/找不到", head, task=self.task_label,
+                          serial=self.serial, shot=shot or "",
+                          logs=list(self._log_tail))
+        except Exception:
+            pass
 
     def set_serial(self, serial):
         """只换连接目标端口（逻辑账号/日志目录不变）。"""

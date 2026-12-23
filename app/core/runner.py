@@ -741,6 +741,7 @@ class InstanceRunner:
                     if self._stop.is_set():
                         break
                 self.current_task = task.label
+                self.dev.task_label = task.label
                 self.status = "运行中：" + task.label
                 self.log("---- 任务：%s ----" % task.label)
                 self.dev.save_step_shot("task_%s_start" % task.key)
@@ -754,8 +755,16 @@ class InstanceRunner:
                 try:
                     ok = bool(task.run(self.dev))
                 except Exception:
-                    self.log("[%s] 异常：%s" % (task.label, traceback.format_exc().strip().splitlines()[-1]))
+                    tb = traceback.format_exc().strip()
+                    self.log("[%s] 异常：%s" % (task.label, tb.splitlines()[-1]))
                     traceback.print_exc()
+                    # ★ 2026-12-24：任务抛异常 = 步骤肯定和预期不一致，进问题收集（带堆栈）
+                    try:
+                        self.dev.note_issue("任务运行异常", tb.splitlines()[-1],
+                                            extra={"task": task.key, "traceback": tb[-1500:]},
+                                            tag="task_%s_exc" % task.key)
+                    except Exception:
+                        pass
                     ok = False
                 # ★ 2026-12-23：任务跑到一半设备掉线（截图/点击全失败）→ 不算任务失败，
                 #   恢复设备后重跑本任务一次（悬赏/竞技场等会从当前界面继续）。
@@ -826,7 +835,15 @@ class InstanceRunner:
                             self._retry_at.pop(task.key, None)
                             self.log("[%s] 已连续失败 %d 次 → 回到正常轮询间隔" % (task.label, n - 1))
                     self.dev.save_fail_shot("task_" + task.key)
+                    # ★ 2026-12-24：任务未完成也进问题收集（截图+上下文日志，方便事后对照步骤改）
+                    try:
+                        self.dev.note_issue("任务未完成", task.label + " 未完成",
+                                            extra={"task": task.key, "took": round(took, 1)},
+                                            tag="task_" + task.key)
+                    except Exception:
+                        pass
                 clock.mark(task.key)
+                self.dev.task_label = ""
                 self.dev.save_step_shot("task_%s_end" % task.key)
                 # 任务之间统一回主界面（好友/商店等全屏面板不关会拖垮后续任务）
                 try:
