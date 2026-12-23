@@ -768,8 +768,10 @@ class InstanceRunner:
                             self.log("[%s] 重跑异常：%s"
                                      % (task.label, traceback.format_exc().strip().splitlines()[-1]))
                             ok = False
-                        took = time.time() - t0
                         self.log("[%s] 恢复后重跑用时 %.1fs" % (task.label, time.time() - t1))
+                # ★ 无条件计算本任务总耗时（含可能的恢复/重跑），绝不能只在重试分支里赋值，
+                #   否则普通任务走完会在下面的日志里抛 UnboundLocalError: took，把主循环打挂。
+                took = time.time() - t0
                 if ok:
                     self.stats["ok"] += 1
                     self.log("[%s] 完成，用时 %.1fs" % (task.label, took))

@@ -10,8 +10,11 @@
 
 直接 `python tests/test_opt_20261223.py` 运行。
 """
+import ast
+import inspect
 import os
 import sys
+import textwrap
 
 import cv2
 import numpy as np
@@ -100,6 +103,36 @@ def test_bounty_budget_defaults():
     assert int(settings.DEFAULTS.get("bounty_max_fights")) == 6
     assert int(settings.DEFAULTS.get("bounty_max_minutes")) == 7
 
+
+
+def test_loop_body_took_always_assigned():
+    """回归：_loop_body 里 took 必须在 run_order 循环体顶层无条件赋值。
+
+    2026-12-23 21:00：v1.5.46 的恢复重跑改动把 took 只写在重试分支里，
+    普通任务跑完就在 `log("[%s] 完成，用时 %.1fs" % (..., took))` 抛
+    UnboundLocalError，主循环直接退出，挂一天全停。
+    """
+    tree = ast.parse(textwrap.dedent(inspect.getsource(Runner._loop_body)))
+    loop = None
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.For) and isinstance(node.iter, ast.Name)
+                and node.iter.id == "run_order"):
+            loop = node
+            break
+    assert loop is not None, "找不到 for task in run_order"
+    body = loop.body
+    # 顶层（非 if/try 内部）必须有一句 took 赋值，且早于任何一次读取
+    def is_uncond_store(st):
+        return (isinstance(st, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == "took"
+                        for t in st.targets))
+    def first_load(st):
+        return any(isinstance(n, ast.Name) and n.id == "took"
+                   and isinstance(n.ctx, ast.Load) for n in ast.walk(st))
+    store_i = next((i for i, st in enumerate(body) if is_uncond_store(st)), None)
+    load_i = next((i for i, st in enumerate(body) if first_load(st)), None)
+    assert store_i is not None and load_i is not None and store_i < load_i, (
+        "took 未在循环体顶层无条件赋值：store=%s load=%s" % (store_i, load_i))
 
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]

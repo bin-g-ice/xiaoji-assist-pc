@@ -201,3 +201,9 @@
 - **商店空屏**：道具页/贝艺廊连续 2 屏 0 新货即停（16416 道具页第 4/5/6 屏白扫）。
 - **杂项**：悬赏「今日不再显示」先判已勾 + 偏移补到 5 个；研究室自动选择后空队列存 `lab_auto_empty` 图。
 - 回归：新增 `tests/test_opt_20261223.py`（5 项：区域地图实机图 003004、悬赏胜利横幅 003301、Device 失败计数/退避/恢复、runner `_device_lost`、预算默认值）+ 夹具 `tests/fixtures_opt/`；全部 15 个测试脚本 rc=0。
+
+### 19. 修 v1.5.46 主循环 UnboundLocalError: took（2026-12-23 晚，v1.5.47）
+- 现象：打包 v1.5.46 挂机后，跑完第一个任务就报「主循环异常退出：UnboundLocalError: cannot access local variable 'took' where it is not associated with a value」，进程心跳还在但任务全部停掉，日志从 02:58 起反复出现，挂一天没跑到任何任务。
+- 根因：第 18 节给 runner 加「设备掉线恢复后重跑本任务」时，把原本无条件的 `took = time.time() - t0` 放进了 `if self._recover_device():` 分支（后面整理时又删掉了兜底行），导致不发生掉线重跑的普通任务走完就在 `log("[%s] 完成，用时 %.1fs" % (..., took))` 抛 UnboundLocalError，直接跳出 `_loop_body`。
+- 修复：`app/core/runner.py::_loop_body` 在任务执行/重跑块之后**无条件**计算 `took = time.time() - t0`；新增 `tests/test_opt_20261223.py::test_loop_body_took_always_assigned`，用 AST 锁死「`run_order` 循环体顶层必须先赋值再读取 took」。
+- 回归：6/6 通过；全套 15 个测试脚本 rc=0。重新打包 v1.5.47 → 本地覆盖更新 → GitHub Release + CDN@v1.5.47（增量基线 v1.5.46）。
