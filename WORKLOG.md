@@ -324,3 +324,22 @@
 - 验证（1920×1080 实机图）：entry 1.000（013901 与 015922 两个不同角标号主界面）、balloon 1.000（013908）、dice 1.000（013923/013908）与 0.923（014212，彩纸遮挡右下角，旧模板仅 0.803 不达阈值 0.86）、museum 1.000（3 张 hub）、skip 1.000（014328）；负样本最高：dice 0.571 / museum 低分 / balloon 无假命中；`tests/test_anniversary.py` 5/5 PASS（含 hub_cd 不误命中）。
 - 模板坐标中心变化（均由匹配中心直接点击）：entry (0.866,0.775)、balloon (0.503,0.312)、dice (0.178,0.339)、museum (0.752,0.386)、skip (0.937,0.069)，均落在目标图标可点区域内；`anniversary.py` 的 BOX/THR 无须改动。
 - 发版收尾：新模板已重新打入 `dist_v1.5.52`（build_exe.py RC=0）并重新上传 Release（`xiaoji_v1.5.52_win64.zip` 精简包 15.89MB + `delta_v1.5.52_from_v1.5.51.zip` 0.66MB + `manifest_v1.5.52.json` + `patch_v1.5.52_from_v1.5.51_exe.bsdiff` 1.99MB）；CDN 走 `cdn_api_push.py --tag v1.5.52` 成功（401/201，TAG be54a0d2）。本地已覆盖 `D:/小鸡辅助`（旧版 PID 7964 占用 `_internal/libcrypto-3.dll` 导致 robocopy 重试卡住，taskkill 后 `/R:1 /W:1` 复制完成）并启动新版 PID 31196（app.log `启动 PID=31196 frozen=True`）。
+
+### 29. UI 布局再调整（全局控制回中列 / 任务清单按轮询排序 / 任务页上下排布 / 激活页填充）（2026-12-24 08:00，v1.5.53）
+- 用户反馈：
+  - 「全局控制放在中间就是单项功能下面，不是最左边」→ 账号页全局控制卡从左列移到**中列单项功能卡下方**，由横向两栏改为纵向（标题+全部开始+暂停/全部停止+三个开关），适配 254px 中列宽度；左列只留实时画面(10)+运行日志(5)。
+  - 「任务配置右边的排序按轮询时间最接近要做的任务的排最上面」→ `_refresh_task_progress` 对账号页 `mini_task_rows` 动态重排（仅顺序变化时 remove/insert，避免抖动）：进行中(-1) → 待运行 due<=0(0) → 倒计时升序(1) → 今日已完成(2) → 未勾选(3)，同档按 TASK_ORDER 稳定排序。
+  - 「任务的详细配置跟物品库把剩下的位置全填满……物品库在下面，详细配置在上面，不要左右排布」→ 任务页由三列改两列：左列任务配置(stretch 4)；右列上下排布：上「专属设置 + 今日完成情况」卡(stretch 5，`form_scroll` 去掉 maxHeight 改 Expanding、今日明细最小高 72)，下「物品库」卡(stretch 5，`lib_box` 去掉 maxHeight 210 改 Expanding)，底部单项功能压缩为一行入口条。
+  - 「激活页面的空白区域也太多了吧，太空太生硬了」→ 重写 `_build_license_page`：左侧授权状态大卡（当前授权主视觉 + 进度条）+ 2×2 概览磁贴（授权模式/到期时间/设备码）+「试用版包含」8 项功能清单（行等比铺开填满）；右侧「卡密激活」+「激活步骤」三步卡片（等比拉伸）+「授权说明」2×2 磁贴。`_render_license` / 初始化同步把 `lb_lic_end`、`lb_lic_dev` 改为纯值（不再带「到期时间：/设备码：」前缀，磁贴标题单独显示）。
+- 验证：`py_compile` 通过；离屏 `MainWindow` 1366×800 截图确认账号/任务/激活三页无大片空白、布局正确。
+- 发版：`app/version.py` 1.5.52→1.5.53；`dist_v1.5.53` 打包 RC=0；本地覆盖并启动 PID 34004；Release v1.5.53（`xiaoji_v1.5.53_win64.zip` 精简包 15.84MB + delta 0.61MB + manifest + patch 1.88MB）上传成功，CDN `bin-g-ice/xiaoji-cdn@v1.5.53` 同步成功；桌面安装器重建覆盖。
+
+### 30. 账号中列拉长填满 + 任务页右侧两个可收缩窗口（详细配置 1/3 : 物品库 2/3）（2026-12-24 08:15，v1.5.54 / v1.5.55）
+- 用户反馈：
+  - 「中间的账号、单项功能、全局控制下面还是有空白部分，可以拉长账号然后填满」→ 账号页中列 `acc_card` 改为 `setSizePolicy(Expanding, Expanding)` 并 `mid.addWidget(acc_card, 1)`，去掉 `acc_scroll.setMaximumHeight(260)` 与 `mid.addStretch(1)`；账号卡自动撑满中列剩余高度，与左右列底部对齐（v1.5.54）。
+  - 「详细配置的窗口小一点、物品库大一点，物品库看不全图标……改成可以收缩的两个窗口，全展开详细配置占 1/3、物品库占 2/3，收缩起来占一小条」→ 任务页右列重构（v1.5.55）：
+    - 卡片头常驻：`btn_detail_toggle`（收起 ▾ / 展开 ▸）与 `btn_lib_toggle`；正文分别装在 `detail_scroll`（QScrollArea 包 detail_body）与 `lib_body`，收起只 `setVisible(False)` → 仅剩约 46~48px 标题条。
+    - 详细配置正文改外层滚动（`detail_scroll` 内放说明/当前账号/`task_form`/保存提示/今日完成），不再用固定高度 `form_scroll`，面板 minimumSizeHint 降到 ~96px，才能被压到 1/3。
+    - `_toggle_task_section(which)` + `_apply_task_section_stretch()`：列内顺序 = 详细配置(0)/物品库(1)/单项入口(2)/stretch(3)；都展开时 stretch=1:2（实测 216:432px @1366×800），只展开其一则占满，都收起只剩两条标题条；收起时卡片纵向策略改 `Maximum`。
+- 验证：`py_compile` 通过；离屏 1366×800 截图核对：都展开（1:2）、收起详细配置（物品库 600px 拉满）、收起物品库（详细配置 602px）、都收起（两条标题条）均正常；中列账号卡拉长后底部对齐。
+- 发版：v1.5.54（账号拉长）与 v1.5.55（可收缩窗口）均已 build、上传 Release（各自精简包 + 相对上一版 delta/manifest/patch）、CDN `xiaoji-cdn@v1.5.54 / v1.5.55` 同步成功、本地覆盖并启动新版。

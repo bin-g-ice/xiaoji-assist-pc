@@ -1332,15 +1332,13 @@ class MainWindow(QMainWindow):
 
         left.addWidget(prev_card, 10)
 
-        # 全局控制卡片（左列，实时画面下方；横向两栏：左按钮 / 右开关）
+        # 全局控制卡片（中列，单项功能下方；纵向排布适配中列窄宽度）
         ctrl = QFrame()
         ctrl.setObjectName("panel")
-        cl = QHBoxLayout(ctrl)
-        cl.setContentsMargins(16, 10, 16, 10)
-        cl.setSpacing(18)
+        cv = QVBoxLayout(ctrl)
+        cv.setContentsMargins(14, 10, 14, 10)
+        cv.setSpacing(7)
 
-        cb = QVBoxLayout()
-        cb.setSpacing(6)
         ch = QHBoxLayout()
         ct = QLabel("全局控制")
         ct.setObjectName("cardtitle")
@@ -1349,14 +1347,14 @@ class MainWindow(QMainWindow):
         cs = QLabel("一键启停")
         cs.setObjectName("sub")
         ch.addWidget(cs)
-        cb.addLayout(ch)
+        cv.addLayout(ch)
         self.btn_run = QPushButton("▶  全部开始")
         self.btn_run.setToolTip(
             "一键全部开始：挨个启动已添加的模拟器实例 → 连接 → 开始任务（没连上的跳过）")
         self.btn_run.setObjectName("primary")
         self.btn_run.setCursor(Qt.PointingHandCursor)
         self.btn_run.clicked.connect(self._start_all_auto)
-        cb.addWidget(self.btn_run)
+        cv.addWidget(self.btn_run)
         brow = QHBoxLayout()
         brow.setSpacing(8)
         self.btn_pause = QPushButton("Ⅱ  暂停")
@@ -1366,8 +1364,7 @@ class MainWindow(QMainWindow):
         self.btn_stop = QPushButton("■  全部停止")
         self.btn_stop.clicked.connect(lambda: self._stop_all())
         brow.addWidget(self.btn_stop, 1)
-        cb.addLayout(brow)
-        cl.addLayout(cb, 1)
+        cv.addLayout(brow)
 
         self.sw_ghost = ToggleSwitch()
         self.sw_ghost.setChecked(bool(settings.get("ghost_window", True)))
@@ -1397,8 +1394,7 @@ class MainWindow(QMainWindow):
             sr2.addStretch(1)
             sr2.addWidget(sw)
             cr.addLayout(sr2)
-        cl.addLayout(cr, 1)
-        left.addWidget(ctrl, 0)
+        cv.addLayout(cr)
 
         log_card = QFrame()
         log_card.setObjectName("panel")
@@ -1430,6 +1426,7 @@ class MainWindow(QMainWindow):
 
         acc_card = QFrame()
         acc_card.setObjectName("panel")
+        acc_card.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         al = QVBoxLayout(acc_card)
         al.setContentsMargins(14, 12, 14, 12)
         al.setSpacing(8)
@@ -1453,7 +1450,6 @@ class MainWindow(QMainWindow):
         self.cards_lay.setContentsMargins(0, 2, 0, 2)
         self.cards_lay.setSpacing(6)
         self.cards_lay.addStretch(1)
-        self.acc_scroll.setMaximumHeight(260)
         self.acc_scroll.setWidget(holder)
         al.addWidget(self.acc_scroll, 1)
         btn_add = QPushButton("＋ 添加实例")
@@ -1461,7 +1457,7 @@ class MainWindow(QMainWindow):
         btn_add.setCursor(Qt.PointingHandCursor)
         btn_add.clicked.connect(self._add_instance)
         al.addWidget(btn_add, 0, Qt.AlignLeft)
-        mid.addWidget(acc_card, 0)
+        mid.addWidget(acc_card, 1)
 
         solo_box = QFrame()
         solo_box.setObjectName("panel")
@@ -1535,7 +1531,7 @@ class MainWindow(QMainWindow):
         sr.addWidget(btn_solo_stop)
         sv.addLayout(sr)
         mid.addWidget(solo_box, 0)
-        mid.addStretch(1)
+        mid.addWidget(ctrl, 0)
         lay.addWidget(midw)
 
         # ---------------- 右列：任务配置（拉长对齐整列）----------------
@@ -1720,47 +1716,62 @@ class MainWindow(QMainWindow):
         hint = QLabel("勾选后立即保存 · 点击任务行查看专属设置与今日明细")
         hint.setObjectName("sub")
         ll.addWidget(hint)
-        lay.addWidget(left, 3)
+        lay.addWidget(left, 4)
 
-        # ===== 中列：选中任务的专属设置（方案 A Bento 卡）=====
+        # ===== 右列（上下两个可收缩窗口）：详细配置默认占 1/3，物品库占 2/3；收起后只占一行标题条 =====
+        col = QVBoxLayout()
+        col.setSpacing(12)
+
+        # ---- 上：任务的详细配置（专属设置 + 今日完成明细）----
         mid = QFrame()
         mid.setObjectName("panel")
-        mid.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        mid.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         ml = QVBoxLayout(mid)
-        ml.setContentsMargins(16, 14, 16, 14)
+        ml.setContentsMargins(16, 12, 16, 12)
         ml.setSpacing(8)
         mh = QHBoxLayout()
         self.lb_task_title = QLabel("任务说明")
         self.lb_task_title.setObjectName("h1")
         mh.addWidget(self.lb_task_title)
-        mh.addStretch(1)
         tag = QLabel("专属设置")
         tag.setObjectName("chip")
         mh.addWidget(tag)
+        mh.addStretch(1)
+        self.btn_detail_toggle = QPushButton("收起 ▾")
+        self.btn_detail_toggle.setObjectName("mini")
+        self.btn_detail_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_detail_toggle.setToolTip("收起/展开任务详细配置")
+        self.btn_detail_toggle.clicked.connect(lambda: self._toggle_task_section("detail"))
+        mh.addWidget(self.btn_detail_toggle)
         ml.addLayout(mh)
+
+        self.detail_scroll = QScrollArea()
+        self.detail_scroll.setWidgetResizable(True)
+        self.detail_scroll.setFrameShape(QFrame.NoFrame)
+        self.detail_scroll.setMinimumHeight(40)
+        self.detail_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.detail_scroll.viewport().setStyleSheet("background: transparent;")
+        self.detail_body = QWidget()
+        self.detail_body.setStyleSheet("background: transparent;")
+        db = QVBoxLayout(self.detail_body)
+        db.setContentsMargins(0, 0, 0, 0)
+        db.setSpacing(6)
         self.lb_task_desc = QLabel("在左侧勾选要执行的任务。\n点击任务行查看并修改专属设置。")
         self.lb_task_desc.setWordWrap(True)
         self.lb_task_desc.setObjectName("sub")
-        ml.addWidget(self.lb_task_desc)
+        db.addWidget(self.lb_task_desc)
         self.lb_task_sel = QLabel("")
         self.lb_task_sel.setObjectName("sub")
-        ml.addWidget(self.lb_task_sel)
-        form_scroll = QScrollArea()
-        form_scroll.setWidgetResizable(True)
-        form_scroll.setFrameShape(QFrame.NoFrame)
-        form_scroll.setMaximumHeight(220)
-        form_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        form_scroll.viewport().setStyleSheet("background: transparent;")
+        db.addWidget(self.lb_task_sel)
         self.task_form = QWidget()
         self.task_form.setStyleSheet("background: transparent;")
         self.task_form_lay = QVBoxLayout(self.task_form)
-        self.task_form_lay.setContentsMargins(0, 6, 0, 0)
+        self.task_form_lay.setContentsMargins(0, 2, 0, 0)
         self.task_form_lay.setSpacing(8)
-        form_scroll.setWidget(self.task_form)
-        ml.addWidget(form_scroll, 0)
+        db.addWidget(self.task_form, 0)
         self.lb_task_saved = QLabel("")
         self.lb_task_saved.setStyleSheet("color:#6FE0A8; font-size:12px;")
-        ml.addWidget(self.lb_task_saved)
+        db.addWidget(self.lb_task_saved)
 
         # 选中任务的今日完成明细（小狗邮箱能直接看到「领了什么」）
         hist = QFrame()
@@ -1781,18 +1792,17 @@ class MainWindow(QMainWindow):
         self.lb_today_detail.setObjectName("sub")
         self.lb_today_detail.setWordWrap(True)
         self.lb_today_detail.setAlignment(Qt.AlignTop)
-        self.lb_today_detail.setMinimumHeight(56)
+        self.lb_today_detail.setMinimumHeight(40)
         hl.addWidget(self.lb_today_detail, 0)
-        ml.addWidget(hist, 0)
-        lay.addWidget(mid, 0, Qt.AlignTop)
+        db.addWidget(hist, 0)
+        db.addStretch(1)
+        self.detail_scroll.setWidget(self.detail_body)
+        ml.addWidget(self.detail_scroll, 1)
 
-        # ===== 右列：物品库 + 单项功能入口 =====
-        col = QVBoxLayout()
-        col.setSpacing(12)
-
-        # 物品库（采集/购买清单，右侧）
+        # ---- 下：物品库（采集/购买清单，默认占 2/3 高度，展开可看全图标）----
         lib = QFrame()
         lib.setObjectName("panel")
+        lib.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         lib_lay = QVBoxLayout(lib)
         lib_lay.setContentsMargins(14, 12, 14, 12)
         lib_lay.setSpacing(6)
@@ -1809,10 +1819,22 @@ class MainWindow(QMainWindow):
         btn_none.clicked.connect(lambda: self._set_all_shop(False))
         lib_top.addWidget(btn_all)
         lib_top.addWidget(btn_none)
+        self.btn_lib_toggle = QPushButton("收起 ▾")
+        self.btn_lib_toggle.setObjectName("mini")
+        self.btn_lib_toggle.setCursor(Qt.PointingHandCursor)
+        self.btn_lib_toggle.setToolTip("收起/展开物品库")
+        self.btn_lib_toggle.clicked.connect(lambda: self._toggle_task_section("lib"))
+        lib_top.addWidget(self.btn_lib_toggle)
         lib_lay.addLayout(lib_top)
+
+        self.lib_body = QWidget()
+        self.lib_body.setStyleSheet("background: transparent;")
+        lb2 = QVBoxLayout(self.lib_body)
+        lb2.setContentsMargins(0, 0, 0, 0)
+        lb2.setSpacing(6)
         lib_hint = QLabel("按商店分开勾选（没图标的物品不显示）")
         lib_hint.setObjectName("sub")
-        lib_lay.addWidget(lib_hint)
+        lb2.addWidget(lib_hint)
         # ★ 2026-12-07 用户要求：金币交换所要有勾选，让玩家自己决定买不买
         self.ck_coin_buy = QCheckBox("金币交换所：全部选择后购买（花金币）")
         self.ck_coin_buy.setChecked(bool(settings.get("coin_buy", True)))
@@ -1821,10 +1843,10 @@ class MainWindow(QMainWindow):
             "取消：连金币页都不切过去，一点金币都不花")
         self.ck_coin_buy.toggled.connect(
             lambda on: settings.set_value("coin_buy", bool(on)))
-        lib_lay.addWidget(self.ck_coin_buy)
+        lb2.addWidget(self.ck_coin_buy)
         self.lib_box = QToolBox()
-        self.lib_box.setMinimumHeight(120)
-        self.lib_box.setMaximumHeight(210)
+        self.lib_box.setMinimumHeight(150)
+        self.lib_box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.lib_box.setStyleSheet(
             "QToolBox { background: transparent; }"
             "QToolBox::tab { background: rgba(255,255,255,0.06); color: #F2F3F8;"
@@ -1836,52 +1858,115 @@ class MainWindow(QMainWindow):
         self.shop_groups = {}
         self.shop_group_current = "parrot_item"
         self._populate_item_lib()
-        lib_lay.addWidget(self.lib_box, 1)
+        lb2.addWidget(self.lib_box, 1)
         extra = QLineEdit(settings.get("extra_items", "") or "")
         extra.setPlaceholderText("追加物品（逗号分隔，可留空）")
         extra.setStyleSheet(
             "QLineEdit { color:#EAECF5; background:rgba(10,12,20,0.65);"
             "border:1px solid rgba(255,255,255,0.12); border-radius:7px; padding:4px 8px; }")
         extra.editingFinished.connect(lambda e=extra: self._save_extra_items(e.text()))
-        lib_lay.addWidget(extra)
-        col.addWidget(lib, 0)
+        lb2.addWidget(extra)
+        lib_lay.addWidget(self.lib_body, 1)
+
+        # 底部：单项功能紧凑入口条
         solo = QFrame()
         solo.setObjectName("card")
-        sl = QVBoxLayout(solo)
+        sl = QHBoxLayout(solo)
         sl.setContentsMargins(12, 8, 12, 8)
-        sl.setSpacing(4)
-        sh = QHBoxLayout()
+        sl.setSpacing(8)
         st = QLabel("单项功能")
         st.setStyleSheet("font-weight:bold; color:#F2F3F8; font-size:13px;")
-        sh.addWidget(st)
-        sh.addStretch(1)
+        sl.addWidget(st)
         ssub = QLabel("与日常任务互不干扰")
         ssub.setObjectName("sub")
-        sh.addWidget(ssub)
-        sl.addLayout(sh)
+        sl.addWidget(ssub)
+        sl.addStretch(1)
         btn_back = QPushButton("返回账号管理（使用单项功能）")
         btn_back.clicked.connect(lambda: (self.btn_nav_account.setChecked(True),
                                           self.stack.setCurrentIndex(0)))
         sl.addWidget(btn_back)
+
+        self._detail_collapsed = False
+        self._lib_collapsed = False
+        self.task_col = col
+        self.task_detail_card = mid
+        self.task_lib_card = lib
+        col.addWidget(mid, 1)
+        col.addWidget(lib, 2)
         col.addWidget(solo, 0)
-        col.addStretch(1)
-        lay.addLayout(col, 2)
+        col.addStretch(0)
+        lay.addLayout(col, 5)
+        self._apply_task_section_stretch()
         return page
+
+    def _toggle_task_section(self, which):
+        """任务页右侧两个窗口的收起/展开。"""
+        if which == "detail":
+            self._detail_collapsed = not getattr(self, "_detail_collapsed", False)
+            c = self._detail_collapsed
+            self.detail_scroll.setVisible(not c)
+            self.btn_detail_toggle.setText("展开 ▸" if c else "收起 ▾")
+        else:
+            self._lib_collapsed = not getattr(self, "_lib_collapsed", False)
+            c = self._lib_collapsed
+            self.lib_body.setVisible(not c)
+            self.btn_lib_toggle.setText("展开 ▸" if c else "收起 ▾")
+        self._apply_task_section_stretch()
+
+    def _apply_task_section_stretch(self):
+        """展开时 详细配置:物品库 = 1:2；只展开其一则占满；都收起则只剩两条标题条。"""
+        if not hasattr(self, "task_col"):
+            return
+        dc = bool(getattr(self, "_detail_collapsed", False))
+        lc = bool(getattr(self, "_lib_collapsed", False))
+        col = self.task_col
+        # 0=详细配置 1=物品库 2=单项入口 3=占位 stretch
+        col.setStretch(0, 0 if dc else 1)
+        col.setStretch(1, 0 if lc else (1 if dc else 2))
+        col.setStretch(2, 0)
+        col.setStretch(3, 1 if (dc and lc) else 0)
+        if hasattr(self, "task_detail_card"):
+            self.task_detail_card.setSizePolicy(
+                QSizePolicy.Expanding,
+                QSizePolicy.Maximum if dc else QSizePolicy.Expanding)
+        if hasattr(self, "task_lib_card"):
+            self.task_lib_card.setSizePolicy(
+                QSizePolicy.Expanding,
+                QSizePolicy.Maximum if lc else QSizePolicy.Expanding)
+        col.invalidate()
+
 
     # ---------------- 激活页 ----------------
     def _build_license_page(self):
-        """方案 A · 左大卡授权状态 + 右列卡密激活/授权说明。"""
+        """方案 A · 激活页（左：授权状态大卡 + 概览磁贴；右：卡密激活 + 激活步骤 + 授权说明）。"""
         page = QWidget()
         lay = QHBoxLayout(page)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(12)
 
-        # ===== 左大卡：授权状态 =====
+        def _tile(cap, value_label, min_h=58):
+            f = QFrame()
+            f.setObjectName("card")
+            f.setMinimumHeight(min_h)
+            f.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            v = QVBoxLayout(f)
+            v.setContentsMargins(12, 8, 12, 8)
+            v.setSpacing(3)
+            c = QLabel(cap)
+            c.setObjectName("sub")
+            v.addWidget(c)
+            value_label.setStyleSheet(
+                "font-size:13px; font-weight:bold; color:#EAECF5;")
+            value_label.setWordWrap(True)
+            v.addWidget(value_label)
+            return f
+
+        # ===== 左大卡：授权状态（主视觉 + 概览磁贴）=====
         card = QFrame()
         card.setObjectName("panel")
         cl = QVBoxLayout(card)
         cl.setContentsMargins(22, 18, 22, 18)
-        cl.setSpacing(8)
+        cl.setSpacing(12)
         top = QHBoxLayout()
         t = QLabel("授权状态")
         t.setObjectName("h1")
@@ -1891,60 +1976,108 @@ class MainWindow(QMainWindow):
         sync_hint.setObjectName("sub")
         top.addWidget(sync_hint)
         cl.addLayout(top)
-        cl.addStretch(1)
-        self.lb_lic_state = QLabel("正在查询授权…")
-        self.lb_lic_state.setStyleSheet("font-size:40px; font-weight:bold; color:#6FE0A8;")
-        cl.addWidget(self.lb_lic_state)
+
+        hero = QFrame()
+        hero.setObjectName("card")
+        hero.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        hl = QVBoxLayout(hero)
+        hl.setContentsMargins(20, 16, 20, 16)
+        hl.setSpacing(8)
+        htop = QHBoxLayout()
+        htag = QLabel("当前授权")
+        htag.setObjectName("chipdim")
+        htop.addWidget(htag)
+        htop.addStretch(1)
+        self.lb_lic_mode_tag = QLabel("PC 版 · 一机一码")
+        self.lb_lic_mode_tag.setObjectName("sub")
+        htop.addWidget(self.lb_lic_mode_tag)
+        hl.addLayout(htop)
+        self.lb_lic_state = QLabel("正在连接服务器…")
+        self.lb_lic_state.setStyleSheet(
+            "font-size:38px; font-weight:bold; color:#6FE0A8;")
+        hl.addWidget(self.lb_lic_state)
         self.lb_lic_left = QLabel("")
         self.lb_lic_left.setStyleSheet("font-size:15px; color:#D7DAE6;")
-        cl.addWidget(self.lb_lic_left)
+        hl.addWidget(self.lb_lic_left)
         self.lic_bar = QProgressBar()
         self.lic_bar.setRange(0, 100)
         self.lic_bar.setValue(8)
-        self.lic_bar.setFixedHeight(7)
+        self.lic_bar.setFixedHeight(8)
         self.lic_bar.setTextVisible(False)
         self.lic_bar.setStyleSheet(
             "QProgressBar { background:rgba(255,255,255,0.08); border-radius:4px; }"
             "QProgressBar::chunk { border-radius:4px;"
             " background: qlineargradient(x1:0,y1:0,x2:1,y2:0,"
             " stop:0 #5B8CFF, stop:0.6 #5FE3AE, stop:1 #6FE0A8); }")
-        cl.addWidget(self.lic_bar)
+        hl.addWidget(self.lic_bar)
         self.lb_lic_used = QLabel("")
         self.lb_lic_used.setObjectName("sub")
-        cl.addWidget(self.lb_lic_used)
-        cl.addSpacing(18)
-        sep = QFrame()
-        sep.setFrameShape(QFrame.HLine)
-        sep.setStyleSheet("color:rgba(255,255,255,0.08);")
-        cl.addWidget(sep)
-        self.lb_lic_end = QLabel("")
-        self.lb_lic_end.setObjectName("sub")
-        cl.addWidget(self.lb_lic_end)
-        self.lb_lic_dev = QLabel("设备码：—")
-        self.lb_lic_dev.setObjectName("sub")
+        hl.addWidget(self.lb_lic_used)
+        cl.addWidget(hero, 0)
+
+        self.lb_lic_mode = QLabel("PC 版试用 1 年")
+        self.lb_lic_end = QLabel("—")
+        self.lb_lic_dev = QLabel("—")
         self.lb_lic_dev.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        cl.addWidget(self.lb_lic_dev)
-        self.lb_lic_mode = QLabel("授权模式：PC 版试用 1 年")
-        self.lb_lic_mode.setObjectName("sub")
-        cl.addWidget(self.lb_lic_mode)
-        cl.addSpacing(10)
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        grid.addWidget(_tile("授权模式", self.lb_lic_mode), 0, 0)
+        grid.addWidget(_tile("到期时间", self.lb_lic_end), 0, 1)
+        grid.addWidget(_tile("设备码（一机一码）", self.lb_lic_dev), 1, 0, 1, 2)
+        cl.addLayout(grid)
+
+        # 试用版包含功能（随页面高度自适应铺开，避免大片空白）
+        rights = QFrame()
+        rights.setObjectName("card")
+        rights.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        rl = QVBoxLayout(rights)
+        rl.setContentsMargins(16, 12, 16, 12)
+        rl.setSpacing(8)
+        rh = QHBoxLayout()
+        rt = QLabel("试用版包含")
+        rt.setStyleSheet("font-weight:bold; color:#F2F3F8; font-size:13px;")
+        rh.addWidget(rt)
+        rh.addStretch(1)
+        rsub = QLabel("全部 PC 功能")
+        rsub.setObjectName("sub")
+        rh.addWidget(rsub)
+        rl.addLayout(rh)
+        rg = QGridLayout()
+        rg.setHorizontalSpacing(12)
+        rg.setVerticalSpacing(8)
+        feats = ("全部日常任务自动挂机", "多开实例统一管理", "实时画面预览与操控",
+                 "自动检查更新公告", "增量热更新不丢数据", "授权状态自动同步",
+                 "任务明细与轮询倒计时", "壁纸与深色主题自定义")
+        for i, ft in enumerate(feats):
+            fl = QLabel("✓  " + ft)
+            fl.setStyleSheet("color:#C6CCDE; font-size:12.5px;")
+            rg.addWidget(fl, i // 2, i % 2, Qt.AlignVCenter)
+        for rr_ in range(len(feats) // 2):
+            rg.setRowStretch(rr_, 1)
+        rl.addLayout(rg, 1)
+        cl.addWidget(rights, 1)
+
         row = QHBoxLayout()
+        row.setSpacing(10)
         self.btn_lic_refresh = QPushButton("刷新状态")
         self.btn_lic_refresh.setObjectName("mini")
         self.btn_lic_refresh.clicked.connect(lambda: self._refresh_license_async(True))
         row.addWidget(self.btn_lic_refresh)
+        tip = QLabel("状态仅保存在本机，定期自动同步")
+        tip.setObjectName("sub")
         row.addStretch(1)
+        row.addWidget(tip)
         cl.addLayout(row)
-        cl.addStretch(2)
         lay.addWidget(card, 1)
 
-        # ===== 右列：卡密激活 + 授权说明 =====
+        # ===== 右列：卡密激活 + 激活步骤 + 授权说明 =====
         right = QVBoxLayout()
         right.setSpacing(12)
+
         card2 = QFrame()
         card2.setObjectName("panel")
         c2 = QVBoxLayout(card2)
-        c2.setContentsMargins(18, 16, 18, 16)
+        c2.setContentsMargins(18, 14, 18, 14)
         c2.setSpacing(8)
         h2 = QHBoxLayout()
         t2 = QLabel("卡密激活")
@@ -1952,7 +2085,7 @@ class MainWindow(QMainWindow):
         h2.addWidget(t2)
         h2.addStretch(1)
         k1 = QLabel("一机一码")
-        k1.setObjectName("sub")
+        k1.setObjectName("chipdim")
         h2.addWidget(k1)
         c2.addLayout(h2)
         sub2 = QLabel("输入卡密后点击激活，时长由服务器验证")
@@ -1971,38 +2104,94 @@ class MainWindow(QMainWindow):
         c2.addWidget(self.btn_lic_activate)
         self.lb_lic_msg = QLabel("")
         self.lb_lic_msg.setWordWrap(True)
+        self.lb_lic_msg.setMinimumHeight(18)
         self.lb_lic_msg.setStyleSheet("font-size:13px; color:#D7DAE6;")
         c2.addWidget(self.lb_lic_msg)
         note = QLabel("激活码一机一码：在新设备激活后，旧设备上的同一卡密会自动失效。")
         note.setObjectName("sub")
         note.setWordWrap(True)
         c2.addWidget(note)
-        right.addWidget(card2)
+        right.addWidget(card2, 0)
+
+        steps = QFrame()
+        steps.setObjectName("panel")
+        steps.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        sl = QVBoxLayout(steps)
+        sl.setContentsMargins(18, 14, 18, 14)
+        sl.setSpacing(8)
+        sht = QHBoxLayout()
+        t_s = QLabel("激活步骤")
+        t_s.setStyleSheet("font-weight:bold; color:#F2F3F8; font-size:13px;")
+        sht.addWidget(t_s)
+        sht.addStretch(1)
+        ssub = QLabel("三步完成")
+        ssub.setObjectName("sub")
+        sht.addWidget(ssub)
+        sl.addLayout(sht)
+        for num, title, desc in (
+                ("1", "获取卡密", "购买后获得一机一码卡密（X3-XXXX-XXXX-XXXX）"),
+                ("2", "输入并激活", "粘贴到上方输入框，点击「激活」等待服务器验证"),
+                ("3", "查看有效期", "左侧授权状态自动同步，无需重启，10 分钟内复用缓存")):
+            sf = QFrame()
+            sf.setObjectName("card")
+            sf.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+            shl = QHBoxLayout(sf)
+            shl.setContentsMargins(12, 8, 12, 8)
+            shl.setSpacing(10)
+            badge = QLabel(num)
+            badge.setFixedSize(24, 24)
+            badge.setAlignment(Qt.AlignCenter)
+            badge.setStyleSheet(
+                "background:rgba(122,107,255,0.22); color:#CFC8FF;"
+                "border-radius:12px; font-weight:bold; font-size:12px;")
+            shl.addWidget(badge, 0, Qt.AlignTop)
+            scol = QVBoxLayout()
+            scol.setSpacing(2)
+            stl = QLabel(title)
+            stl.setStyleSheet("font-size:12.5px; font-weight:bold; color:#EAECF5;")
+            scol.addWidget(stl)
+            sdl = QLabel(desc)
+            sdl.setObjectName("sub")
+            sdl.setWordWrap(True)
+            scol.addWidget(sdl)
+            shl.addLayout(scol, 1)
+            sl.addWidget(sf, 1)
+        sl.addStretch(0)
+        right.addWidget(steps, 1)
 
         info = QFrame()
         info.setObjectName("panel")
         il = QVBoxLayout(info)
-        il.setContentsMargins(18, 16, 18, 16)
+        il.setContentsMargins(18, 14, 18, 14)
         il.setSpacing(8)
         t3 = QLabel("授权说明")
         t3.setStyleSheet("font-weight:bold; color:#F2F3F8; font-size:13px;")
         il.addWidget(t3)
-        for k, v in (("PC 版试用", "1 年"), ("到期后", "输入卡密激活"),
-                     ("时长验证", "全部由服务器验证"), ("异常提示", "到「激活」页更新同步")):
-            r = QHBoxLayout()
+        ig = QGridLayout()
+        ig.setSpacing(8)
+        for i, (k, v, col) in enumerate((
+                ("PC 版试用", "1 年", "#EAECF5"),
+                ("到期后", "输入卡密激活", "#EAECF5"),
+                ("时长验证", "全部由服务器验证", "#EAECF5"),
+                ("异常提示", "到「激活」页刷新同步", "#F2B45C"))):
+            tf = QFrame()
+            tf.setObjectName("card")
+            tl2 = QVBoxLayout(tf)
+            tl2.setContentsMargins(12, 7, 12, 7)
+            tl2.setSpacing(2)
             kl = QLabel(k)
             kl.setObjectName("sub")
             vl = QLabel(v)
-            vl.setStyleSheet("color:#F2B45C;" if k == "异常提示" else "color:#EAECF5;")
-            r.addWidget(kl)
-            r.addStretch(1)
-            r.addWidget(vl)
-            il.addLayout(r)
-        right.addWidget(info, 1)
+            vl.setStyleSheet("color:%s; font-size:12.5px; font-weight:bold;" % col)
+            tl2.addWidget(kl)
+            tl2.addWidget(vl)
+            ig.addWidget(tf, i // 2, i % 2)
+        il.addLayout(ig)
+        right.addWidget(info, 0)
         lay.addLayout(right, 1)
 
         try:
-            self.lb_lic_dev.setText("设备码：" + license.device_code())
+            self.lb_lic_dev.setText(license.device_code())
         except Exception:
             pass
         return page
@@ -2103,9 +2292,9 @@ class MainWindow(QMainWindow):
         else:
             self.lb_lic_left.setText("")
         end = int(st.get("end") or 0)
-        self.lb_lic_end.setText("到期时间：" + (_fmt_ms(end) if end else "—"))
+        self.lb_lic_end.setText(_fmt_ms(end) if end else "—")
         if st.get("dev"):
-            self.lb_lic_dev.setText("设备码：" + str(st["dev"]))
+            self.lb_lic_dev.setText(str(st["dev"]))
         msg = str(st.get("msg") or "")
         if msg and mode in ("expired", "error", "unknown"):
             self.lb_lic_msg.setStyleSheet("font-size:13px; color:#FFB74D;")
@@ -4316,6 +4505,31 @@ class MainWindow(QMainWindow):
                 row["frame"].setProperty("selected", on)
                 row["frame"].style().unpolish(row["frame"])
                 row["frame"].style().polish(row["frame"])
+        # 账号页任务配置清单：按「轮询时间最接近要做」排序（进行中最前 → 待运行 → 倒计时升序 → 今日已完成 → 未勾选）
+        if hasattr(self, "mini_task_lay"):
+            orig = {k: i for i, (k, _) in enumerate(TASK_ORDER)}
+            def _mkey(k):
+                r = self.task_rows.get(k)
+                nm = names.get(k, k)
+                due = due_map.get(k)
+                if cur_task and nm == cur_task:
+                    b = -1
+                elif r is not None and not r["cb"].isChecked():
+                    b = 3
+                elif due is None:
+                    b = 2
+                elif due <= 0:
+                    b = 0
+                else:
+                    b = 1
+                return (b, 0 if due is None else max(0, due), orig.get(k, 999))
+            order = sorted(self.mini_task_rows.keys(), key=_mkey)
+            if order != getattr(self, "_mini_order", None):
+                self._mini_order = order
+                for k in self.mini_task_rows:
+                    self.mini_task_lay.removeWidget(self.mini_task_rows[k]["frame"])
+                for i, k in enumerate(order):
+                    self.mini_task_lay.insertWidget(i, self.mini_task_rows[k]["frame"])
         sel_n = sum(1 for r in self.task_rows.values() if r["cb"].isChecked())
         soon.sort()
         near = ("最近「%s」%s" % (soon[0][1], self._fmt_due_short(soon[0][0]))
