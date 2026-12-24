@@ -140,6 +140,62 @@ def test_tap_kingdom_event_ocr_prefers_bottom_and_never_left_on_main():
         nav.in_main_fast = orig_fast
 
 
+def test_is_plaza_not_fooled_by_main_and_side_template_not_used():
+    """★ 2026-12-25：主街 in_main_fast=True 但 is_plaza 必须仍为 False
+    （tap_cookie_event 在主街靠它放行生产入口）；王国活动入口直接走底部模板、
+    不点左侧侧栏「活动」。
+    """
+    im = _img("fixtures_720_main.png")
+    assert nav.is_plaza(im) is False, "主街不能判成中央广场（否则生产入口失效）"
+    assert nav.in_main_fast(im) is True
+
+    calls = []
+
+    class D:
+        def cap(self):
+            return im
+
+        def tap(self, x, y, why=""):
+            calls.append((x, y, why))
+
+        def sleep(self, s):
+            pass
+
+    nav.tap_kingdom_event(D(), im)
+    assert calls and "模板:王国活动" in calls[0][2], calls
+    assert not any("侧栏" in c[2] for c in calls), calls
+
+
+def test_main_street_production_entry_still_clickable_1080():
+    """实机回归（v1.5.62 07:13 生产失败截屏）：1080p 主街上
+    is_plaza=False 且 tap_cookie_event 必须命中「饼干活动」入口。"""
+    im = _img("fixtures_main_production_1080.png")
+    assert im is not None
+    assert nav.is_plaza(im) is False
+    assert nav.in_main_fast(im) is True
+    calls = []
+
+    class D:
+        def cap(self):
+            return im
+
+        def tap(self, x, y, why=""):
+            calls.append((x, y, why))
+
+        def sleep(self, s):
+            pass
+
+        def log(self, m):
+            pass
+
+    p = nav.tap_cookie_event(D(), im)
+    assert p is not None and calls, "主街必须能认出饼干活动入口"
+    assert "饼干活动" in calls[0][2], calls
+    nav.tap_kingdom_event(D(), im)
+    assert any("模板:王国活动" in c[2] and c[1] > 0.88 for c in calls), calls
+    assert not any("侧栏" in c[2] for c in calls), calls
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items())
            if k.startswith("test_") and callable(v)]

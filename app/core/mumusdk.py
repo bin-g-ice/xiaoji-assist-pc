@@ -13,11 +13,13 @@ import re
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 
 import cv2
 import numpy as np
 
 from . import mumuwindow
+from .paths import DATA_DIR
 
 _lock = threading.RLock()
 _libs = {}          # dll_path -> CDLL
@@ -950,6 +952,43 @@ RES_TARGET_CFG = (1080, 1920, 480)   # (config width, config height, dpi)
 RES_TARGET_LANDSCAPE = (1920, 1080)  # 横屏显示尺寸（wm size 归一化后比较）
 
 
+@contextmanager
+def _setting_lock(timeout=40):
+    """跨进程互斥：两实例同时改分辨率时 mumu-cli setting 会静默失败（rc≠0、无输出）。"""
+    path = os.path.join(DATA_DIR, "mumu_setting.lock")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    f = open(path, "a+b")
+    try:
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            end = time.time() + timeout
+            while True:
+                try:
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.time() >= end:
+                        raise
+                    time.sleep(0.2)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if os.name == "nt":
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        f.close()
+
+
 def ensure_resolution(serial, adb, log=None, name=None, cfg=RES_TARGET_CFG):
     """把实例配置改成 1080×1920/dpi480（横屏 1920×1080）并重启实例生效。返回 (ok, changed)。"""
     log = log or (lambda m: None)
@@ -971,28 +1010,32 @@ def ensure_resolution(serial, adb, log=None, name=None, cfg=RES_TARGET_CFG):
             "-k", "resolution_width.custom", "-val", str(width),
             "-k", "resolution_height.custom", "-val", str(height),
             "-k", "resolution_dpi.custom", "-val", str(dpi)]
-    # ★ 2026-12-25：实机偶发 mumu-cli setting 瞬间失败且 stdout 为空（20:55 写配置失败
-    #   → 自动改分辨率没生效）。把 stderr 一并打出来，并刷新安装路径重试一次。
+    # ★ 2026-12-25：实机 00:59 两实例并发写配置同时静默失败（rc≠0、无输出）
+    #   → 16448 一直停在 720×1280。加跨进程互斥锁 + 失败重试，并打印 rc 便于定位。
     ok_set = False
     out = ""
-    for attempt in (1, 2):
-        try:
-            r = subprocess.run(args, capture_output=True, timeout=30, **_hidden_kwargs())
-            ok_set = (r.returncode == 0)
-            out = ((getattr(r, "stdout", None) or b"") + (getattr(r, "stderr", None) or b"")).decode("utf-8", "replace").strip()
-        except Exception as e:
-            ok_set, out = False, str(e)
-        if ok_set:
-            break
-        log("分辨率检测：写 MuMu 配置第 %d 次失败（%s）" % (attempt, out[:160]))
-        if attempt == 1:
-            time.sleep(1.0)
-            install = find_install(refresh=True)
-            cli = _cli_path(install)
-            if not cli:
-                log("分辨率检测：重新定位 MuMu CLI 失败，跳过")
-                return False, False
-            args[0] = cli
+    rc = -1
+    with _setting_lock():
+        for attempt in (1, 2):
+            try:
+                r = subprocess.run(args, capture_output=True, timeout=30, **_hidden_kwargs())
+                rc = r.returncode
+                ok_set = (rc == 0)
+                out = ((getattr(r, "stdout", None) or b"")
+                       + (getattr(r, "stderr", None) or b"")).decode("utf-8", "replace").strip()
+            except Exception as e:
+                rc, ok_set, out = -1, False, str(e)
+            if ok_set:
+                break
+            log("分辨率检测：写 MuMu 配置第 %d 次失败（rc=%s，%s）" % (attempt, rc, out[:160]))
+            if attempt == 1:
+                time.sleep(1.0)
+                install = find_install(refresh=True)
+                cli = _cli_path(install)
+                if not cli:
+                    log("分辨率检测：重新定位 MuMu CLI 失败，跳过")
+                    return False, False
+                args[0] = cli
     if not ok_set:
         return False, False
     log("分辨率检测：实例 %d 配置改为 %d×%d（dpi %d）→ 重启实例生效…"

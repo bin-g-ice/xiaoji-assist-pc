@@ -124,6 +124,81 @@ def test_all_full_tower_skips_scan(tmp_path):
     assert calls.count("down") == 2, "到顶后连续两次滑不动即停，不该逐屏扫描：%r" % calls
 
 
+def test_detail_stars_and_multi_instance_merge(tmp_path):
+    """点进预览页按账号记 0/1/2/3 星；落盘前重读合并不覆盖另一实例。"""
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
+    d1, d2 = Dev("127.0.0.1:16416"), Dev("127.0.0.1:16448")
+    t._bind_stars(d1)
+    t._record_detail_stars(d1, "铁匠塔", 122, 2)
+    t._record_detail_stars(d1, "铁匠塔", 109, 3)
+    t._record_detail_stars(d1, "雪原药草师塔", 141, 0)
+    assert t._record_detail_stars(d1, "铁匠塔", 109, 3) is False  # 无变化不重写
+
+    # 模拟另一实例先写自己的账号，再让 d1 落盘 → 两个账号都在
+    other = {"127.0.0.1:16448": {"铁匠塔": {"158": 1}}}
+    with open(t._stars_path, "w", encoding="utf-8") as f:
+        json.dump(other, f, ensure_ascii=False)
+    t._record_detail_stars(d1, "铁匠塔", 138, 3)
+    data = json.load(open(t._stars_path, encoding="utf-8"))
+    assert data["127.0.0.1:16416"]["铁匠塔"] == {"122": 2, "109": 3, "138": 3}, data
+    assert data["127.0.0.1:16448"]["铁匠塔"] == {"158": 1}, data
+    # 预览页 OCR 读实际楼层（与候选不同以触发不匹配保护）
+    its = [{"text": "铁匠塔第158层", "cx": 0.12, "cy": 0.09}]
+    assert StarTowerTask()._preview_tower_floor(its, {"tower": "铁匠塔", "floor": 109}) == ("铁匠塔", 158)
+
+
+def test_relocate_target_never_clicks_stale_coords(tmp_path):
+    """_pick_target 返回旧塔/旧屏坐标时，点前必须回切目标塔并重新定位；定位不到不点。"""
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
+    d = Dev("127.0.0.1:16416")
+    t._bind_stars(d)
+    stale = {"floor": 122, "cx": 0.792, "cy": 0.282, "tower": "铁匠塔", "gold": 2, "dark": 0}
+    calls = []
+
+    t._goto_tower = lambda dev, log, want: (calls.append(("goto", want)), True)[1]
+    d.cap = lambda: np.zeros((10, 10, 3), dtype=np.uint8)
+    t._classify = lambda im, its=None: "map"
+    # 第一屏是铁匠塔顶部（没有 122 层），第二屏有 122 层且坐标不同
+    screens = [
+        ("铁匠塔", [{"floor": 200, "cx": 0.5, "cy": 0.12, "tower": "铁匠塔", "state": "full", "gold": 3},
+                    {"floor": 158, "cx": 0.8, "cy": 0.50, "tower": "铁匠塔", "state": "full", "gold": 3}]),
+        ("铁匠塔", [{"floor": 122, "cx": 0.443, "cy": 0.451, "tower": "铁匠塔", "state": "open", "gold": 2}]),
+    ]
+    idx = [0]
+
+    def fake_ocr(im, box=None, scale=1.0):
+        return [{"text": "%s第%d层" % (screens[idx[0]][0], n["floor"]),
+                 "cx": n["cx"], "cy": n["cy"] - 0.06} for n in screens[idx[0]][1]]
+
+    t._ocr = fake_ocr
+    t._scan_nodes = lambda im, its=None: screens[idx[0]]
+
+    def fake_scroll(dev, log, direction, why="地图滑动", **kw):
+        calls.append(("scroll", direction))
+        idx[0] = min(idx[0] + 1, len(screens) - 1)
+        t._last_scroll_moved = True
+        t._last_map_its = None
+        t._last_map_state = "map"
+        return np.zeros((10, 10, 3), dtype=np.uint8)
+
+    t._map_scroll = fake_scroll
+    logs = []
+    fresh = t._relocate_target(d, logs.append, stale, "雪原药草师塔")
+    assert fresh is not None and (fresh["cx"], fresh["cy"]) == (0.443, 0.451), fresh
+    assert ("goto", "铁匠塔") in calls, calls
+    assert any(c[0] == "scroll" for c in calls), calls
+
+    # 目标层始终不在任何屏 → 返回 None，绝不用旧坐标
+    idx[0] = 0
+    t._map_scroll = lambda dev, log, direction, why="地图滑动", **kw: (
+        calls.append(("scroll", direction)),
+        setattr(t, "_last_scroll_moved", False),
+        np.zeros((10, 10, 3), dtype=np.uint8))[2]
+    assert t._relocate_target(d, logs.append, stale, "雪原药草师塔") is None
+
+
 def test_treasure_template_scrolls_to_bottom_before_fallback():
     """第三个宝物（紫闹钟）在第二页：模板必须先滑到底找，全页没中才逐格点开。"""
     t = StarTowerTask()
@@ -179,6 +254,10 @@ if __name__ == "__main__":
     ok = 0
     tests = [test_treasure_template_scrolls_to_bottom_before_fallback,
              test_bounty_settle_timeout_room]
+    tmp_tests = [test_stars_per_account_and_all_full,
+                 test_all_full_tower_skips_scan,
+                 test_detail_stars_and_multi_instance_merge,
+                 test_relocate_target_never_clicks_stale_coords]
     for fn in tests:
         try:
             fn()
@@ -188,7 +267,7 @@ if __name__ == "__main__":
             print("[FAIL]", fn.__name__)
             traceback.print_exc()
     with tempfile.TemporaryDirectory() as tmp:
-        for fn in (test_stars_per_account_and_all_full, test_all_full_tower_skips_scan):
+        for fn in tmp_tests:
             try:
                 fn(tmp)
                 print("[PASS]", fn.__name__)
@@ -196,5 +275,5 @@ if __name__ == "__main__":
             except Exception:
                 print("[FAIL]", fn.__name__)
                 traceback.print_exc()
-    print("通过 %d/%d" % (ok, len(tests) + 2))
-    sys.exit(0 if ok == len(tests) + 2 else 1)
+    print("通过 %d/%d" % (ok, len(tests) + len(tmp_tests)))
+    sys.exit(0 if ok == len(tests) + len(tmp_tests) else 1)

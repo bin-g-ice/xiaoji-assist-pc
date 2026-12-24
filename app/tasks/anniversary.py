@@ -5,7 +5,8 @@
 （默认全开，任务设置里逐项勾选）：
 
 1) 特别热气球：点大界面中央热气球图标 →「3周年庆典探险基地」→「探险开始」；
-   发车后大界面出现 22 小时倒计时，一天一次，回来若有结算层点完成即可。
+   发车后大界面出现数小时倒计时（实测 8 小时），按倒计时到点自动回来收结算，
+   不再写死「一天一次」。
 2) 苹果糖饼干的幸运骰子：点左侧**上方骰子图标**（不是文字）→ 勾「一次使用所有骰子」
    → 点右下「掷骰子」（按钮有「免费」/「40/1」两种）→ 使用弹窗点「最多」+
    「一次使用所有骰子」→ 投掷完毕点「点击完成」→ 循环直到骰子用完。
@@ -23,7 +24,7 @@ import time
 import cv2
 
 from .base import Task
-from ..core import nav, ocr, settings, vision as V
+from ..core import cooldown as CD, nav, ocr, settings, vision as V
 
 TPL = {
     "entry": "anniv_entry.png",
@@ -72,6 +73,7 @@ class AnniversaryTask(Task):
 
     def __init__(self):
         self.completed_today = None
+        self.defer_until = None   # 特别热气球按真实倒计时约到点再跑（runner 机制）
 
     # ---------------- 基础 helpers ----------------
     @staticmethod
@@ -272,6 +274,31 @@ class AnniversaryTask(Task):
         return int(g) >= max(1, int(CHECK_GREEN_RATIO * area))
 
     # ---------------- 子功能 1：特别热气球 ----------------
+    def _balloon_wait(self, its):
+        """读大界面中央特别热气球倒计时（HH:MM:SS）→ 秒数；读不出返回 0。
+
+        ★ 2026-12-25：实测发车后是 08:02:13（数小时）而非一天。旧逻辑把倒计时
+          直接当「一天一次，明天再来」并标今日完成 → 到达后当天不再进。
+          现在按真实秒数设 defer_until，到点自动回来收结算/再发车。
+          注意：这是周年庆典里的「特别热气球」，与普通热气球任务 balloon.py
+          完全独立，不用 balloon 的冷却键，也不混用其状态。
+        """
+        cd = self._has(its, [":"], [0.38, 0.42, 0.62, 0.65])
+        txt = self._norm(cd["text"]) if cd else ""
+        m = re.search(r"(\d{1,2})\s*:\s*(\d{2})\s*:\s*(\d{2})", txt)
+        if m:
+            return int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))
+        m = re.search(r"(\d{1,2})\s*:\s*(\d{2})", txt)
+        if m:
+            return int(m.group(1)) * 60 + int(m.group(2))
+        return 0
+
+    def _defer_balloon(self, log, sec, txt=""):
+        self.defer_until = int((time.time() + sec + 20) * 1000)
+        log("特别热气球 已发车，倒计时 %s（约 %s）→ 到点自动再来"
+            % (txt or CD.fmt(sec * 1000), CD.fmt(sec * 1000)))
+        return False
+
     def _sub_balloon(self, dev, log):
         img = dev.cap()
         if img is None:
@@ -283,12 +310,11 @@ class AnniversaryTask(Task):
             return True
         r = self._tpl(img, "balloon")
         if r["score"] < THR["balloon"]:
-            # 已发车 → 大界面中央显示 22 小时倒计时
+            # 已发车 → 大界面中央显示数小时倒计时（实测 08:02:13），按真实时间约到点
             cd = self._has(its, [":"], [0.38, 0.42, 0.62, 0.65])
-            if cd and re.search(r"\d+\s*:\s*\d{2}", self._norm(cd["text"])):
-                log("特别热气球 已发车，倒计时 %s → 一天一次，明天再来"
-                    % self._norm(cd["text"]))
-                return True
+            sec = self._balloon_wait(its)
+            if sec > 0:
+                return self._defer_balloon(log, sec, self._norm(cd["text"]) if cd else "")
             # ★ 2026-12-24：图标没找到、也没有倒计时 = 没发车/没认出 → 不能算完成，
             #   否则三个子功能全跳过也被标记「今日已完成」，一整天不再重试。
             log("特别热气球 图标未出现且没有倒计时 → 本轮未完成，稍后重试")
@@ -309,9 +335,12 @@ class AnniversaryTask(Task):
             dev, log, ("hub", "balloon_result", "museum_get", "dice_result"), sec=14)
         if st2 == "hub":
             cd = self._has(its2, [":"], [0.38, 0.42, 0.62, 0.65])
-            log("特别热气球 探险已发车%s → 等待一天一次倒计时"
-                % ("（%s）" % self._norm(cd["text"]) if cd else ""))
-            return True
+            sec = self._balloon_wait(its2)
+            if sec > 0:
+                return self._defer_balloon(log, sec,
+                                           self._norm(cd["text"]) if cd else "")
+            log("特别热气球 探险已发车（倒计时读不出）→ 稍后重试")
+            return False
         if st2 == "balloon_result":
             log("特别热气球 探险完成 → 点「点击画面继续」收掉结算层")
             self._handle_generic(dev, log, st2, max_steps=4)
@@ -533,6 +562,12 @@ class AnniversaryTask(Task):
                     self._tap_item(dev, claim, "领取拼图奖励", log)
                     dev.sleep(1.2)
                     continue
+                # ★ 2026-12-25 用户：拼完的画卷右下角有绿色奖励气泡（5+5 图标）
+                #   必须点一下领取，不会自动给；领取后再切下一个画卷
+                if self._is_green_reward_bubble(img):
+                    self._tap(dev, 0.828, 0.800, "领取拼图完成奖励(绿色气泡)", log)
+                    dev.sleep(1.2)
+                    continue
                 # 右边箭头去下一个没拼完的
                 before = self._sig(img)
                 self._tap(dev, 0.946, 0.412, "右侧箭头→下一个画卷", log)
@@ -568,6 +603,22 @@ class AnniversaryTask(Task):
         g = ((c[:, :, 1].astype(int) > c[:, :, 2].astype(int) + 45)
              & (c[:, :, 1].astype(int) > c[:, :, 0].astype(int) + 30)).sum()
         return g > c.shape[0] * c.shape[1] * 0.35
+
+    @staticmethod
+    def _is_green_reward_bubble(img):
+        """纪念展拼完画卷右下角的绿色奖励气泡（5+5 图标）是否出现。
+
+        ★ 2026-12-25：实测气泡底色 BGR≈(66,203,143)，占 [0.76,0.73,0.90,0.86]
+        约 11%（图标/数字占掉一部分）；背景墙与角色均不满足高亮绿条件。
+        """
+        h, w = img.shape[:2]
+        c = img[int(0.73 * h):int(0.86 * h), int(0.76 * w):int(0.90 * w)]
+        if c.size == 0:
+            return False
+        m = ((c[:, :, 1] > 170)
+             & (c[:, :, 1].astype(int) > c[:, :, 2].astype(int) + 40)
+             & (c[:, :, 1].astype(int) > c[:, :, 0].astype(int) + 80))
+        return float(m.sum()) / c.size > 0.06
 
     # ---------------- 通用结算/弹窗 ----------------
     def _handle_generic(self, dev, log, st, max_steps=8):
@@ -606,6 +657,7 @@ class AnniversaryTask(Task):
     def run(self, dev):
         log = dev.log
         self.completed_today = None
+        self.defer_until = None
         enabled = [(k, name) for k, name in SUB_KEYS
                    if bool(settings.get("anniv_" + k, True))]
         if not enabled:

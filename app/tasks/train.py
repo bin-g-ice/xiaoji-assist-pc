@@ -143,19 +143,88 @@ class TrainTask(Task):
     #   铁律：① 任何购买/支付确认弹窗一律不点购买，改为点取消并返回 False；
     #        ② 「使用券」的点击落点必须在左侧按钮区（x<=USE_X_MAX），右侧购买区永不点。
     USE_X_MAX = 0.62
-    PAY_WORDS = ("立即支付", "立即购买", "确定要支付", "必需花费", "必须花费",
-                 "是否花费", "支付吗", "确定支付", "花费水晶", "购买确认")
+    # ★ 2026-12-25：去掉「立即购买」「购买确认」——缺货物品详情弹窗底部就有绿色
+    #   「立即购买」按钮，旧判据把正常详情弹窗当成支付确认框 → 点「取消」把弹窗
+    #   直接关掉，月卡券永远用不上（实机 05:53 / 07:15 反复「检测到购买/支付确认
+    #   弹窗 → 取消」）。真正的支付确认框带「必需花费/确定要支付/是否花费…」。
+    PAY_WORDS = ("立即支付", "确定要支付", "必需花费", "必须花费",
+                 "是否花费", "支付吗", "确定支付", "花费水晶")
 
     def _is_pay_dialog(self, img):
         """购买/支付确认弹窗？命中就绝不能点购买区，只能取消。"""
         try:
-            for it in ocr.read_text(img):
-                t = re.sub(r"\s+", "", str(it.get("text") or ""))
-                if any(w in t for w in self.PAY_WORDS):
-                    return True
+            joined = "".join(re.sub(r"\s+", "", str(it.get("text") or ""))
+                             for it in ocr.read_text(img))
+            if (("持有数量" in joined or "立即购买" in joined)
+                    and not any(w in joined for w in ("必需花费", "必须花费", "确定要支付",
+                                                      "是否花费", "支付吗", "确定支付"))):
+                return False   # 缺货物品详情弹窗，不是支付确认
+            return any(w in joined for w in self.PAY_WORDS)
         except Exception:
-            pass
-        return False
+            return False
+
+    def _find_ticket_yellow(self, img):
+        """缺货物品详情弹窗底部中间的黄色「月卡券」按钮（券图标 -1）。
+
+        按颜色在中间区域找黄色大块取包围盒中心（实机 ≈0.46~0.50,0.80~0.84）；
+        区域限定 x 0.40~0.62，右侧绿色「立即购买」里的黄色钻石不算、也永不点。
+        """
+        try:
+            h, w = img.shape[:2]
+            x0, x1 = int(0.40 * w), int(0.62 * w)
+            y0, y1 = int(0.78 * h), int(0.92 * h)
+            sub = img[y0:y1:4, x0:x1:4]
+            b = sub[:, :, 0].astype(np.int16)
+            g = sub[:, :, 1].astype(np.int16)
+            r = sub[:, :, 2].astype(np.int16)
+            m = (r > 200) & (g > 140) & (b < 110) & ((r - b) > 110)
+            n = int(m.sum())
+            if n < 120:
+                return None
+            ys, xs = np.nonzero(m)
+            minx, maxx = int(xs.min()) * 4 + x0, int(xs.max()) * 4 + x0
+            miny, maxy = int(ys.min()) * 4 + y0, int(ys.max()) * 4 + y0
+            if maxx - minx < 0.06 * w or maxy - miny < 0.03 * h:
+                return None
+            cx = (minx + maxx) / 2.0 / w
+            cy = (miny + maxy) / 2.0 / h
+            if cx > self.USE_X_MAX:
+                return None
+            return {"cx": round(cx, 4), "cy": round(cy, 4)}
+        except Exception:
+            return None
+
+    def _notice_dialog(self, dev, img):
+        """「注意！持有多种种类交货券时，将优先使用一般交货券」弹窗 → 勾选「今日不再显示」+ 点「进行」。
+
+        ★ 2026-12-25 用户：月卡券有 3/3 却一直没用来交缺的货物。
+          根因：点「使用」后弹出这个提醒框，旧流程没认也没点「进行」，
+          弹窗挡住缺货数字 → 3 次找不到就 skip_use，整轮没用券。
+        """
+        try:
+            items = ocr.read_text(img)
+        except Exception:
+            items = []
+        txt = "".join(re.sub(r"\s+", "", str(it.get("text") or "")) for it in items)
+        if "注意" not in txt or "优先使用一般交货券" not in txt:
+            return False
+        go = None
+        for it in items:
+            t = re.sub(r"\s+", "", str(it.get("text") or ""))
+            if t == "进行" and float(it.get("cx") or 0) > 0.5:
+                if V.greenness(img, it["cx"], it["cy"], 0.03, 0.02) >= 18:
+                    go = it
+                    break
+        if go is None:
+            return False
+        hide = next((it for it in items if "今日不再显示" in str(it.get("text") or "")), None)
+        if hide:
+            dev.tap(float(hide["cx"]) + 0.066, float(hide["cy"]) - 0.005,
+                    "图色:勾选「今日不再显示」")
+            dev.sleep(0.35)
+        dev.tap(go["cx"], go["cy"], "OCR:注意弹窗「进行」")
+        dev.sleep(0.6)
+        return True
 
     def _detail_use_ticket(self, dev, img):
         log = dev.log
@@ -176,6 +245,24 @@ class TrainTask(Task):
                 dev.back()
             dev.sleep(1.0)
             # 这是防误花水晶的正常拦截（已点取消关闭），不留失败截图刷屏
+            return False
+        # ★ 2026-12-25：优先点详情弹窗底部中间的黄色「月卡券」按钮
+        #   （旧流程漏了这步，详情页只能落到模板/OCR，且被误判成支付弹窗取消）
+        yb = self._find_ticket_yellow(img)
+        if yb:
+            log("物品详情页 → 点中间黄色「月卡券」按钮 @(%.3f,%.3f)" % (yb["cx"], yb["cy"]))
+            dev.tap(yb["cx"], yb["cy"], "图色:弹窗中间月卡券")
+            dev.sleep(1.4)
+            if not self._detail_still_open(dev):
+                return True
+            im_y2 = dev.cap()
+            if im_y2 is not None and not self._is_pay_dialog(im_y2):
+                yb2 = self._find_ticket_yellow(im_y2)
+                if yb2:
+                    log("详情页还在 → 再点一次中间黄色「月卡券」按钮")
+                    dev.tap(yb2["cx"], yb2["cy"], "图色:弹窗中间月卡券")
+                    dev.sleep(1.3)
+                    return True
             return False
         tp0 = V.find_tpl_pos(img, "train_ticket_btn.png", [0.20, 0.70, 0.80, 1.0], 0.72)
         if tp0["score"] >= 0.72 and tp0["cx"] > self.USE_X_MAX:
@@ -713,6 +800,12 @@ class TrainTask(Task):
                             pay_blocked = True
                             skip_use = True
                             break
+                        if self._notice_dialog(dev, im2):
+                            log("月卡券：注意弹窗 → 勾选「今日不再显示」并点「进行」")
+                            dev.sleep(0.8)
+                            im2 = dev.cap()
+                            if im2 is None:
+                                break
                         short_tok = self._find_shortage_token(dev, im2, True)
                     if pay_blocked:
                         continue

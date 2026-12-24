@@ -4,7 +4,7 @@
 > **硬性约定：每一次开发/修复/发版都必须同步更新本手册与 `WORKLOG.md`**，这样换模型、换设备、换人都能直接接着做。
 > 任何 AI 编码代理进入本仓库，先读根目录 `AGENTS.md`，再读本文件。
 
-当前版本：**1.5.61**（版本号唯一真源：`app/version.py`）
+当前版本：**1.5.63**（版本号唯一真源：`app/version.py`）
 源码仓库：`https://github.com/bin-g-ice/xiaoji-assist-pc.git`
 主运行目录：`D:\小鸡辅助`
 唯一实机验证实例：**`饼干人2 = 127.0.0.1:16416`**（另有 16448、16449 用于日常运行；测试一律在 16416 做）
@@ -17,7 +17,7 @@
 
 1. `AGENTS.md` —— 强制规则与每次开发必做清单
 2. 本文件 `DEVELOPMENT.md` —— 架构、规范、业务规则、坑位
-3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 36 节）
+3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 38 节）
 4. `README.md` —— 面板功能、已移植任务、用户侧发版流程
 5. `res/update.json` —— 在线更新源与 CDN 地址
 
@@ -253,8 +253,8 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 
 ## 7. 测试与验收规范
 
-- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 28 个：
-  `test_anniversary`、`test_arena_recall`、`test_auto_resolution`、`test_bg_cache`、`test_bounty_arena_fix`、`test_bounty_reward`、`test_candy_arena`、`test_confirm_rank_modal`、`test_dog_party`、`test_err_popup`、`test_frame_orientation`、`test_ghost_scope`、`test_issue_collect`、`test_mail_progress`、`test_multi_tpl_720`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_opt_20261223`、`test_powder_lib`、`test_priority_and_anniv_fix`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_star_tower_scroll_speed`、`test_star_tower_stars`、`test_wish_shortage`、`test_yanshi`。
+- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 29 个：
+  `test_anniversary`、`test_arena_recall`、`test_auto_resolution`、`test_bg_cache`、`test_bounty_arena_fix`、`test_bounty_reward`、`test_candy_arena`、`test_confirm_rank_modal`、`test_dog_party`、`test_err_popup`、`test_frame_orientation`、`test_ghost_scope`、`test_issue_collect`、`test_mail_progress`、`test_multi_tpl_720`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_opt_20261223`、`test_powder_lib`、`test_priority_and_anniv_fix`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_star_tower_scroll_speed`、`test_star_tower_stars`、`test_train_notice_dialog`、`test_wish_shortage`、`test_yanshi`。
 - 新增修复必须补对应回归测试；改核心识别逻辑优先用真实过程截图 fixture。
 - 实机验证只用 `饼干人2 = 127.0.0.1:16416`；日志审计看任务完成/失败、星星塔 14 场「离开」坐标 `(0.770,0.905)` 为胜、`(0.915)` 为败。
 - 发版前确认：全套测试 rc=0、桌面安装器版本正确、GitHub Release 资产齐全、`git status` 干净。
@@ -308,3 +308,5 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 34 节：后台挂机降 CPU——画面内容签名缓存（模板匹配 2s + OCR 跨帧 2s，同画面新帧复用、内容一变必重算）、隐藏/最小化进程降为 BelowNormal；开始任务前自动检测分辨率并改为 1280×720（MuMu 配置 720×1280/dpi320 + 重启实例）（v1.5.59）
 - 35 节：720p 多模板适配（老模板保留 + `res/720/` 原生模板按分辨率择优取最高分）、王国活动 OCR 兜底优先底部「王国活动」且主界面绝不点左侧「活动」、大骚动入口阈值 0.88→0.80；自动改分辨率目标改回 1920×1080（竖屏 1080×1920/dpi480）；周年庆骰子复选框 OCR 漏「一」/绿勾绝对阈值失效修复 + 未分类骰子弹窗兜底（v1.5.60）
 - 36 节：周年庆特别热气球「探险完成！」奖励结算层识别（不再误判 hub 而挡住后续骰子/纪念展）；MuMu 写分辨率配置偶发瞬时失败改为重试一次并输出 stderr（v1.5.61）
+- 38 节：v1.5.62 实机回归补丁——is_plaza 去掉 in_main_fast 兜底（恢复主街生产入口）；列车 PAY_WORDS 去掉「立即购买/购买确认」+ 详情弹窗黄按钮优先（月卡券真正用上）（v1.5.63）
+- 37 节：星星塔点前回切目标塔+定向重新定位（消除旧坐标点空/点错层）、预览页按账号详细记 0/1/2/3 星并防双实例串写、雪原药草师塔106层阵容更新；3周年纪念展拼完画卷右下绿色奖励气泡领取；列车月卡券「注意！」弹窗勾选「今日不再显示」+点「进行」；周年庆**特别热气球**按真实数小时倒计时 defer_until（与普通热气球独立、不再写死一天一次）；720p `is_plaza` 失效导致主界面误点侧栏「活动」连锁入口失败修复；两实例并发写 MuMu 分辨率配置加跨进程锁（v1.5.62）

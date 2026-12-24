@@ -786,6 +786,13 @@ def settle_done(dev, rounds=4, log=None):
 
 
 def is_plaza(img):
+    """是否在「中央广场」覆盖层（旧 plaza_title 模板）。
+
+    ★ 2026-12-25 教训：不要在这里拿 in_main_fast 当兜底！主街上 in_main_fast
+      也是 True，而 tap_cookie_event 在主街遇到 is_plaza True 会直接返回 None，
+      导致生产任务「没认出饼干活动入口」整轮失败（v1.5.62 实机 07:13 复现）。
+      主街/侧栏模板误点的修复放在 tap_kingdom_event 里用 in_main_fast 单独守卫。
+    """
     try:
         return V.find_tpl(img, "plaza_title.png", PLAZA_BOX, 0.85) >= 0.85
     except Exception:
@@ -1237,7 +1244,7 @@ def tap_kingdom_event(dev, img=None):
     if p["score"] >= 0.78:
         dev.tap(p["cx"], p["cy"], "模板:王国活动")
         return p
-    if not is_plaza(img):
+    if in_main_fast(img) is not True:
         p = V.find_tpl_pos(img, "kingdom_event_side.png", [0.00, 0.28, 0.14, 0.52], 0.74)
         if p["score"] >= 0.74:
             dev.tap(p["cx"], p["cy"], "模板:王国活动(侧栏)")

@@ -107,7 +107,7 @@ LINEUP = {
         77: ["千年古树", "永恒砂糖", "百合饼干", "棉花糖兔"],
         83: ["烈焰香料", "粉雪饼干", "雪酪饼干", "冰霜女王", "棉花糖兔"],
         100: ["烈焰香料", "粉雪饼干", "雪酪饼干", "冰霜女王", "棉花糖兔"],
-        106: ["永恒砂糖", "黑影牛奶", "黑枣汁", "黑蓝宝石", "风箭手饼干"],
+        106: ["永恒砂糖", "百合饼干", "黑蓝宝石", "布丁百汇", "风箭手饼干"],
         112: ["千年古树", "山茶花", "永恒砂糖", "百合饼干", "棉花糖兔"],
         127: ["烈焰香料", "粉雪饼干", "雪酪饼干", "冰霜女王", "棉花糖兔"],
         141: ["烈焰香料", "永恒砂糖", "黑枣汁", "黑蓝宝石", "棉花糖兔"],
@@ -318,16 +318,22 @@ class StarTowerTask(Task):
             return {}
 
     def _save_stars(self):
-        """仅在本轮扫描有星级变更时落盘（原子替换，避免多实例读到半截 JSON）。"""
+        """仅在本轮扫描有星级变更时落盘（原子替换，避免多实例读到半截 JSON）。
+
+        ★ 2026-12-25：双实例并行时各自只写自己的 serial，落盘前重读合并，
+          临时文件按 PID 区分，避免两进程同写 .tmp 互相覆盖对方的账号记录。
+        """
         if not self._stars_dirty or not self._stars_serial:
             return False
         try:
             os.makedirs(os.path.dirname(self._stars_path), exist_ok=True)
-            self._stars_all[self._stars_serial] = self._stars
-            tmp = self._stars_path + ".tmp"
+            merged = self._load_stars()
+            merged[self._stars_serial] = self._stars
+            tmp = "%s.%d.tmp" % (self._stars_path, os.getpid())
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self._stars_all, f, ensure_ascii=False, indent=1)
+                json.dump(merged, f, ensure_ascii=False, indent=1)
             os.replace(tmp, self._stars_path)
+            self._stars_all = merged
             self._stars_dirty = False
             return True
         except Exception:
@@ -374,6 +380,34 @@ class StarTowerTask(Task):
             if rec.get(key) != stars:
                 rec[key] = stars
                 self._stars_dirty = True
+
+    def _record_detail_stars(self, dev, tower, floor, stars, log=None):
+        """点进关卡预览页后，把该账号该层的详细星级（0/1/2/3）写入记录并落盘。
+
+        ★ 2026-12-25 用户：「点进关卡然后详细记录星级，每个账号独立记录」。
+          地图扫描只能看到当前屏节点；预览页金星数是逐层精确值，点进即记。
+        """
+        self._bind_stars(dev)
+        tk = self._tower_key(tower)
+        try:
+            fl = int(floor)
+            st = int(stars)
+        except Exception:
+            return False
+        if not tk or fl <= 0 or not (0 <= st <= 3):
+            return False
+        rec = self._stars.setdefault(tk, {})
+        key = str(fl)
+        old = rec.get(key)
+        if old == st:
+            return False
+        rec[key] = st
+        self._stars_dirty = True
+        self._save_stars()
+        if log:
+            log("星级记录：%s 第%d层 %s星 → %d星（账号 %s）"
+                % (tk, fl, "未记" if old is None else str(old), st, self._stars_serial))
+        return True
 
     def _tower_is_all_full(self, tower):
         """当前账号该塔是否已全满（200 层 3 星且已记录层全部 3 星）→ 跳过逐屏补星扫描。"""
@@ -2330,8 +2364,18 @@ class StarTowerTask(Task):
             dev.save_fail_shot("star_tower_level_page")
             return "fail"
         if stage == "preview":
-            # ★ 2026-12-22 进关前复核：预览页左侧已是 3 金星 = 打过的满星关卡，别点「准备战斗」
+            # ★ 2026-12-25 点进关卡先记录该账号该层详细星级（0/1/2/3），并核对实际楼层
             gold_detail = self._detail_gold_stars(im2)
+            pv_tower, pv_floor = self._preview_tower_floor(its2, c)
+            self._record_detail_stars(dev, pv_tower, pv_floor, gold_detail, log)
+            if pv_floor != int(c.get("floor", -1)) or \
+                    self._tower_key(pv_tower) != self._tower_key(c.get("tower")):
+                log("预览页是 %s第%d层（目标 %s第%d层）→ 不点准备战斗，返回重新定位"
+                    % (pv_tower or "?", pv_floor, c.get("tower") or "?", c.get("floor", -1)))
+                if not nav.tap_close_x(dev, im2, log):
+                    nav.back_to_main(dev, log=log)
+                return "mismatch"
+            # ★ 2026-12-22 进关前复核：预览页左侧已是 3 金星 = 打过的满星关卡，别点「准备战斗」
             if gold_detail >= 3:
                 tk2 = self._tower_key(c.get("tower"))
                 self._full_seen.add((tk2, int(c.get("floor", -1))))
@@ -2456,6 +2500,80 @@ class StarTowerTask(Task):
             return nd
         return None
 
+    def _preview_tower_floor(self, its, c):
+        """从预览页 OCR 读实际 (塔, 层)；读不出时回退到候选 c，绝不瞎猜。"""
+        labs = [l for l in self._labels(its or []) if l["cy"] < 0.25]
+        if labs:
+            l = min(labs, key=lambda x: x["cy"])
+            return l["tower"], l["floor"]
+        return c.get("tower"), int(c.get("floor") or -1)
+
+    def _relocate_target(self, dev, log, c, tower):
+        """选定目标后回切到目标塔，并把目标层滚到可点区域，返回带最新坐标的候选。
+
+        ★ 2026-12-25 用户「星星塔怎么还是会有不点未打的情况」根因：
+          _pick_target 依次扫完 4 座塔，返回 best 时当前画面已经停在别的塔/别的屏，
+          _enter_level 直接点 best 的旧坐标 → 点空或点到别的层（实测铁匠塔122层点空、
+          铁匠塔109层实际点到158层）。点前必须按「塔+层」重新定位，绝不点旧坐标。
+        """
+        want_tk = self._tower_key(c.get("tower") or tower)
+        try:
+            floor = int(c.get("floor") or 0)
+        except Exception:
+            return None
+        if not want_tk or floor <= 0:
+            return None
+        if not self._goto_tower(dev, log, want_tk):
+            log("回切目标塔 %s 失败 → 不点第%d层旧坐标" % (want_tk, floor))
+            return None
+        last_dir = "down"
+        for _ in range(16):
+            img = dev.cap()
+            if img is None:
+                return None
+            its = self._ocr(img)
+            if self._classify(img, its) != "map":
+                log("回切目标层时界面离开地图 → 不点旧坐标")
+                return None
+            tower_now, nodes = self._scan_nodes(img, its)
+            if self._tower_key(tower_now) != want_tk:
+                log("回切目标层：当前塔 %s ≠ %s → 不点" % (tower_now or "?", want_tk))
+                return None
+            self._record_stars(tower_now, nodes)
+            nd = next((n for n in nodes if n["floor"] == floor
+                       and (not n.get("tower") or self._tower_key(n["tower"]) == want_tk)), None)
+            if nd is not None and NODE_CY_BAND[0] <= nd["cy"] <= NODE_CY_BAND[1]:
+                if nd["state"] != "open":
+                    log("回切 %s第%d层：当前状态 %s → 不点" % (want_tk, floor, nd["state"]))
+                    self._save_stars()
+                    return None
+                fresh = dict(c)
+                fresh.update({"cx": nd["cx"], "cy": nd["cy"],
+                              "tower": tower_now or want_tk,
+                              "state": nd["state"], "gold": nd.get("gold", 0),
+                              "dark": nd.get("dark", 0)})
+                log("点前复核：%s第%d层 @(%.3f,%.3f)（金星%d/暗星%d）"
+                    % (want_tk, floor, nd["cx"], nd["cy"],
+                       nd.get("gold", 0), nd.get("dark", 0)))
+                self._save_stars()
+                return fresh
+            fls = sorted(n["floor"] for n in nodes if n.get("floor"))
+            direction = ("down" if floor > fls[len(fls) // 2] else "up") if fls else last_dir
+            last_dir = direction
+            nxt = self._map_scroll(dev, log, direction, "回切目标层第%d层" % floor,
+                                   pre_its=its, pre_state="map")
+            if nxt is None or not getattr(self, "_last_scroll_moved", True):
+                opposite = "up" if direction == "down" else "down"
+                nxt = self._map_scroll(dev, log, opposite, "回切目标层第%d层（反向）" % floor)
+                if nxt is None or not getattr(self, "_last_scroll_moved", True):
+                    log("回切 %s第%d层：两方向都滑不动 → 不点旧坐标" % (want_tk, floor))
+                    self._save_stars()
+                    return None
+                last_dir = opposite
+        log("回切 %s第%d层：16 次滑动仍未定位 → 不点旧坐标" % (want_tk, floor))
+        self._save_stars()
+        return None
+
     def run(self, dev):
         log = dev.log
         self.completed_today = None
@@ -2486,6 +2604,7 @@ class StarTowerTask(Task):
             return True
 
         done = 0
+        relocate_fails = 0
         max_rounds = 34
         for rnd in range(max_rounds):
             # ★ 2026-12-24：每场之间是安全断点——优先时段活动（蛋糕犬）开放就先让路
@@ -2529,6 +2648,20 @@ class StarTowerTask(Task):
                 c, cur_tower, _info = self._pick_target(dev, log)
                 if not c and _info.get("retry_yz200"):
                     continue
+                if c:
+                    # ★ 2026-12-25：选完目标后回切目标塔+当前屏重新定位，绝不拿旧坐标点
+                    c = self._relocate_target(dev, log, c, cur_tower)
+                    if c is None:
+                        relocate_fails += 1
+                        if relocate_fails >= 3:
+                            log("连续 %d 次点前重新定位失败 → 停手（不点旧坐标）" % relocate_fails)
+                            try:
+                                dev.note_issue("星塔点前定位失败", "连续 3 次无法在目标塔定位候选层",
+                                               tag="星塔点前定位失败")
+                            except Exception:
+                                pass
+                            return False
+                        continue
             if not c:
                 log("四个塔都扫完：没有未满三星的关卡，200 层也未开放 → 今日结束")
                 self.completed_today = True
@@ -2537,12 +2670,17 @@ class StarTowerTask(Task):
             self._current = c
             self._fail_recorded = False
             res = self._enter_level(dev, log, c, lineup_idx=lineup_idx)
-            if res == "skip_full":
+            if res == "skip_full" or res == "mismatch":
                 dev.sleep(1.0)
                 mimg2, _mits2 = self._to_map(dev, log)
                 if mimg2 is None:
                     nav.back_to_main(dev, log=log)
                     self._to_map(dev, log)
+                if res == "mismatch":
+                    relocate_fails += 1
+                    if relocate_fails >= 3:
+                        log("连续 %d 次预览页楼层不符 → 停手（不盲点）" % relocate_fails)
+                        return False
                 continue
             if res == "no_ticket":
                 log("提示票已用完 → 今天已打完，明天再来")
@@ -2553,6 +2691,7 @@ class StarTowerTask(Task):
                 log("星塔 %s第%d层 开战未成功 → 停手（不标记完成，稍后重试）"
                     % (c["tower"], c["floor"]))
                 return False
+            relocate_fails = 0
 
             st = self._wait_settle(dev, log, 260)
             if st == "no_ticket":
@@ -2579,6 +2718,13 @@ class StarTowerTask(Task):
                     break
                 log("离开结算后没有回到关卡地图 → 停手")
                 return False
+            # 战后地图刷新该账号星级记录（复用本帧 OCR，不额外增耗时）
+            try:
+                now_tower, now_nodes = self._scan_nodes(mimg, mits)
+                self._record_stars(now_tower, now_nodes)
+                self._save_stars()
+            except Exception:
+                pass
             tk2 = self._read_tickets(mimg)
             if tk2 == 0:
                 log("星塔票已清空（共打 %d 场）→ 约 1 小时后再来看（恢复的票继续打）" % done)

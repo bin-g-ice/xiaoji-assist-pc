@@ -5,7 +5,7 @@
 ## 必读顺序
 
 1. `DEVELOPMENT.md` —— 开发手册与全部规范（架构、命令、业务规则、坑位、发版流程）
-2. `WORKLOG.md` —— 每轮变更记录（当前最新到第 36 节）
+2. `WORKLOG.md` —— 每轮变更记录（当前最新到第 38 节）
 3. `README.md` —— 面板功能与用户侧说明
 4. `app/version.py` —— 当前版本（唯一真源）
 
@@ -27,4 +27,4 @@
 4. 涉及发版：更新 GitHub Release + 桌面安装器 + 本地覆盖安装，并 `git commit`。
 5. 跑 `tools/tidy_dev.py`，保证只留最新版本。
 
-当前基线：**v1.5.61**，28 个测试脚本（`test_auto_resolution` 6/6 含瞬时失败重试；`test_anniversary` 7/7 含热气球探险完成结算层；其余见 WORKLOG 29–36）（后续提交见 `git log`）。
+当前基线：**v1.5.63**，29 个测试脚本（`test_auto_resolution` 6/6 含瞬时失败重试；`test_anniversary` 9/9 含特别热气球按小时延迟与纪念展绿色奖励气泡；`test_train_notice_dialog` 4/4 含月卡券注意弹窗/详情页黄按钮与支付弹窗区分；`test_multi_tpl_720` 8/8 含 is_plaza 不误判主街；`test_star_tower_stars` 6/6 含点前重新定位与详细星级记录；其余见 WORKLOG 29–38）（后续提交见 `git log`）。

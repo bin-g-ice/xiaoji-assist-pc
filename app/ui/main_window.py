@@ -3079,8 +3079,8 @@ class MainWindow(QMainWindow):
             lb.setStyleSheet("font-size:12px; color:#CFC9FF;")
             self._form_target.addWidget(lb)
             for ck, title, tip in (
-                ("anniv_balloon", "特别热气球（一天发车一次）",
-                 "点热气球进探险基地 → 探险开始；发车后出现倒计时，回来若有结算点完成"),
+                ("anniv_balloon", "特别热气球（按数小时倒计时）",
+                 "点热气球进探险基地 → 探险开始；发车后读真实倒计时（约8小时）到点自动回来收结算"),
                 ("anniv_dice", "苹果糖饼干的幸运骰子（用完所有骰子）",
                  "勾「一次使用所有骰子」→ 掷骰子 → 最多 → 一次使用 → 点击完成，循环到用完"),
                 ("anniv_museum", "3周年纪念展（补拼图/领奖）",

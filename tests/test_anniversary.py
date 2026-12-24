@@ -10,6 +10,7 @@
 """
 import os
 import sys
+import time
 
 import cv2
 import numpy as np
@@ -206,6 +207,76 @@ def test_balloon_expedition_result_overlay_720():
     assert d.taps and "点击画面继续" in d.taps[0][2], d.taps
     assert abs(d.taps[0][0] - 0.5) < 0.03 and 0.82 <= d.taps[0][1] <= 0.92, d.taps
     assert "探险完成" in " ".join(d.logs), d.logs
+
+
+def test_museum_green_reward_bubble_claim():
+    """★ 2026-12-25：拼完画卷右下绿色奖励气泡（5+5）要点一下领取，再切下一画卷。"""
+    t = AnniversaryTask()
+    im = _img("museum_green_reward_720")
+    assert im.shape[:2] == (720, 1280)
+    assert t._is_green_reward_bubble(im) is True
+    assert t._is_green_reward_bubble(_img("museum_recall")) is False
+    assert t._classify(im, t._its(im)) == "museum_main"
+
+    taps, logs = [], []
+
+    class D:
+        def cap(self):
+            return im
+
+        def tap(self, x, y, why="", *a, **k):
+            taps.append((round(float(x), 3), round(float(y), 3), why))
+
+        def sleep(self, s):
+            pass
+
+        def back(self):
+            pass
+
+        def log(self, m):
+            logs.append(m)
+
+        def save_fail_shot(self, *a, **k):
+            pass
+
+    d = D()
+    t._tpl = lambda img, name, thr=None: (
+        {"score": 0.95, "cx": 0.5, "cy": 0.5} if name == "museum"
+        else {"score": 0.0, "cx": 0.0, "cy": 0.0})
+    t._wait_state = lambda dev, log, wants, **kw: ("museum_main", im, t._its(im))
+    t._back_hub = lambda dev, log, sec=12: True
+    t._sig = lambda img: np.zeros((2, 2))
+    orig_green = t._is_green_reward_bubble
+    once = [True]
+
+    def green_once(x):
+        if not once[0]:
+            return False
+        once[0] = False
+        return orig_green(x)
+
+    t._is_green_reward_bubble = green_once
+    assert t._sub_museum(d, logs.append) is True
+    claim = [x for x in taps if "领取拼图完成奖励" in x[2]]
+    assert claim and abs(claim[0][0] - 0.828) < 0.02 and abs(claim[0][1] - 0.800) < 0.02, taps
+
+
+def test_special_balloon_countdown_defers_by_hours():
+    """★ 2026-12-25：周年庆典特别热气球 08:02:13 = 8 小时，不是一天一次。
+
+    与普通热气球 balloon.py 完全独立：按真实倒计时设 defer_until，
+    不标今日完成，到点自动回来收结算/再发车。
+    """
+    t = AnniversaryTask()
+    its = [{"text": "08:02:13", "cx": 0.50, "cy": 0.53}]
+    sec = t._balloon_wait(its)
+    assert sec == 8 * 3600 + 2 * 60 + 13, sec
+    logs = []
+    before = time.time()
+    assert t._defer_balloon(logs.append, sec, "08:02:13") is False
+    assert logs and "到点自动再来" in logs[0], logs
+    assert before + sec + 10 <= t.defer_until / 1000.0 <= time.time() + sec + 30, t.defer_until
+    assert t._balloon_wait([{"text": "剩余时间", "cx": 0.5, "cy": 0.5}]) == 0
 
 
 def run_all():
