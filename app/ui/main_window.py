@@ -3460,7 +3460,7 @@ class MainWindow(QMainWindow):
             online = False
         if online:
             self.detail_log.appendPlainText("启动账号…")
-            # ★ 2026-12-24：开跑前先检测/统一分辨率 1280×720（后台线程，不卡界面）
+            # ★ 2026-12-24：开跑前先检测/统一分辨率 1920×1080（后台线程，不卡界面）
             threading.Thread(target=self._start_with_res_check,
                              args=(runner, inst), daemon=True,
                              name="start-selected").start()
@@ -3495,7 +3495,7 @@ class MainWindow(QMainWindow):
                                  name="start-all").start()
 
     def _ensure_res_1280x720(self, runner, inst):
-        """开跑前检测实例分辨率：不是 1280×720 就改 MuMu 配置并重启实例（阻塞，放后台线程）。"""
+        """开跑前检测实例分辨率：不是 1920×1080 就改 MuMu 配置并重启实例（阻塞，放后台线程）。"""
         try:
             dev = runner.dev
             if not dev.adb.online():
@@ -3512,7 +3512,7 @@ class MainWindow(QMainWindow):
             return False
 
     def _start_with_res_check(self, runner, inst):
-        """后台线程：先把实例分辨率统一成 1280×720，再通知主线程真正开跑任务。"""
+        """后台线程：先把实例分辨率统一成 1920×1080，再通知主线程真正开跑任务。"""
         rid = str((inst or {}).get("id") or "")
         try:
             self._ensure_res_1280x720(runner, inst)

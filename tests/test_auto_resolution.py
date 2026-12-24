@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""开跑前自动统一分辨率 1280×720 回归（mumusdk.maybe_fix_resolution / ensure_resolution）。"""
+"""开跑前自动统一分辨率 1920×1080 回归（mumusdk.maybe_fix_resolution / ensure_resolution）。"""
 import os
 import sys
 
@@ -60,8 +60,8 @@ def _restore(saved):
         setattr(mumusdk, k, v)
 
 
-def test_already_1280x720_no_change():
-    adb = _FakeAdb([(720, 1280)])
+def test_already_1920x1080_no_change():
+    adb = _FakeAdb([(1920, 1080)])
     logs = []
     saved = _patch()
     try:
@@ -72,8 +72,8 @@ def test_already_1280x720_no_change():
         _restore(saved)
 
 
-def test_1080p_changes_config_and_restarts():
-    adb = _FakeAdb([(1080, 1920), (720, 1280)])
+def test_720p_changes_config_and_restarts():
+    adb = _FakeAdb([(720, 1280), (1920, 1080)])
     logs = []
     restarts = []
 
@@ -92,24 +92,24 @@ def test_1080p_changes_config_and_restarts():
         assert "setting" in args and "-v" in args, args
         kv = {args[i]: args[i + 1] for i in range(len(args) - 1)}
         assert kv.get("-k") is not None
-        # 逐对检查 -k/-val：分辨率按竖屏存 720×1280 / dpi 320（横屏 1280×720）
+        # 逐对检查 -k/-val：分辨率按竖屏存 1080×1920 / dpi 480（横屏 1920×1080）
         pairs = {}
         for i, a in enumerate(args):
             if a == "-k":
                 pairs[args[i + 1]] = args[i + 3]
         assert pairs.get("resolution_mode") == "custom", pairs
-        assert pairs.get("resolution_width.custom") == "720", pairs
-        assert pairs.get("resolution_height.custom") == "1280", pairs
-        assert pairs.get("resolution_dpi.custom") == "320", pairs
+        assert pairs.get("resolution_width.custom") == "1080", pairs
+        assert pairs.get("resolution_height.custom") == "1920", pairs
+        assert pairs.get("resolution_dpi.custom") == "480", pairs
         assert restarts and restarts[0][1] == "改分辨率", restarts
-        assert any("当前 1920×1080" in m for m in logs), logs
-        assert any("已切换为 1280×720" in m for m in logs), logs
+        assert any("当前 1280×720" in m for m in logs), logs
+        assert any("已切换为 1920×1080" in m for m in logs), logs
     finally:
         _restore(saved)
 
 
 def test_setting_failure_does_not_restart():
-    adb = _FakeAdb([(1080, 1920)])
+    adb = _FakeAdb([(720, 1280)])
     logs = []
     restarts = []
     saved = _patch(restart_instance=lambda *a, **k: restarts.append(1) or True)
@@ -124,7 +124,7 @@ def test_setting_failure_does_not_restart():
 
 
 def test_restart_failure_keeps_going():
-    adb = _FakeAdb([(1080, 1920)])
+    adb = _FakeAdb([(720, 1280)])
     logs = []
     saved = _patch(restart_instance=lambda *a, **k: False)
     mumusdk.subprocess = types.SimpleNamespace(run=_FakeRun(0))

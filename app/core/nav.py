@@ -1244,7 +1244,11 @@ def tap_kingdom_event(dev, img=None):
             return p
 
     def ocr_entry(im):
+        # ★ 2026-12-24：OCR 返回顺序里左侧「活动」(0.044,0.408) 常排在底部「王国活动」前面，
+        #   旧逻辑命中第一个就返回 → 点开左侧「活动中心」而不是王国活动面板（720p 模板失配时
+        #   连锁失败）。现在优先底部「王国活动」；主界面上左侧「活动」是活动中心，绝不顶替。
         try:
+            left_act = None
             for it in ocr.read_text(im):
                 t = it["text"]
                 if "王国活动" in t and it["cy"] > 0.72 and 0.02 < it["cx"] < 0.55:
@@ -1252,7 +1256,10 @@ def tap_kingdom_event(dev, img=None):
                 if (not is_plaza(im) and
                         (t == "活动" or ("活动" in t and len(t) <= 3)) and
                         it["cx"] < 0.12 and 0.30 < it["cy"] < 0.52):
-                    return it
+                    if left_act is None:
+                        left_act = it
+            if left_act is not None and in_main_fast(im) is not True:
+                return left_act
         except Exception:
             pass
         return None

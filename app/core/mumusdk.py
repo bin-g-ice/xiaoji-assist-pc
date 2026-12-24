@@ -940,17 +940,18 @@ def restart_instance(serial, adb, timeout=240, log=None, name=None, tag="定时�
     return False
 
 
-# ---------------- 开始任务前自动统一分辨率（1280×720 横屏） ----------------
-# ★ 2026-12-24 用户需求：连接的实例开始任务时自动检测分辨率，不是 1280×720 就改配置。
-#   分辨率降到 720p 后截图/模板匹配/OCR 像素量只剩 44%，识别开销约减半（实测模板分
-#   0.946~1.000、OCR 票数/弹窗正文仍准确）。MuMu 配置里分辨率按「竖屏」存：
-#   竖屏 720×1280 + dpi 320 = 游戏横屏 1280×720（与「模拟器实例」对话框预设一致）。
-RES_TARGET_CFG = (720, 1280, 320)   # (config width, config height, dpi)
-RES_TARGET_LANDSCAPE = (1280, 720)  # 横屏显示尺寸（wm size 归一化后比较）
+# ---------------- 开始任务前自动统一分辨率（1920×1080 横屏） ----------------
+# ★ 2026-12-24 用户需求：连接的实例开始任务时自动检测分辨率，不是 1920×1080 就改配置。
+#   v1.5.59 曾自动切到 1280×720，但 720p 下多个 1080 设计模板得分掉到阈值以下（王国活动
+#   0.773<0.78 等）导致当天大量失败 → v1.5.60 起目标改回 1920×1080（竖屏 1080×1920）。
+#   dpi 480 与 MuMu 默认手机预设 1080:1920:480 一致（与历史 1080p 模板/截图同密度）。
+#   720p 画面仍有 res/720 原生多模板兜底（vision.match_candidates），不再依赖切换分辨率。
+RES_TARGET_CFG = (1080, 1920, 480)   # (config width, config height, dpi)
+RES_TARGET_LANDSCAPE = (1920, 1080)  # 横屏显示尺寸（wm size 归一化后比较）
 
 
 def ensure_resolution(serial, adb, log=None, name=None, cfg=RES_TARGET_CFG):
-    """把实例配置改成 720×1280/dpi320（横屏 1280×720）并重启实例生效。返回 (ok, changed)。"""
+    """把实例配置改成 1080×1920/dpi480（横屏 1920×1080）并重启实例生效。返回 (ok, changed)。"""
     log = log or (lambda m: None)
     width, height, dpi = cfg
     install = find_install()
@@ -1003,7 +1004,7 @@ def ensure_resolution(serial, adb, log=None, name=None, cfg=RES_TARGET_CFG):
 
 
 def maybe_fix_resolution(adb, serial, log=None, name=None):
-    """开始任务前检测：当前分辨率不是 1280×720 横屏才去改。返回 (ok, changed)。
+    """开始任务前检测：当前分辨率不是 1920×1080 横屏才去改。返回 (ok, changed)。
 
     adb 不在线 / 读不到尺寸时直接跳过（不阻塞任务启动，由原有启动流程处理）。
     """

@@ -120,6 +120,47 @@ def test_run_respects_sub_switches():
         settings.get = old
 
 
+def test_720p_dice_screens_and_ocr_variants():
+    """★ 2026-12-24：720p 骰子界面回归。
+
+    - 720p 下 OCR 常把「一次使用所有骰子」漏掉「一」读成「次使用所有骰子」→ 复选框
+      识别失败、只能靠固定坐标（偏左）点，勾不上「一次使用所有骰子」只掷了免费次数；
+    - 绿色勾像素阈值是 1080p 绝对值 1150，720p ROI 只有 ~1600 像素永远达不到 →
+      反复点复选框来回开关。现在按 ROI 面积比例判定。
+    """
+    from app.tasks.anniversary import DICE_USEALL_WORDS
+    t = AnniversaryTask()
+    for name, want in (("dice_main", "dice_main"), ("dice_checked", "dice_main"),
+                       ("dice_use_free", "dice_use"), ("dice_use_paid", "dice_use"),
+                       ("dice_result", "dice_result")):
+        im = _img(name)
+        sm = cv2.resize(im, (1280, 720), interpolation=cv2.INTER_AREA)
+        its = t._its(sm)
+        assert t._classify(sm, its) == want, "%s@720p 识别错误" % name
+        if name == "dice_checked":
+            assert t._green_checked(sm) is True, "720p 已勾选应判 True（比例阈值）"
+        if name == "dice_main":
+            assert t._green_checked(sm) is False
+        if name in ("dice_use_free", "dice_use_paid"):
+            assert t._has(its, DICE_USEALL_WORDS, [0.28, 0.58, 0.76, 0.84]), name
+    # 真实 720p 用户截图：OCR 读成「次使用所有骰子」，仍要能定位复选框（文字左边界 - 0.03）
+    p = os.path.join(ROOT, "tests", "fixtures_anniv_dice.png")
+    im = cv2.imdecode(np.fromfile(p, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert im.shape[:2] == (720, 1280)
+    its = t._its(im)
+    assert t._classify(im, its) == "dice_main"
+    assert t._green_checked(im) is False
+    cb = t._has(its, DICE_USEALL_WORDS, [0.54, 0.82, 0.90, 0.95])
+    assert cb is not None, "720p 漏「一」也要认得出「一次使用所有骰子」"
+    cx = cb["x0"] - 0.030
+    assert 0.59 <= cx <= 0.63, "复选框横坐标应落在方框内：%.3f" % cx
+    # 未分类弹窗兜底：像骰子使用/确认弹窗的才处理，主界面/棋盘不误判
+    assert t._dice_popup([{"text": "确定要使用骰子吗"}, {"text": "确定"}]) is True
+    assert t._dice_popup([{"text": "使用翻滚吧幸运骰子"}]) is True
+    assert t._dice_popup([{"text": "苹果糖饼干的幸运骰子"}]) is False
+    assert t._dice_popup([{"text": "战斗开始"}]) is False
+
+
 def run_all():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     bad = 0

@@ -167,7 +167,9 @@ class ChaosTask(Task):
         return {"cx": mx, "cy": pp["cy"], "src": "镜像:加号模板+OCR数字"}
 
     def _open_popup(self, dev):
-        p = self._tap_tpl(dev, "entry", "entry", 0.88, "大骚动入口", 5, 0.8)
+        # ★ 2026-12-24：720p 下右侧「大骚动」入口被白色绿勾气泡半遮时模板只有 0.83~0.87，
+        #   阈值 0.88 判没找到（今日 16 次失败）；放宽到 0.80（配 res/720 原生模板更稳）。
+        p = self._tap_tpl(dev, "entry", "entry", 0.80, "大骚动入口", 5, 0.8)
         if not p:
             return False
         dev.sleep(1.5)

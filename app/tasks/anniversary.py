@@ -49,9 +49,14 @@ THR = {
     "skip": 0.85,
 }
 
-# 复选框「一次使用所有骰子」绿色勾的 ROI 与像素阈值（实机：未勾 901 / 已勾 1452）
+# 复选框「一次使用所有骰子」绿色勾的 ROI 与绿色像素阈值
+# ★ 2026-12-24：720p 下 ROI 只剩 1620 像素，绝对阈值 1150 永远达不到 → 一直判「未勾选」
+#   → 反复点复选框把它来回开关。改为按 ROI 面积比例判定（1080p 实机 1150/3618≈0.318）。
 CHECK_BOX = [0.585, 0.855, 0.620, 0.905]
 CHECK_GREEN_PX = 1150
+CHECK_GREEN_RATIO = 0.318
+# OCR 在 720p 常把「一次使用所有骰子」的「一」漏掉（读成「次使用所有骰子」）→ 多写法匹配
+DICE_USEALL_WORDS = ("一次使用所有骰子", "次使用所有骰子", "使用所有骰子", "所有骰子")
 
 SUB_KEYS = (
     ("balloon", "特别热气球"),
@@ -140,7 +145,8 @@ class AnniversaryTask(Task):
         # 幸运骰子：投掷结算 / 使用弹窗 / 主界面
         if self._has(its, ["投掷完毕"], [0.25, 0.08, 0.75, 0.25]):
             return "dice_result"
-        if self._has(its, ["使用免费机会", "使用翻滚吧幸运骰子"], [0.25, 0.28, 0.75, 0.46]):
+        if self._has(its, ["使用免费机会", "使用翻滚吧幸运骰子", "翻滚吧幸运骰子",
+                           "使用骰子投掷", "使用骰子"], [0.20, 0.22, 0.80, 0.50]):
             return "dice_use"
         if self._has(its, ["苹果糖饼", "幸运骰子", "幸运般子"], [0.10, 0.08, 0.90, 0.25]) \
                 and self._has(its, ["掷骰子"], [0.75, 0.68, 0.99, 0.92]):
@@ -249,7 +255,9 @@ class AnniversaryTask(Task):
             return False
         g = ((c[:, :, 1].astype(int) > c[:, :, 2].astype(int) + 40)
              & (c[:, :, 1].astype(int) > c[:, :, 0].astype(int) + 20)).sum()
-        return int(g) >= CHECK_GREEN_PX
+        area = max(1, c.shape[0] * c.shape[1])
+        # 比例判定：1080p 与 720p 一致（旧绝对阈值 1150 在 720p 永远不达标）
+        return int(g) >= max(1, int(CHECK_GREEN_RATIO * area))
 
     # ---------------- 子功能 1：特别热气球 ----------------
     def _sub_balloon(self, dev, log):
@@ -291,6 +299,40 @@ class AnniversaryTask(Task):
         return self._handle_generic(dev, log, st2, max_steps=8)
 
     # ---------------- 子功能 2：苹果糖饼干的幸运骰子 ----------------
+    @staticmethod
+    def _brief(its, n=8):
+        return " / ".join((it.get("text") or "") for it in (its or [])[:n])
+
+    def _dice_popup(self, its):
+        """未分类界面是否像骰子「使用/确认」弹窗（OCR 标题与旧写法不同导致 dice_use 没命中）。"""
+        txt = " ".join(self._norm(it.get("text")) for it in its or [])
+        if not txt:
+            return False
+        if any(w in txt for w in ("苹果糖饼", "掷骰子")):
+            return False
+        if not any(w in txt for w in ("骰子", "般子")):
+            return False
+        return any(w in txt for w in ("使用", "投掷", "最多", "确定", "确认", "购买"))
+
+    def _dice_check_all(self, dev, img, its, log):
+        """勾选「一次使用所有骰子」并复核（最多点 2 次）；返回是否已勾上。"""
+        for _ in range(2):
+            if self._green_checked(img):
+                return True
+            cb = self._has(its, DICE_USEALL_WORDS, [0.54, 0.82, 0.90, 0.95])
+            cx, cy = (0.611, 0.880)
+            if cb:
+                # 复选框紧贴文字左侧：用文字左边界定位（比中心偏移稳，720p 漏字也不偏）
+                cx = max(0.02, float(cb.get("x0", cb.get("cx", 0.71) - 0.10)) - 0.030)
+                cy = float(cb.get("cy", 0.88))
+            self._tap(dev, cx, cy, "勾选「一次使用所有骰子」", log)
+            dev.sleep(0.7)
+            img = dev.cap()
+            if img is None:
+                return False
+            its = self._its(img)
+        return self._green_checked(img)
+
     def _sub_dice(self, dev, log):
         img = dev.cap()
         if img is None:
@@ -309,7 +351,8 @@ class AnniversaryTask(Task):
 
         rolls = 0
         no_progress = 0
-        for _ in range(20):
+        shot_once = False
+        for _ in range(30):
             img = dev.cap()
             if img is None:
                 dev.sleep(0.8)
@@ -317,14 +360,11 @@ class AnniversaryTask(Task):
             its = self._its(img)
             st = self._classify(img, its)
             if st == "dice_main":
-                # 勾选「一次使用所有骰子」
-                if not self._green_checked(img):
-                    cb = self._has(its, ["一次使用所有骰子"], [0.60, 0.83, 0.85, 0.93])
-                    cx, cy = (0.603, 0.880)
-                    if cb:
-                        cx, cy = cb["cx"] - 0.098, cb["cy"]
-                    self._tap(dev, cx, cy, "勾选「一次使用所有骰子」", log)
-                    dev.sleep(0.7)
+                # ★ 2026-12-24：先勾选「一次使用所有骰子」并复核；720p OCR 漏「一」字 +
+                #   绿勾绝对阈值过高曾导致复选框没勾上/被来回开关，只掷了免费次数就停。
+                checked = self._dice_check_all(dev, img, its, log)
+                if not checked:
+                    log("幸运骰子 「一次使用所有骰子」未勾上（继续尝试）")
                 # 掷骰子按钮（文字「掷骰子」在按钮上半，按钮中心在其下方 ~0.05）
                 roll = self._has(its, ["掷骰子"], [0.75, 0.68, 0.99, 0.92])
                 if roll:
@@ -335,21 +375,31 @@ class AnniversaryTask(Task):
                 else:
                     log("幸运骰子 没找到掷骰子按钮 → 结束")
                     break
-            elif st == "dice_use":
-                before = no_progress
-                # 使用弹窗：点「最多」，再点「一次使用所有骰子」
-                more = self._has(its, ["最多"], [0.55, 0.52, 0.72, 0.66])
+            elif st == "dice_use" or (st == "unknown" and self._dice_popup(its)):
+                if st == "unknown":
+                    log("幸运骰子 未分类弹窗 → 按使用弹窗处理（OCR：%s）" % self._brief(its))
+                # 使用弹窗：点「最多」，再点「一次使用所有骰子」（OCR 漏字用 DICE_USEALL_WORDS）
+                more = self._has(its, ["最多"], [0.48, 0.44, 0.82, 0.72])
                 if more:
                     self._tap_item(dev, more, "最多", log)
                     dev.sleep(0.5)
-                useall = self._has(its, ["一次使用所有骰子"], [0.32, 0.64, 0.68, 0.79])
+                useall = self._has(its, DICE_USEALL_WORDS, [0.28, 0.58, 0.76, 0.84])
                 if useall:
                     self._tap_item(dev, useall, "一次使用所有骰子", log)
                 else:
-                    self._tap(dev, 0.50, 0.721, "一次使用所有骰子", log)
+                    # 找不到复选框就找确认/使用类按钮（排除复选框文字本身）
+                    btn = None
+                    for it in self._find(its, ["确定", "确认", "投掷", "购买", "使用"],
+                                         [0.26, 0.45, 0.76, 0.92]):
+                        if "骰子" in self._norm(it.get("text")):
+                            continue
+                        btn = it
+                        break
+                    if btn is not None:
+                        self._tap_item(dev, btn, "弹窗「%s」" % self._norm(btn.get("text")), log)
+                    else:
+                        self._tap(dev, 0.50, 0.721, "一次使用所有骰子", log)
                 dev.sleep(1.5)
-                if no_progress == before:
-                    pass
             elif st == "dice_result":
                 rolls += 1
                 no_progress = 0
@@ -365,9 +415,12 @@ class AnniversaryTask(Task):
                     break
             else:
                 no_progress += 1
-                log("幸运骰子 等待弹出使用/结算（%s，第 %d 次）" % (st, no_progress))
-                if no_progress >= 3:
+                log("幸运骰子 等待弹出使用/结算（%s，第 %d 次，OCR：%s）"
+                    % (st, no_progress, self._brief(its)))
+                if not shot_once:
+                    shot_once = True
                     dev.save_fail_shot("anniv_dice_no_popup")
+                if no_progress >= 4:
                     break
                 dev.sleep(1.2)
             if rolls >= 12:

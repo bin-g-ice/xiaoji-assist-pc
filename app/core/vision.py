@@ -113,9 +113,11 @@ def _search_region(img, box, tpl):
     return x0, y0, rw, rh
 
 
-def match_region(img, name, box):
+def match_region(img, name, box, scale=None):
     """返回 (roi, tpl, x0, y0) 或 None。"""
-    tpl = scaled_tpl(name, min(img.shape[1], img.shape[0]) / 1080.0)
+    if scale is None:
+        scale = min(img.shape[1], img.shape[0]) / 1080.0
+    tpl = scaled_tpl(name, scale)
     if tpl is None:
         return None
     reg = _search_region(img, box, tpl)
@@ -126,9 +128,62 @@ def match_region(img, name, box):
     return roi, tpl, x0, y0
 
 
+# ★ 2026-12-24 多模板适配（720p 原生模板）：
+#   老模板（res/*.png，按 1080 设计）原样保留、不删除；另外允许在 res/720/ 放同名
+#   720p 原生截图裁出来的模板。识别时按候选列表依次匹配、取最高分：
+#     1) 画面接近 720p 且存在 res/720/<模板名> → 先用原生 720 模板（scale = 短边/720）；
+#     2) 若命中已足够高（>= MATCH_ALT_SKIP）或没有 720 模板 → 跳过老模板省 CPU；
+#     3) 否则回退老模板（scale = 短边/1080），两者取较高分。
+#   这样旧模板继续服务 1080p/其他分辨率，720p 用清晰的原生模板，互不覆盖。
+TPL_ALT_DIR = "720"
+TPL_ALT_BASE = 720.0
+MATCH_ALT_SKIP = 0.90
+
+
+def alt_tpl_name(name):
+    """存在 res/720/<name> 时返回 "720/<name>"，否则 None。"""
+    if not name or name.startswith(TPL_ALT_DIR + "/"):
+        return None
+    alt = TPL_ALT_DIR + "/" + name
+    try:
+        return alt if os.path.isfile(res_path(alt)) else None
+    except Exception:
+        return None
+
+
+def _match_one(img, name, scale, box):
+    """单模板匹配：返回 (score, cx, cy) 或 None。"""
+    got = match_region(img, name, box, scale)
+    if got is None:
+        return None
+    roi, tpl, x0, y0 = got
+    res = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
+    if res.size == 0:
+        return None
+    _, mx, _, ml = cv2.minMaxLoc(res)
+    h, w = img.shape[:2]
+    th, tw = tpl.shape[:2]
+    return (float(mx),
+            (x0 + ml[0] + tw / 2.0) / w,
+            (y0 + ml[1] + th / 2.0) / h)
+
+
+def match_candidates(img, name):
+    """当前画面下的 (模板名, 缩放) 候选列表（720 原生优先，老模板兜底）。"""
+    mn = min(img.shape[1], img.shape[0])
+    cands = []
+    if abs(mn - TPL_ALT_BASE) <= 40:
+        alt = alt_tpl_name(name)
+        if alt:
+            cands.append((alt, mn / TPL_ALT_BASE))
+    cands.append((name, mn / 1080.0))
+    return cands
+
+
 def _best_match(img, name, box):
     """模板最高分 + 位置（整图归一化）：返回 (score, cx, cy)，没匹配到 (0.0, 0.0, 0.0)。
 
+    多模板：720p 画面优先匹配 res/720 原生模板，不够高再回退老模板取较高分。
     按「画面内容签名 + 模板名 + 搜索框」缓存 2 秒：画面没变就复用，画面一变立即重算。
     """
     key = None
@@ -143,21 +198,21 @@ def _best_match(img, name, box):
                 _MATCH_CACHE.pop(key, None)
     except Exception:
         key = None
-    got = match_region(img, name, box)
-    if got is None:
-        out = (0.0, 0.0, 0.0)
-    else:
-        roi, tpl, x0, y0 = got
-        res = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
-        if res.size == 0:
-            out = (0.0, 0.0, 0.0)
-        else:
-            _, mx, _, ml = cv2.minMaxLoc(res)
-            h, w = img.shape[:2]
-            th, tw = tpl.shape[:2]
-            out = (float(mx),
-                   (x0 + ml[0] + tw / 2.0) / w,
-                   (y0 + ml[1] + th / 2.0) / h)
+    out = (0.0, 0.0, 0.0)
+    try:
+        cands = match_candidates(img, name)
+    except Exception:
+        cands = [(name, min(img.shape[1], img.shape[0]) / 1080.0)]
+    for idx, (nm, sc) in enumerate(cands):
+        try:
+            r = _match_one(img, nm, sc, box)
+        except Exception:
+            r = None
+        if r is not None and r[0] > out[0]:
+            out = r
+        # 原生 720 模板已经足够可信 → 不用再跑老模板（省 CPU）
+        if idx == 0 and len(cands) > 1 and out[0] >= MATCH_ALT_SKIP:
+            break
     if key is not None:
         try:
             if len(_MATCH_CACHE) >= _MATCH_CACHE_MAX:
@@ -187,10 +242,18 @@ def find_tpl_pos(img, name, box, thr=0.85):
 
 
 def find_tpl_all(img, name, box, thr=0.80, maxn=8):
-    """多实例匹配：NMS（模板 60% 内视为同一目标），按 cx 升序。"""
-    got = match_region(img, name, box)
-    if got is None:
-        return []
+    """多实例匹配：NMS（模板 60% 内视为同一目标），按 cx 升序；720p 优先原生模板。"""
+    for nm, sc in match_candidates(img, name):
+        got = match_region(img, nm, box, sc)
+        if got is None:
+            continue
+        out = _find_tpl_all_roi(img, got, thr, maxn)
+        if out:
+            return out
+    return []
+
+
+def _find_tpl_all_roi(img, got, thr=0.80, maxn=8):
     roi, tpl, x0, y0 = got
     th, tw = tpl.shape[:2]
     res = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
