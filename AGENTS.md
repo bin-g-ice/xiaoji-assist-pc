@@ -5,7 +5,7 @@
 ## 必读顺序
 
 1. `DEVELOPMENT.md` —— 开发手册与全部规范（架构、命令、业务规则、坑位、发版流程）
-2. `WORKLOG.md` —— 每轮变更记录（当前最新到第 19 节）
+2. `WORKLOG.md` —— 每轮变更记录（当前最新到第 33 节）
 3. `README.md` —— 面板功能与用户侧说明
 4. `app/version.py` —— 当前版本（唯一真源）
 
@@ -27,4 +27,4 @@
 4. 涉及发版：更新 GitHub Release + 桌面安装器 + 本地覆盖安装，并 `git commit`。
 5. 跑 `tools/tidy_dev.py`，保证只留最新版本。
 
-当前基线：**v1.5.56**，23 个测试脚本（新增 `test_bounty_arena_fix` 3/3；其余见 WORKLOG 29–31）（后续提交见 `git log`）。
+当前基线：**v1.5.58**，25 个测试脚本（新增 `test_err_popup` 4/4；其余见 WORKLOG 29–33）（后续提交见 `git log`）。

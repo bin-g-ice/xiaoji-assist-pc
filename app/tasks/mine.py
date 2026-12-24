@@ -73,6 +73,7 @@ def merge_rows(items, ymax):
 class MineTask(Task):
     key = "mine"
     label = "矿山"
+    long_running = True       # 可能连跑 >10 分钟：优先时段活动快开放时先让路
 
     def __init__(self):
         self._cart_checked = False

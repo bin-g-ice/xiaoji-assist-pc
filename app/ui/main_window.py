@@ -15,7 +15,7 @@ import uuid
 
 import cv2
 from PySide6.QtCore import (
-    QEasingCurve, QObject, QPropertyAnimation, QRectF, Qt, QTimer, Signal,
+    QEasingCurve, QEvent, QObject, QPropertyAnimation, QRectF, Qt, QTimer, Signal,
 )
 from PySide6.QtGui import (
     QAction, QColor, QIcon, QImage, QLinearGradient, QPainter, QPen, QPixmap,
@@ -3998,8 +3998,16 @@ class MainWindow(QMainWindow):
 
     # ---------------- 预览 ----------------
     def _tick_preview(self):
-        if self._preview_busy or not self._selected or not self.isVisible():
+        # ★ 2026-12-24：最小化（isVisible 仍为 True）时旧逻辑还在 4fps 截图+重绘，
+        #   白耗 ~10% 单核；画面控件不在当前页时也停掉。
+        if (self._preview_busy or not self._selected or not self.isVisible()
+                or self.isMinimized()):
             return
+        try:
+            if not self.preview.isVisible():
+                return
+        except Exception:
+            pass
         if time.time() < self._preview_retry_at:   # 截图失败后退避，别刷屏
             return
         serial = self._selected.inst.get("serial")
@@ -4422,6 +4430,13 @@ class MainWindow(QMainWindow):
         now = time.time()
         if not force and now - getattr(self, "_last_prog_tick", 0) < 1.0:
             return
+        # ★ 2026-12-24：窗口隐藏/最小化时没人看，别每秒对 60+ 个控件 unpolish/polish 重算样式
+        if not force:
+            try:
+                if self.isMinimized() or not self.isVisible():
+                    return
+            except Exception:
+                pass
         self._last_prog_tick = now
         from ..core import progress as P
         from ..tasks.plaza import MAIL_DAILY_MAX
@@ -4718,8 +4733,57 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _sync_preview_timer(self):
+        """预览定时器按窗口状态启停：隐藏/最小化停；后台降到 1fps；前台 4fps。"""
+        try:
+            active = bool(self.isVisible() and not self.isMinimized())
+        except Exception:
+            active = False
+        try:
+            if not active:
+                if self.preview_timer.isActive():
+                    self.preview_timer.stop()
+                return
+            try:
+                on_preview_page = self.preview.isVisible()
+            except Exception:
+                on_preview_page = True
+            if not on_preview_page:
+                if self.preview_timer.isActive():
+                    self.preview_timer.stop()
+                return
+            interval = 250 if self.isActiveWindow() else 1000
+            if self.preview_timer.interval() != interval:
+                self.preview_timer.setInterval(interval)
+            if not self.preview_timer.isActive():
+                self.preview_timer.start(interval)
+        except Exception:
+            pass
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        try:
+            if event.type() in (QEvent.WindowStateChange, QEvent.ActivationChange):
+                self._sync_preview_timer()
+                if self.isVisible() and not self.isMinimized():
+                    QTimer.singleShot(0, lambda: self._refresh_task_progress(force=True))
+        except Exception:
+            pass
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        try:
+            self._sync_preview_timer()
+        except Exception:
+            pass
+
     def showEvent(self, event):
         super().showEvent(event)
+        try:
+            QTimer.singleShot(0, self._sync_preview_timer)
+            QTimer.singleShot(0, lambda: self._refresh_task_progress(force=True))
+        except Exception:
+            pass
         # 首次显示：整窗 320ms 淡入（之后从托盘点出来不再闪）
         if not getattr(self, "_shown_fade_done", False):
             self._shown_fade_done = True

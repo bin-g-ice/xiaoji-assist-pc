@@ -64,6 +64,7 @@ class CandyArenaTask(Task):
     key = "candy_arena"
     label = "糖果擂台赛"
     daily = True
+    long_running = True       # 可能连跑 >10 分钟：优先时段活动快开放时先让路
 
     def __init__(self):
         self._season_logged = False
@@ -1101,6 +1102,8 @@ class CandyArenaTask(Task):
         done = 0
         max_rounds = 30
         for rnd in range(max_rounds):
+            # ★ 2026-12-24：每场之间是安全断点——优先时段活动（蛋糕犬）开放就先让路
+            dev.yield_point()
             img, its, st = self._to_arena(dev, log)
             if img is None:
                 if self.completed_today is True:

@@ -32,7 +32,10 @@ CLAIM_EXACT = {"一次领回", "一次领取", "全部领取", "领取全部",
 CONFIRM_MODAL_WORDS = ("已移动至仓库", "请在仓库里确认", "仓库里确认",
                        "自选宝箱已移动", "已移至仓库",
                        # 2026-12-24 糖果擂台赛排名变动弹窗（居中无 X，只有绿色「确认」）
-                       "排名变动", "排名变化")
+                       "排名变动", "排名变化",
+                       # 2026-12-24 游戏异常提示弹窗「似乎发生了意想不到的问题…」→ 点确认
+                       "意想不到的问题", "意想不到", "请再试试看", "问题依旧",
+                       "重启游戏再试", "请重启游戏")
 CONFIRM_MODAL_BOX = [0.28, 0.52, 0.72, 0.84]
 CONFIRM_OK_WORDS = {"确认", "确定", "知道了", "好", "确认!"}
 
@@ -573,11 +576,17 @@ def close_any(dev, img, log=None):
 NET_MSG_WORDS = ("网络联机状态", "请确认网络状态", "无法使用广场服务器",
                  "网络连接", "网络异常", "连接失败", "联机状态",
                  "服务器繁忙", "无法连接服务器", "无法使用服务器")
+# ★ 2026-12-24 用户实机截图（蛋糕犬结算「游戏结果」页上弹出，盖住「离开」）：
+#   「哎呀！似乎发生了意想不到的问题，请再试试看呢。如果问题依旧，请重启游戏再试一把。」
+#   居中弹窗 + 绿色「确认」@(0.50,0.70)，和网络提示同一套处理：点确认关掉再继续。
+#   不关掉的话 dog_party 的「离开」模板仍 0.97 命中 → 狂点被遮住的离开、虚增场次。
+ERR_DLG_WORDS = ("意想不到的问题", "意想不到", "请再试试看", "问题依旧",
+                 "重启游戏再试", "请重启游戏")
 NET_OK_WORDS = {"确认", "确定", "重试", "重新连接", "确认重试", "确定重试"}
 
 
 def _net_dialog_scan(img):
-    """网络/服务器错误弹窗：返回 (提示原文, 确认按钮 item) 或 (None, None)。
+    """网络/服务器错误 + 游戏异常提示弹窗：返回 (提示原文, 确认按钮 item) 或 (None, None)。
 
     先做便宜的遮罩预判（is_modal），疑似弹窗才裁剪 OCR。
     ★ 2026-12-16：旧版 dismiss_net_dialog 把提示正文「请确认网络状态。」当按钮点
@@ -599,7 +608,7 @@ def _net_dialog_scan(img):
     btn = None
     for it in items:
         t = re.sub(r"\s+", "", str(it.get("text") or ""))
-        if any(w in t for w in NET_MSG_WORDS):
+        if any(w in t for w in NET_MSG_WORDS) or any(w in t for w in ERR_DLG_WORDS):
             hit = t
         if t in NET_OK_WORDS and 0.25 <= it["cx"] <= 0.75 \
                 and 0.55 <= it["cy"] <= 0.88:
@@ -613,15 +622,15 @@ def net_dialog_open(img):
 
 
 def dismiss_net_dialog(dev, img, log=None):
-    """网络波动/服务器错误提示：「确认/重试」按钮点掉（OCR 定位按钮，不盲点）。"""
+    """网络/服务器错误、游戏异常提示：「确认/重试」按钮点掉（OCR 定位按钮，不盲点）。"""
     hit, btn = _net_dialog_scan(img)
     if not hit:
         return False
     log = log or dev.log
     if not btn:
-        log("网络提示「%s」，但没认出「确认」按钮 → 不盲点" % hit)
+        log("提示弹窗「%s」，但没认出「确认」按钮 → 不盲点" % hit)
         return False
-    log("网络提示「%s」→ 点「%s」@(%.3f,%.3f)"
+    log("提示弹窗「%s」→ 点「%s」@(%.3f,%.3f)"
         % (hit, btn["text"], btn["cx"], btn["cy"]))
     dev.tap(btn["cx"], btn["cy"], "OCR:" + btn["text"])
     dev.sleep(1.0)
@@ -837,7 +846,10 @@ def scan_login(img):
                                 "正在检查资源", "检查资源数据")):
             loading = True
         # 下载进度条（底部「14.4% 19.0MB / 131.8MB」）：继续等，别当卡死去点 X
-        if it["cy"] > 0.93 and ("MB" in t.upper() or "%" in t):
+        # ★ 2026-12-24：只认带 MB 的下载进度——周年庆典大界面底部也有「3.18% / 25% /
+        #   50% / 75% / 100%」全服进度条，旧逻辑把它当下载中 → back_to_main 静默
+        #   空等 20 分钟，蛋糕犬 10:00 窗口被拖到重启游戏才恢复。
+        if it["cy"] > 0.93 and "MB" in t.upper():
             loading = True
         if "有可下载的数据" in t or "下载数据" in t or "最新数据" in t:
             has_data = True

@@ -4,7 +4,7 @@
 > **硬性约定：每一次开发/修复/发版都必须同步更新本手册与 `WORKLOG.md`**，这样换模型、换设备、换人都能直接接着做。
 > 任何 AI 编码代理进入本仓库，先读根目录 `AGENTS.md`，再读本文件。
 
-当前版本：**1.5.56**（版本号唯一真源：`app/version.py`）
+当前版本：**1.5.58**（版本号唯一真源：`app/version.py`）
 源码仓库：`https://github.com/bin-g-ice/xiaoji-assist-pc.git`
 主运行目录：`D:\小鸡辅助`
 唯一实机验证实例：**`饼干人2 = 127.0.0.1:16416`**（另有 16448、16449 用于日常运行；测试一律在 16416 做）
@@ -17,7 +17,7 @@
 
 1. `AGENTS.md` —— 强制规则与每次开发必做清单
 2. 本文件 `DEVELOPMENT.md` —— 架构、规范、业务规则、坑位
-3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 31 节）
+3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 33 节）
 4. `README.md` —— 面板功能、已移植任务、用户侧发版流程
 5. `res/update.json` —— 在线更新源与 CDN 地址
 
@@ -122,7 +122,8 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 1. **安全闸 `_gtap` / `_gswipe`（`app/core/nav.py`）**：点击/滑动前用 `_classify` 判定界面，只允许白名单状态动作；右上角货币栏禁止点击，避免点错资源。
 2. **证据来源 `dev.tap(x, y, src)`**：`src` 写明 `模板:/OCR:/图色:`；无 src 且附近 2 秒无证据只提示不硬拦（`strict_tap` 可硬拒）。
 3. **弹窗关闭：返回键优先**（2026-12-24 用户明确要求）：`close_any()` / `settle_into_game()` / `back_to_main()` 先 `dismiss_confirm_modal()`（居中无 X 确认弹窗点绿色「确认」），否则先 `dev.back()`；`back_to_main` 连续返回 2 次仍无效才尝试弹窗自己的 X，绝不反复点页面右上 X。历史教训：糖果擂台赛「排名变动」弹窗反复点 X 16 次关不掉，而返回键一次就能关。弹窗内 X 区域定义仍为 `MODAL_X_BOX = [0.62, 0.02, 0.84, 0.17]`，`find_x` 对弹窗内 X（模板分 ~0.93）优先于页面右上 X（~0.85）。居中弹窗 X 坐标定义仍见第 4 条。
-4. **无 X 居中「确认」弹窗单独识别**（v1.5.43 / 2026-12-24 扩展）：`CONFIRM_MODAL_WORDS`（「已移动至仓库 / 请在仓库里确认 / 排名变动 / 排名变化」）+ `dismiss_confirm_modal()` 点绿色「确认」按钮，挂在 `tap_continue` / `settle_done` / `back_to_main` / `close_any` / `candy_arena._to_arena`。历史教训：王国通行证领奖「自选宝箱已移至仓库」卡死 2 分钟以上；糖果擂台赛排名变动弹窗盖在主界面上被误判 `ca_main` 点「挑战」。
+4. **无 X 居中「确认」弹窗单独识别**（v1.5.43 / 2026-12-24 扩展）：`CONFIRM_MODAL_WORDS`（「已移动至仓库 / 请在仓库里确认 / 排名变动 / 排名变化 / 意想不到的问题 / 请再试试看 / 重启游戏再试」）+ `dismiss_confirm_modal()` 点绿色「确认」按钮，挂在 `tap_continue` / `settle_done` / `back_to_main` / `close_any` / `candy_arena._to_arena`。历史教训：王国通行证领奖「自选宝箱已移至仓库」卡死 2 分钟以上；糖果擂台赛排名变动弹窗盖在主界面上被误判 `ca_main` 点「挑战」。
+   - **游戏异常提示弹窗**（v1.5.58）：原文「哎呀！似乎发生了意想不到的问题，请再试试看呢。如果问题依旧，请重启游戏再试一把。」+ 绿色「确认」@(0.50,0.703)，实机盖在蛋糕犬结算「游戏结果」页上。`nav.ERR_DLG_WORDS` 并入 `_net_dialog_scan`（`net_dialog_open` / `dismiss_net_dialog` 对所有调用点生效：back_to_main / settle_done / settle_into_game / dog_party / mine / star_tower 等），`in_main` / `in_main_fast` 经 `net_dialog_open` 自动排除；`dog_party._classify` 先判 `net_dialog_open` → 返回 `"popup"`（否则「离开」模板 0.97 仍命中会被当正常结算页、狂点被遮住的离开并虚增场次），`run()` 里 popup 分支点确认、连续 6 帧关不掉才存图停手。夹具 `tests/fixtures_err_popup.png`。
 4. **失败截图降噪**：`save_fail_shot` 同 tag 5 分钟限流 + 画面指纹（32×18 灰度 blake2s）10 分钟内跨 tag 去重；日志仍逐条保留。正常空状态返回 `skip`，不存失败图。
 5. **中文输入统一 `ADB_INPUT_B64`**：内置 `res/ADBKeyboard.apk`，`_ensure_adb_keyboard` 自动 `adb push` + `pm install -r` + `ime enable` + `ime set`；输入法不可用时直接 `return False` 放弃自动配阵容，绝不空输入乱点。
 6. **OCR 容错**：允许的错字/变体要显式容错（如「唐果擂台赛」→糖果擂台赛），但标签类要用精确匹配排除锁提示（裂隙 `_find_tab` 排除「通过/解锁/通关/需要/完成/开启」）。
@@ -252,8 +253,8 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 
 ## 7. 测试与验收规范
 
-- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 23 个：
-  `test_anniversary`、`test_arena_recall`、`test_bounty_arena_fix`、`test_bounty_reward`、`test_candy_arena`、`test_confirm_rank_modal`、`test_dog_party`、`test_frame_orientation`、`test_ghost_scope`、`test_issue_collect`、`test_mail_progress`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_opt_20261223`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_star_tower_scroll_speed`、`test_star_tower_stars`、`test_wish_shortage`、`test_yanshi`。
+- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 25 个：
+  `test_anniversary`、`test_arena_recall`、`test_bounty_arena_fix`、`test_bounty_reward`、`test_candy_arena`、`test_confirm_rank_modal`、`test_dog_party`、`test_err_popup`、`test_frame_orientation`、`test_ghost_scope`、`test_issue_collect`、`test_mail_progress`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_opt_20261223`、`test_powder_lib`、`test_priority_and_anniv_fix`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_star_tower_scroll_speed`、`test_star_tower_stars`、`test_wish_shortage`、`test_yanshi`。
 - 新增修复必须补对应回归测试；改核心识别逻辑优先用真实过程截图 fixture。
 - 实机验证只用 `饼干人2 = 127.0.0.1:16416`；日志审计看任务完成/失败、星星塔 14 场「离开」坐标 `(0.770,0.905)` 为胜、`(0.915)` 为败。
 - 发版前确认：全套测试 rc=0、桌面安装器版本正确、GitHub Release 资产齐全、`git status` 干净。
@@ -302,3 +303,5 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 29 节：UI 布局再调整——账号页全局控制回中列（单项功能下方）；账号页任务配置清单按轮询时间排序（进行中→待运行→倒计时升序→今日完成→未勾选）；任务页改上下排布（详细配置在上、物品库在下填满高度）；激活页重排为授权主视觉+概览磁贴+试用功能清单+激活步骤（v1.5.53）
 - 30 节：账号页中列账号卡拉长填满空白；任务页右侧改为「详细配置 / 物品库」两个可收缩窗口（全展开 1/3 : 2/3，只展开一个占满，都收起占一小条；卡片头「收起▾/展开▸」切换）（v1.5.54 / v1.5.55）
 - 31 节：每日悬赏胜利画面残留计时被误判战斗中导致卡结算（结算横幅优先判非战斗）；`task_due_map` 补上非映射任务主键冷却（热气球 4 小时真实到点显示，不再 15 分）；日常竞技场不再读门票剩余，有票一直打，弹「补充入场券」弹窗即今日完成关弹窗收工（v1.5.56）
+- 32 节：CPU 占用分析并修复（最小化/隐藏停预览、非活动 1fps、隐藏跳过进度刷新）；长任务 15 分钟保护期让路 + `PriorityYield` 战斗间断点插队蛋糕犬 + 立即续跑；dog_party 主界面广告弹窗点 X 重试；`scan_login` 只认 MB 进度条（周年庆大界面百分比不再误判下载）；周年庆典 `_wait_state` hub 宽限期 + 子功能未完成不标完成；星星塔 0 票不标完成、每小时回来看恢复票继续打（v1.5.57）
+- 33 节：游戏异常提示弹窗「似乎发生了意想不到的问题…请重启游戏再试一把」识别（`ERR_DLG_WORDS` 并入 `_net_dialog_scan` + `CONFIRM_MODAL_WORDS`），dog_party 先判 popup 再判 result，点确认后只点一次离开不虚增场次（v1.5.58）

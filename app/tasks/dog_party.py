@@ -119,6 +119,14 @@ class DogPartyTask(Task):
 
     def _classify(self, img):
         """按模板识别当前界面（实测 8 张截图互不串分，命中 1.0 / 未命中 0.0）。"""
+        # ★ 2026-12-24 实机：结算「游戏结果」页被异常提示弹窗（「似乎发生了意想不到的问题…」）
+        #   盖住时，右下「离开」模板仍 0.97 命中。不先排除会被当成正常结算页，
+        #   反复点被弹窗吃掉的「离开」还虚增场次 → 这里先判弹窗。
+        try:
+            if nav.net_dialog_open(img):
+                return "popup"
+        except Exception:
+            pass
         if self._tpl(img, "leave")["score"] >= THR:
             return "result"
         if self._tpl(img, "matching")["score"] >= THR:
@@ -238,6 +246,8 @@ class DogPartyTask(Task):
         title_frames = 0
         match_logged = False
         match_since = 0.0
+        popup_tries = 0
+        popup_frames = 0
 
         for _step in range(1600):
             img = dev.cap()
@@ -249,6 +259,22 @@ class DogPartyTask(Task):
                 continue
             st = self._classify(img)
             nowm = time.monotonic()
+
+            # ---- 异常提示弹窗（「意想不到的问题…请重启游戏再试一把」）：点确认关掉 ----
+            if st == "popup":
+                popup_frames += 1
+                if popup_frames > 6:
+                    log("异常提示弹窗（意想不到的问题）连续 %d 次关不掉 → 存图停手" % popup_frames)
+                    dev.save_fail_shot("dog_party_err_popup")
+                    nav.back_to_main(dev)
+                    return False
+                if nav.dismiss_confirm_modal(dev, img, log):
+                    dev.sleep(0.8)
+                    continue
+                log("异常提示弹窗 → 第 %d 次重试识别「确认」按钮" % popup_frames)
+                dev.sleep(0.8)
+                continue
+            popup_frames = 0
 
             # ---- 结算页：任何阶段看到都优先点「离开」----
             if st == "result":
@@ -291,11 +317,24 @@ class DogPartyTask(Task):
                 if st == "main":
                     its = self._ocr(img, [0.0, 0.78, 1.0, 1.0], scale=1.5)
                     if not self._tap_adv(dev, img, its, log):
+                        # ★ 2026-12-24 实机：主界面有时被活动/服装广告弹窗（如「传奇服装」
+                        #   大图）盖住，「冒险」按钮模板/OCR 都被挡 → 以前直接停手，10:00
+                        #   窗口白跑一次。这里先点弹窗右上角 X 关掉再重试。
+                        fx = nav.find_x(img)
+                        if fx and popup_tries < 5:
+                            popup_tries += 1
+                            log("主界面被弹窗遮挡（没认出「冒险」）→ 点右上 X 关闭 (%d/5)"
+                                % popup_tries)
+                            dev.tap(fx["cx"], fx["cy"], "图色:关闭主界面弹窗X")
+                            dev.sleep(1.2)
+                            continue
                         log("主界面没认出「冒险」→ 停手")
                         return False
+                    popup_tries = 0
                     dev.sleep(2.4)
                     continue
                 if st == "adv":
+                    popup_tries = 0
                     r = self._tap_card(dev, log)
                     if r == "end":
                         self.completed_today = True

@@ -96,6 +96,7 @@ class RiftGuardianTask(Task):
     key = "rift_guardian"
     label = "裂隙守护者"
     daily = True
+    long_running = True       # 可能连跑 >10 分钟：优先时段活动快开放时先让路
 
     def __init__(self):
         self.completed_today = False
@@ -896,6 +897,9 @@ class RiftGuardianTask(Task):
                 if time.monotonic() < battle_pending_until:
                     dev.sleep(0.8)
                     continue
+                # ★ 2026-12-24：两场战斗之间是安全断点——优先时段活动（蛋糕犬）开放就
+                #   让路先做活动，活动做完 runner 会立刻回来继续清票（不浪费已开的战斗）
+                dev.yield_point()
                 if not mode_checked:
                     self._ensure_mode(dev, img, log)
                     mode_checked = True

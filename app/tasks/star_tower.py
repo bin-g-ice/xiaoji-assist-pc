@@ -10,8 +10,8 @@
 →「战斗开始」→（未装载配料：勾「今日不再显示」+ 确认）
 → 等结算：「达成星星任务」点击完成 →「属性强化」点击完成 → 结算页「离开」
 → 右侧切塔箭头去下一个塔（打一票换一个塔）→ 重复直到票清空。
-★ 2026-12-18 用户最终口径：票清空即视为当天打完，写 completed_today=True；
-  票虽会随时间恢复（约 1 张/小时），但恢复的票当天不再管，第二天再打。
+★ 2026-12-18 口径：票清空即视为本轮打完；★ 2026-12-24 用户改为：票会随时间恢复
+  （约 1 张/小时），清空后不写今日完成，按 60 分钟轮询回来看，有恢复的票继续打。
   赛季结束 / 活动下线 / 全塔三星 / 明确「次数已用完」同样今日不再执行。
 
 ★ 安全闸（用户 2026-12-17：绝不能点到商店/乱消费）：
@@ -245,6 +245,7 @@ class StarTowerTask(Task):
     key = "star_tower"
     label = "共鸣星星塔"
     daily = True
+    long_running = True       # 可能连跑 >10 分钟：优先时段活动快开放时先让路
 
     def __init__(self):
         self._e_dark = None
@@ -2476,14 +2477,20 @@ class StarTowerTask(Task):
         tk = self._read_tickets(img)
         log("共鸣星星塔当前票：%s" % (str(tk) if tk >= 0 else "未读出"))
         if tk == 0:
-            log("共鸣星星塔当前 0 票 → 今天已打完，明天再来（恢复的票当天不再管）")
-            self.completed_today = True      # 票清空即当日完成，runner 写 daily 标记
+            # ★ 2026-12-24 用户：「怎么星星塔没有打」——票会随时间恢复（约 1 张/小时），
+            #   旧规则清票即标记今日完成、恢复的票当天不管，结果早上清完一整天不再进。
+            #   现在不写今日完成：按 60 分钟轮询回来，有恢复的票就继续打。
+            log("共鸣星星塔当前 0 票 → 约 1 小时后再来看（恢复的票继续打）")
+            self.completed_today = False
             nav.back_to_main(dev)
             return True
 
         done = 0
         max_rounds = 34
         for rnd in range(max_rounds):
+            # ★ 2026-12-24：每场之间是安全断点——优先时段活动（蛋糕犬）开放就先让路
+            #   做活动，活动做完 runner 会立刻回来继续打剩下的票
+            dev.yield_point()
             img, its = self._to_map(dev, log)
             if img is None:
                 if done > 0:
@@ -2501,8 +2508,8 @@ class StarTowerTask(Task):
                 return False
             tk = self._read_tickets(img)
             if tk == 0:
-                log("星塔票已清空（已打 %d 场）→ 今天已打完，明天再来" % done)
-                self.completed_today = True
+                log("星塔票已清空（已打 %d 场）→ 约 1 小时后再来看（恢复的票继续打）" % done)
+                self.completed_today = False
                 break
 
             lineup_idx = 0
@@ -2574,8 +2581,8 @@ class StarTowerTask(Task):
                 return False
             tk2 = self._read_tickets(mimg)
             if tk2 == 0:
-                log("星塔票已清空（共打 %d 场）→ 今天已打完，明天再来" % done)
-                self.completed_today = True
+                log("星塔票已清空（共打 %d 场）→ 约 1 小时后再来看（恢复的票继续打）" % done)
+                self.completed_today = False
                 break
             # 打一票换一个塔：点右侧跳转箭头去下一个塔
             self._tap_next_tower(dev, log, c["tower"])

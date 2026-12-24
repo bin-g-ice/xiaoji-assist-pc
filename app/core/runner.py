@@ -9,8 +9,13 @@ import traceback
 
 from ..config import TASK_ORDER, DailyState
 from . import cooldown as CD, license as LIC, mumusdk, nav, progress, settings, vision as V
-from .device import Device, Stopped
+from .device import Device, PriorityYield, Stopped
 from .paths import DATA_DIR, LOG_DIR
+
+# ★ 2026-12-24：优先时段活动（蛋糕犬 10:00-12:00 / 22:00-24:00）开放前 15 分钟内，
+#   长任务（星星塔/裂隙守护者/竞技场等）先不开始，等窗口一开先做活动；已在跑的
+#   长任务在两场战斗之间的安全断点让路（dev.yield_point）。
+PRIORITY_GUARD_SEC = 15 * 60
 
 # 每个任务自己的轮询间隔（分钟），与手机版 lib/配置.js TASK_CD_DEFAULT 对齐
 TASK_INTERVAL_MIN = {
@@ -200,6 +205,8 @@ class InstanceRunner:
         self._save_boot_at(self._boot_at)
         self._restart_fail = 0       # 定时重启连续失败次数（最多重试 3 次，别把任务卡死）
         self._retry_at = {}           # 任务失败快速重试：key -> (到点时间戳, 已重试次数)
+        self._preempted = set()       # 被优先时段活动插队打断的任务：下次立刻到点继续
+        self._clock = None            # 当前 TaskClock（_priority_pending 用）
         self._settle_block = ""       # 收尾被拦截："" / "gate" / "kicked" / "unknown"（画面认不出）
         self._settle_unknown = 0      # 连续「认不出主界面」轮次（触发重启游戏自愈）
         self._stop = threading.Event()
@@ -349,6 +356,9 @@ class InstanceRunner:
         能提取游戏内刷新时间的任务（热气球/列车/研究室/矿山等）会在真实刷新完成后
         才被调度，不再「刷新没完成就去了」；提取不到的仍按轮询间隔兜底。
         """
+        # 被优先时段活动插队打断的任务：活动做完立刻继续，不等轮询间隔
+        if task.key in getattr(self, "_preempted", ()):
+            return 0
         due = clock.due_ms(task.key, self._interval_of(task))
         cd_until = self._cd_until_ms(task)
         if cd_until > due:
@@ -373,6 +383,58 @@ class InstanceRunner:
         except Exception:
             pass
         return due
+
+    def _priority_pending(self, exclude_key=None):
+        """当前是否有「优先时段活动」已到点、且没被今日完成/重试冷却挡住（插队判定）。
+
+        返回 Task 或 None。只在任务开始前和安全断点调用（频率低），每次重读 DailyState。
+        """
+        clock = getattr(self, "_clock", None)
+        if clock is None:
+            return None
+        now = time.time() * 1000
+        try:
+            state = DailyState(self.serial)
+            tasks = self._task_list()
+        except Exception:
+            return None
+        for t in tasks:
+            if t.key == exclude_key:
+                continue
+            try:
+                if not t.in_priority_window():
+                    continue
+            except Exception:
+                continue
+            if t.daily and state.is_done_today(
+                    t.key, getattr(t, "day_offset_hours", 0)):
+                continue
+            try:
+                if self._task_due(t, clock) <= now:
+                    return t
+            except Exception:
+                continue
+        return None
+
+    def _next_priority_in(self, tasks, exclude_key=None):
+        """最近的优先时段活动还有多少秒开放；已在窗口内返回 0；没有返回 None。"""
+        now = time.time()
+        best = None
+        for t in tasks:
+            if t.key == exclude_key:
+                continue
+            try:
+                if t.in_priority_window():
+                    return 0.0
+                ms = t.next_priority_at()
+            except Exception:
+                continue
+            if not ms:
+                continue
+            sec = max(0.0, ms / 1000.0 - now)
+            if best is None or sec < best:
+                best = sec
+        return best
 
     def _upcoming(self, tasks, state, clock, limit=3):
         """按到点时间排序的待跑任务 [(task, due_ms)]，已到点的时间就是过去值。"""
@@ -669,6 +731,7 @@ class InstanceRunner:
             self._settle()     # 冷启动：公告 X → 下载数据 → 点击开始 → 主界面
         state = DailyState(self.serial)
         clock = TaskClock(self.serial)
+        self._clock = clock
 
         lic_bad = False
         while not self._stop.is_set():
@@ -795,6 +858,35 @@ class InstanceRunner:
                 if task.daily and state.is_done_today(
                         task.key, getattr(task, "day_offset_hours", 0)):
                     continue
+                # ★ 2026-12-24：优先时段活动（蛋糕犬 10:00-12:00 / 22:00-24:00）快开放了
+                #   → 长任务（星星塔/裂隙守护者/竞技场…）先别开始，等到点先做活动。
+                #   否则 09:49 开打 40 分钟的裂隙，10:00 蛋糕犬窗口被整段吃掉。
+                if getattr(task, "long_running", False):
+                    try:
+                        pending = [t for t in tasks
+                                   if not (t.daily and state.is_done_today(
+                                       t.key, getattr(t, "day_offset_hours", 0)))]
+                        psec = self._next_priority_in(pending, exclude_key=task.key)
+                    except Exception:
+                        pending, psec = [], None
+                    if psec is not None and 0 < psec <= PRIORITY_GUARD_SEC:
+                        pt = None
+                        for _t in pending:
+                            try:
+                                if _t.key != task.key and _t.next_priority_at():
+                                    pt = _t
+                                    break
+                            except Exception:
+                                continue
+                        wait_s = max(1, int(psec) + 1)
+                        self.log("[%s] 「%s」约 %d 秒后开放 → 长任务先让路，等它开放先做活动"
+                                 % (task.label, pt.label if pt else "优先活动", wait_s))
+                        self.status = "等待优先活动"
+                        self.idle_next = ((pt.label if pt else "优先活动"),
+                                          time.time() + wait_s)
+                        self._sleep_break(min(wait_s, 1800))
+                        self.idle_next = None
+                        break
                 # ★ 2026-12-07：邮箱窗口插队——任务批次可能连着跑 20 多分钟
                 #   （竞技场/推图），窗口就被整批吃掉。每个任务之间补一次邮箱检查。
                 try:
@@ -827,8 +919,27 @@ class InstanceRunner:
                 except Exception:
                     pass
                 self.dev.clock = clock
+                # ★ 2026-12-24：长任务在两场战斗之间调 dev.yield_point()，
+                #   优先时段活动到点就抛 PriorityYield 让路（不打断正在进行的战斗）
+                self.dev.yield_check = (lambda k=task.key:
+                                        self._priority_pending(exclude_key=k) is not None)
                 try:
                     ok = bool(task.run(self.dev))
+                except PriorityYield:
+                    self._task_logging = False
+                    self.dev.task_label = ""
+                    self.current_task = ""
+                    pt = self._priority_pending(exclude_key=task.key)
+                    self._preempted.add(task.key)
+                    self.log("[%s] 「%s」已到开放时段 → 让路插队：先做活动，做完马上回来继续本任务"
+                             % (task.label, pt.label if pt else "优先活动"))
+                    self.status = "让路给优先活动"
+                    try:
+                        nav.back_to_main(self.dev, 6)
+                    except Exception:
+                        pass
+                    self.dev.sleep(1.0)
+                    continue
                 except Exception:
                     tb = traceback.format_exc().strip()
                     self.log("[%s] 异常：%s" % (task.label, tb.splitlines()[-1]))
@@ -841,6 +952,8 @@ class InstanceRunner:
                     except Exception:
                         pass
                     ok = False
+                finally:
+                    self.dev.yield_check = None
                 # ★ 2026-12-23：任务跑到一半设备掉线（截图/点击全失败）→ 不算任务失败，
                 #   恢复设备后重跑本任务一次（悬赏/竞技场等会从当前界面继续）。
                 if not ok and not getattr(task, "defer_until", None) and self._device_lost():
@@ -925,6 +1038,7 @@ class InstanceRunner:
                     except Exception:
                         pass
                 clock.mark(task.key)
+                self._preempted.discard(task.key)
                 self.dev.task_label = ""
                 self.dev.save_step_shot("task_%s_end" % task.key)
                 # 任务之间统一回主界面（好友/商店等全屏面板不关会拖垮后续任务）

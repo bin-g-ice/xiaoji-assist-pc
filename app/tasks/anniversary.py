@@ -167,18 +167,27 @@ class AnniversaryTask(Task):
             return "main"
         return "unknown"
 
-    def _wait_state(self, dev, log, wants, sec=12, tick=0.7):
-        """等目标界面（wants 可为 str 或 tuple），返回 (state, img, its)。"""
+    def _wait_state(self, dev, log, wants, sec=12, tick=0.7, hub_grace=2.5):
+        """等目标界面（wants 可为 str 或 tuple），返回 (state, img, its)。
+
+        ★ 2026-12-24：点完子功能图标后画面切换要 1~2 秒，期间还停在 hub。旧逻辑把
+          刚点完看到的 hub 当成「没进去」立刻返回 → 骰子/纪念展每次都判「主界面
+          未出现」，一个道具都没用就标记今日完成。hub 只在宽限期过后才算结果。
+        """
         deadline = time.time() + sec
         if isinstance(wants, str):
             wants = (wants,)
+        t_start = time.time()
         while time.time() < deadline:
             img = dev.cap()
             if img is not None:
                 its = self._its(img)
                 st = self._classify(img, its)
                 if st in wants:
-                    return st, img, its
+                    if st == "hub" and (time.time() - t_start) < hub_grace:
+                        pass
+                    else:
+                        return st, img, its
             dev.sleep(tick)
         img = dev.cap()
         its = self._its(img) if img is not None else []
@@ -255,9 +264,11 @@ class AnniversaryTask(Task):
             if cd and re.search(r"\d+\s*:\s*\d{2}", self._norm(cd["text"])):
                 log("特别热气球 已发车，倒计时 %s → 一天一次，明天再来"
                     % self._norm(cd["text"]))
-            else:
-                log("特别热气球 图标未出现（可能已发车/未开放）→ 跳过")
-            return True
+                return True
+            # ★ 2026-12-24：图标没找到、也没有倒计时 = 没发车/没认出 → 不能算完成，
+            #   否则三个子功能全跳过也被标记「今日已完成」，一整天不再重试。
+            log("特别热气球 图标未出现且没有倒计时 → 本轮未完成，稍后重试")
+            return False
         log("周年庆典：进入特别热气球（模板 %.2f）" % r["score"])
         self._tap(dev, r["cx"], r["cy"], "热气球图标", log)
         st, bimg, bits = self._wait_state(dev, log, ("balloon_base", "hub"), sec=10)
@@ -290,9 +301,10 @@ class AnniversaryTask(Task):
             return False
         log("周年庆典：进入苹果糖饼干的幸运骰子（点上方骰子图标 %.2f）" % r["score"])
         self._tap(dev, r["cx"], r["cy"], "幸运骰子图标", log)
-        st, _, _ = self._wait_state(dev, log, ("dice_main", "hub"), sec=10)
-        if st != "dice_main":
-            log("幸运骰子 主界面未出现（%s）" % st)
+        st, _, _ = self._wait_state(dev, log, ("dice_main", "dice_use", "dice_result", "hub"),
+                                    sec=12)
+        if st == "hub":
+            log("幸运骰子 主界面未出现（hub）")
             return False
 
         rolls = 0
@@ -376,9 +388,12 @@ class AnniversaryTask(Task):
             return False
         log("周年庆典：进入3周年纪念展（点上方画框图标 %.2f）" % r["score"])
         self._tap(dev, r["cx"], r["cy"], "3周年纪念展图标", log)
-        st, _, _ = self._wait_state(dev, log, ("museum_main", "hub"), sec=10)
-        if st != "museum_main":
-            log("3周年纪念展 主界面未出现（%s）" % st)
+        st, _, _ = self._wait_state(
+            dev, log,
+            ("museum_main", "museum_get", "museum_recall", "museum_chest",
+             "museum_shortage", "story", "hub"), sec=12)
+        if st == "hub":
+            log("3周年纪念展 主界面未出现（hub）")
             return False
 
         recalls = 0
@@ -522,19 +537,32 @@ class AnniversaryTask(Task):
             dev.save_fail_shot("anniv_hub_failed")
             nav.back_to_main(dev, log=log)
             return False
+        results = []
         for k, name in enabled:
+            ok = False
             try:
                 if k == "balloon":
-                    self._sub_balloon(dev, log)
+                    ok = bool(self._sub_balloon(dev, log))
                 elif k == "dice":
-                    self._sub_dice(dev, log)
+                    ok = bool(self._sub_dice(dev, log))
                 elif k == "museum":
-                    self._sub_museum(dev, log)
+                    ok = bool(self._sub_museum(dev, log))
             except Exception as e:
                 log("周年庆典「%s」异常：%s" % (name, e))
                 dev.save_fail_shot("anniv_%s_error" % k)
+                ok = False
+            results.append((name, ok))
             self._ensure_hub(dev, log)
-        log("周年庆典本轮结束")
+        failed = [name for name, ok in results if not ok]
+        if failed:
+            # ★ 2026-12-24 用户：骰子/纪念展一个道具都没用却标记「今日完成」。
+            #   现在只要有一个勾选的子功能没做成就不写今日完成，10 分钟后自动重试。
+            log("周年庆典本轮结束：%s 未完成 → 今日不标记完成，稍后重试"
+                % "、".join(failed))
+            self.completed_today = False
+            nav.back_to_main(dev, log=log)
+            return False
+        log("周年庆典本轮结束：%s 全部完成" % "、".join(n for n, _ in results))
         self.completed_today = True
         nav.back_to_main(dev, log=log)
         return True

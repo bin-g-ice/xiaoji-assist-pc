@@ -73,6 +73,7 @@ def _clean(t):
 class FarmTask(Task):
     key = "farm"
     label = "刷图·世界探险"
+    long_running = True       # 可能连跑 >10 分钟：优先时段活动快开放时先让路
 
     def __init__(self, level="3-11", times=6):
         L = LEVELS.get(level) or LEVELS["3-11"]

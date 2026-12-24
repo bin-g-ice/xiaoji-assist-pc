@@ -350,3 +350,27 @@
 - **竞技场（日常 `ArenaTask.run`）不读票**：16448 08:29「门票剩余：读不出 → 不点对手，收工」剩票不打。按用户要求（截图 `MuMu-20261224-083557-474.png`：补充8个/补充1个竞技场入场券 + 购买）：删除日常流程 `_tickets_left` 读票与提前收工分支，循环改为「有票一直打（上限 30 场），任意时刻 `_ticket_buy_open` 命中补票弹窗 → 关弹窗、`no_ticket=True`、任务完成」；`_ensure_list` 遇补票弹窗且不买票时关闭并返回 `"noticket"`（`_fight` / `_open_any_card` 逐层透传），避免误判列表/重复点卡。实机帧 `tests/fixtures_arena_buy_popup.png` 验证 `_ticket_buy_open=True`（`arena_buy_btn.png` 1.00 @(0.653,0.629)；OCR 补充8个竞技场入场券/购买）。单项刷场 `_run_solo(buy_ticket=True)` 不变。
 - 回归：新增 `tests/test_bounty_arena_fix.py` 3 项全 PASS（胜利计时非战斗、balloon CD due_map、补票弹窗检测+不读票静态断言+确保 close）；`test_mail_progress` 6/6 PASS。
 - 发版：v1.5.56 build RC=0 → 本机覆盖启动 PID 10260；Release v1.5.56（精简包+delta+manifest+patch）上传成功，CDN `xiaoji-cdn@v1.5.56` 同步成功；桌面安装器重建。
+
+### 32. CPU 占用分析 + 蛋糕犬到点插队 + 周年庆典道具没用 + 星星塔恢复票继续打（2026-12-24 10:40，v1.5.57）
+- **CPU 分析**（用户：才开两个、还隐藏窗口了，CPU 为什么高）：实测 20 逻辑核整机约 11~13%，其中 `小鸡辅助.exe` 约 22~44% 单核（约 1~2% 整机），MuMu 两个实例各 2~5% 单核。拆解：
+  - 任务识别是主因：两个账号同时在跑高频点击任务（16416 海滩交易所约 1.5s 一次点击、16448 裂隙守护者/塔防每 1~3s 一次），每次点击 `tap()` 会 `invalidate()` 帧 → 重新 `mumusdk.capture_for_serial()`（全 1920×1080 RGBA→BGR，实测约 28ms 墙钟/5.8ms CPU）+ 模板匹配（全屏 `find_tpl` 150~225ms/次，局部框更快）+ 区域 OCR（约 0.3~1.4s/次，DML 已启用）。这类开销是自动化本身的成本，隐身窗口（`mumu.window.hide`）不会减少模拟器 VM 渲染，SDK 截图也照常工作。
+  - 面板预览白耗：`_tick_preview` 只判 `isVisible()`，窗口**最小化**时仍为 True → 仍 4fps 截图+缩放+重绘（实测预览流水线 4fps ≈ 8.6% 单核）；且切到其它页面时预览控件不可见也在空转。修复：`_tick_preview` 增加 `isMinimized()` 与 `preview.isVisible()` 判断；新增 `_sync_preview_timer()` + `changeEvent`/`hideEvent`/`showEvent`：隐藏/最小化停表、窗口非活动降到 1fps、活动 4fps。
+  - 隐藏时 UI 刷新：`_refresh_task_progress` 每秒对 60+ 控件 unpolish/polish 重算样式，窗口最小化/隐藏时跳过，恢复显示时 force 刷新一次。
+- **蛋糕犬到点没插队**：10:00 窗口开放时 16448 正在跑 09:49 开始的裂隙守护者（单场约 10 分钟、共 5 票约 40 分钟），调度器只在任务之间检查，不会打断长任务；16416 则因周年庆典大界面回不了主界面（见下）从 09:58 卡到 10:20 重启游戏，10:23 才跑蛋糕犬，又遇主界面「传奇服装」广告弹窗盖住「冒险」→ 直接停手失败。修复：
+  - `Task.long_running=True`（星星塔/裂隙守护者/竞技场/糖果擂台赛/刷图/每日悬赏/矿山）；`runner` 在启动长任务前若发现优先时段活动 ≤15 分钟（`PRIORITY_GUARD_SEC`）内开放 → 先等窗口（`_next_priority_in`），到点先跑活动。
+  - 已在跑的长任务：`Device.yield_point()` + `PriorityYield(BaseException)`（`runner._priority_pending` 注入 `dev.yield_check`）；星星塔每场之间、裂隙守护者每场前、竞技场/糖果擂台赛每场之间调用安全断点，抛出让路异常 → runner 不记失败/不标完成，`_preempted` 集合让该任务活动做完立即到点继续（`_task_due` 返回 0）。
+  - `dog_party` 主界面 `_tap_adv` 失败时先 `nav.find_x()` 点右上 X 关弹窗重试（最多 5 次），不再直接停手；实机夹具 `tests/fixtures_dp_main_popup.png` 验证 `find_x=0.815 @(0.977,0.059)`。
+  - 周年庆典大界面底部「3.18% / 25% / 50% / 75% / 100%」被 `nav.scan_login` 的进度条判据（`cy>0.93 且含 %`）误判为资源下载中 → `back_to_main` 静默空等 20 分钟。修复：进度条只认含 `MB` 的文本；`tests/fixtures_anniv_hub.png` 验证 `loading=False` 且 `back_to_main` 会点右上 X(0.965,0.081)。
+- **周年庆典骰子/纪念展一个道具没用却被标「今日完成」**：`_wait_state(dev, log, ("dice_main","hub"))` 把刚点完图标时尚未切换完成的 hub 立刻当结果返回 → 骰子/纪念展判「主界面未出现」跳过；`run()` 又无条件 `completed_today=True`。修复：`_wait_state` 增加 `hub_grace=2.5s` 宽限期（宽限期内忽略 hub）；骰子/纪念展等待目标扩充到 dice_use/dice_result、museum_get/recall/chest/shortage/story；热气球图标缺失且无倒计时返回 False；`run()` 汇总各子功能结果，任一未完成 → `completed_today=False`、返回 False 走 10 分钟重试，只有全部成功才标今日完成。
+- **星星塔没打**：日志确认今天两号其实打过（16416 05:13-06:26 清 8 票、16448 09:17-09:42 清 7 票），但按 12-18 规则「票清空=当天完成、恢复的票当天不管」→ 早上清完一整天不再进。按用户新要求改为：0 票不写今日完成（`completed_today=False`），按 60 分钟轮询回来看，有恢复的票继续打；`tests/test_star_tower.py` 对应断言同步更新。
+- 回归：新增 `tests/test_priority_and_anniv_fix.py` 8/8 PASS；全套 24 个脚本通过（`test_star_tower` 25/25）。发版 v1.5.57。
+
+
+### 33. 游戏异常提示弹窗识别（「似乎发生了意想不到的问题…请重启游戏再试一把」）（2026-12-24 10:58，v1.5.58）
+- 用户实机截图（`MuMu-20261224-104924-922.png`，夹具 `tests/fixtures_err_popup.png`）：蛋糕犬结算「游戏结果」页上弹出居中弹窗「哎呀！似乎发生了意想不到的问题，请再试试看呢。如果问题依旧，请重启游戏再试一把。」+ 绿色「确认」@(0.50,0.703)，遮住右下「离开」。
+- 实测：`is_modal=True`（tl 56 / br 16 / ct 205）；OCR 两行正文 + 确认；`dog_party_leave.png` 在弹窗上仍 0.97 命中 → 旧 `_classify` 会判成 `result`，狂点被弹窗吃掉的「离开」并且每次 `games += 1`（8 次假点击直接标今日完成）。
+- 修复：
+  - `app/core/nav.py`：新增 `ERR_DLG_WORDS = ("意想不到的问题","意想不到","请再试试看","问题依旧","重启游戏再试","请重启游戏")`，并入 `_net_dialog_scan`（正文命中即算弹窗，仍只点 OCR 定位的「确认」按钮，不盲点）；`CONFIRM_MODAL_WORDS` 同步追加，`tap_continue` / `settle_done` / `back_to_main` / `close_any` / `candy_arena` 的确认弹窗通道也生效；`in_main` / `in_main_fast` 经 `net_dialog_open` 自动排除；日志文案改为「提示弹窗」。
+  - `app/tasks/dog_party.py`：`_classify` 最前面判 `nav.net_dialog_open(img)` → `"popup"`；`run()` 新增 popup 分支：先 `dismiss_confirm_modal` 点确认，连续 6 帧关不掉才 `save_fail_shot("dog_party_err_popup")` + 停手，避免误判结算页虚增场次。
+- 回归：新增 `tests/test_err_popup.py` 4/4 PASS（弹窗识别、点确认按钮坐标、`_classify` popup vs 正常 result、run 状态机 popup→确认→离开 1 次）；`test_nav_modal_and_shots` / `test_settle_blocker` / `test_dog_party` 10/10 / `test_confirm_rank_modal` / `test_candy_arena` 18/18 / `test_bounty_arena_fix` / `test_priority_and_anniv_fix` 8/8 / `test_star_tower` 25/25 全部 PASS。
+- 发版：v1.5.57 已上传 Release（`v1.5.57` id=495542663，精简包 + delta + manifest + patch）、CDN `xiaoji-cdn@v1.5.57` 经 `cdn_api_push.py` 兜底同步、安装器重建、本地覆盖并启动（PID 31740）；v1.5.58 见下一次发版记录。

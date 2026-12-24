@@ -63,6 +63,14 @@ class Stopped(BaseException):
     """
 
 
+class PriorityYield(BaseException):
+    """长任务在安全断点给「优先时段活动」（蛋糕犬 10:00-12:00 / 22:00-24:00）让路。
+
+    只在任务显式调用 dev.yield_point() 的位置抛（两场战斗之间），不会打断正在进行的
+    战斗/结算；继承 BaseException，避免被任务里的 `except Exception` 吞掉。
+    """
+
+
 class Device:
     def __init__(self, serial, adb_path=None, logger=None, name=None):
         self.serial = serial
@@ -88,6 +96,7 @@ class Device:
         self._step_count = 0
         self._step_clean_day = ""
         self.task_label = ""          # 当前任务名（runner 进任务前写入，问题收集用）
+        self.yield_check = None       # runner 注入：优先时段活动到点时返回 True → yield_point 抛 PriorityYield
         self._log_tail = collections.deque(maxlen=40)   # 最近日志，问题记录当上下文
 
     # ---------------- 日志 ----------------
@@ -218,6 +227,19 @@ class Device:
     def check_abort(self):
         if self.abort.is_set():
             raise Stopped()
+
+    def yield_point(self):
+        """长任务的安全断点：有优先时段活动到点就抛 PriorityYield 让路（runner 会先做活动再回来继续）。"""
+        self.check_abort()
+        fn = self.yield_check
+        if fn is None:
+            return
+        try:
+            hit = bool(fn())
+        except Exception:
+            hit = False
+        if hit:
+            raise PriorityYield()
 
     def tap(self, nx, ny, src=None, manual=False):
         """归一化坐标点击。src 建议写证据来源（模板:/OCR:/图色:…）。

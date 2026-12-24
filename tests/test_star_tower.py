@@ -444,7 +444,7 @@ def test_never_taps_currency_bar_or_popup_x():
 
 
 def test_zero_tickets_marks_today_done():
-    """票清空 = 当天打完：写 daily 完成标记，恢复的票等第二天再打。"""
+    """★ 2026-12-24 用户：票会恢复，0 票不再标记今日完成；60 分钟轮询回来看，有票继续打。"""
     t = StarTowerTask()
     d = FakeDev()
     t._to_map = lambda dev, log: (object(), [])
@@ -455,8 +455,8 @@ def test_zero_tickets_marks_today_done():
         assert t.run(d) is True
     finally:
         star_tower_mod.nav.back_to_main = old
-    assert t.completed_today is True, "0 票必须写当日完成标记"
-    assert any("明天再来" in m for m in d.logs), d.logs
+    assert t.completed_today is False, "0 票不能写当日完成（恢复的票还要继续打）"
+    assert any("恢复的票继续打" in m for m in d.logs), d.logs
 
 
 def test_map_multipoint_dark_stars_and_loose_label():

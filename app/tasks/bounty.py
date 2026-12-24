@@ -43,6 +43,7 @@ class BountyTask(Task):
     key = "bounty"
     label = "每日悬赏"
     daily = True
+    long_running = True       # 可能连跑 >10 分钟：优先时段活动快开放时先让路
 
     # ---------------- 文字 helpers ----------------
     @staticmethod

@@ -15,6 +15,7 @@ from ..core import nav, ocr, settings, vision as V
 class ArenaTask(Task):
     key = "arena"
     label = "王国竞技场"
+    long_running = True       # 可能连跑 >10 分钟：优先时段活动快开放时先让路
 
     def __init__(self):
         self._refreshed_once = False
@@ -1563,6 +1564,8 @@ class ArenaTask(Task):
         #   有票就一直打，直到弹出「补充竞技场入场券」= 票用完 = 今天打完了，关弹窗结算任务。
         limit = int(max_battles) if max_battles and int(max_battles) > 0 else 30
         for _ in range(limit):
+            # ★ 2026-12-24：每场之间是安全断点——优先时段活动（蛋糕犬）开放就先让路
+            dev.yield_point()
             timg = dev.cap()
             if timg is not None and self._ticket_buy_open(timg):
                 self._close_ticket_buy(dev)
