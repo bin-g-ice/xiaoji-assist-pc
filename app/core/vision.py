@@ -4,7 +4,9 @@
 模板缩放规则：scale = min(w, h) / 1080（模板按 1080 设计），搜索区 box 为
 归一化 [x0, y0, x1, y1]，区域小于模板时自动扩 8px（与 JS 版 findTpl 一致）。
 """
+import hashlib
 import os
+import time
 
 import cv2
 import numpy as np
@@ -17,6 +19,28 @@ except ImportError:  # pragma: no cover
 
 _tpl_cache = {}
 _tpl_scaled = {}
+
+# ★ 2026-12-24 后台挂机降 CPU：画面内容签名 + 模板匹配结果缓存。
+#   挂机等待时（匹配中 / 游戏内 / 等结算）循环每 1~2 秒截一帧，画面几乎不变，
+#   但旧逻辑每次都重跑 cv2.matchTemplate（全屏 150~225ms/次）。
+#   同内容（64×36 降采样 blake2s 签名相同）+ 同模板 + 同搜索框 → 直接复用上次结果；
+#   画面一变（点击后 invalidate 重截）签名立刻不同 → 必定重算，不影响功能。
+_MATCH_CACHE = {}
+MATCH_CACHE_SEC = 2.0
+_MATCH_CACHE_MAX = 512
+
+
+def frame_sig(img):
+    """画面内容签名（64×36 缩略图 blake2s 8 字节）；失败返回 None（调用方退化为不缓存）。
+
+    不做按对象缓存：截图数组可能被原地改写（画框/旋转），每次重算约 0.5ms 最稳。
+    """
+    try:
+        thumb = cv2.resize(img, (64, 36), interpolation=cv2.INTER_AREA)
+        return hashlib.blake2s(np.ascontiguousarray(thumb).tobytes(),
+                               digest_size=8).digest()
+    except Exception:
+        return None
 
 
 def res_path(name):
@@ -102,36 +126,64 @@ def match_region(img, name, box):
     return roi, tpl, x0, y0
 
 
-def find_tpl(img, name, box, thr=0.85):
-    """返回最高相似度（0~1），没找到 0。"""
+def _best_match(img, name, box):
+    """模板最高分 + 位置（整图归一化）：返回 (score, cx, cy)，没匹配到 (0.0, 0.0, 0.0)。
+
+    按「画面内容签名 + 模板名 + 搜索框」缓存 2 秒：画面没变就复用，画面一变立即重算。
+    """
+    key = None
+    try:
+        sig = frame_sig(img)
+        if sig is not None:
+            key = (img.shape, sig, name, tuple(box))
+            hit = _MATCH_CACHE.get(key)
+            if hit is not None:
+                if hit[0] > time.time():
+                    return hit[1]
+                _MATCH_CACHE.pop(key, None)
+    except Exception:
+        key = None
     got = match_region(img, name, box)
     if got is None:
-        return 0.0
-    roi, tpl, _, _ = got
-    res = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
-    if res.size == 0:
-        return 0.0
-    best = float(res.max())
+        out = (0.0, 0.0, 0.0)
+    else:
+        roi, tpl, x0, y0 = got
+        res = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
+        if res.size == 0:
+            out = (0.0, 0.0, 0.0)
+        else:
+            _, mx, _, ml = cv2.minMaxLoc(res)
+            h, w = img.shape[:2]
+            th, tw = tpl.shape[:2]
+            out = (float(mx),
+                   (x0 + ml[0] + tw / 2.0) / w,
+                   (y0 + ml[1] + th / 2.0) / h)
+    if key is not None:
+        try:
+            if len(_MATCH_CACHE) >= _MATCH_CACHE_MAX:
+                _MATCH_CACHE.clear()
+            _MATCH_CACHE[key] = (time.time() + MATCH_CACHE_SEC, out)
+        except Exception:
+            pass
+    return out
+
+
+def clear_match_cache():
+    _MATCH_CACHE.clear()
+
+
+def find_tpl(img, name, box, thr=0.85):
+    """返回最高相似度（0~1），没找到 0。"""
+    best, _, _ = _best_match(img, name, box)
     return best if best >= (thr or 0.85) else 0.0
 
 
 def find_tpl_pos(img, name, box, thr=0.85):
     """返回 {score, cx, cy}，cx/cy 为整图归一化坐标；未命中 score=0。"""
-    got = match_region(img, name, box)
-    if got is None:
-        return {"score": 0.0, "cx": 0.0, "cy": 0.0}
-    roi, tpl, x0, y0 = got
-    res = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
-    if res.size == 0:
-        return {"score": 0.0, "cx": 0.0, "cy": 0.0}
-    _, mx, _, ml = cv2.minMaxLoc(res)
+    mx, cx, cy = _best_match(img, name, box)
     if mx < (thr or 0.85):
         return {"score": 0.0, "cx": 0.0, "cy": 0.0}
-    h, w = img.shape[:2]
-    th, tw = tpl.shape[:2]
-    return {"score": float(mx),
-            "cx": (x0 + ml[0] + tw / 2.0) / w,
-            "cy": (y0 + ml[1] + th / 2.0) / h}
+    return {"score": float(mx), "cx": cx, "cy": cy}
 
 
 def find_tpl_all(img, name, box, thr=0.80, maxn=8):

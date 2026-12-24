@@ -20,28 +20,28 @@ _err = ""
 #   竞技场一个循环里会对同一张截图连续调 _on_list/_on_prepare/_on_settle，
 #   每次都全屏 OCR（实测 ~990ms），纯重复计算。同一帧图 + 同一区域 + 同一 scale
 #   在短窗口内复用结果，990ms×3 → 990ms×1。
-#   防静默错误：key 含图像数据指针 + shape + 内容采样哈希，确保内容变了必定重算；
-#   窗口仅 0.4s，跨帧不会误用。affinity 由 data 指针保证（dev.cap 每帧是新数组）。
+# ★ 2026-12-24 后台挂机降 CPU：key 去掉 data 指针，改为纯「内容签名」寻址
+#   （64×36 降采样 blake2s）：挂机等待时（匹配中 / 游戏内 / 等结算）每轮重新截的帧
+#   内容一模一样 → 直接命中上次 OCR 结果，静态画面 OCR 开销≈0；画面一变（点击后
+#   invalidate 重截）签名立刻不同 → 必定重算，功能不受影响。TTL 放宽到 2 秒。
 _cache_lock = threading.Lock()
 _ocr_cache = {}          # key -> (expire_ts, items)
-OCR_CACHE_SEC = 0.4
+OCR_CACHE_SEC = 2.0
 OCR_CACHE_MAX = 64
 
 
 def _frame_key(img, box, scale, min_score):
     try:
-        h, w = img.shape[:2]
-        ptr = img.__array_interface__["data"][0]
-        # ★ 内容签名：整图降采样到 32×18 再哈希。
+        # ★ 内容签名：整图降采样到 64×36 再哈希。
         #   不能用 Few-point 采样——游戏界面大片静态背景，局部按钮变化碰不到采样点
         #   就会误用旧帧 OCR 结果（静默错误：界面变了却按旧界面点）。
         #   降采样覆盖全画面，任何区域变化都会反映到签名；开销 <1ms。
-        thumb = cv2.resize(img, (32, 18), interpolation=cv2.INTER_AREA)
+        thumb = cv2.resize(img, (64, 36), interpolation=cv2.INTER_AREA)
         sig = hashlib.blake2s(np.ascontiguousarray(thumb).tobytes(),
                               digest_size=8).digest()
     except Exception:
         return None
-    return (ptr, img.shape, sig, tuple(box) if box else None, scale, min_score)
+    return (img.shape, sig, tuple(box) if box else None, scale, min_score)
 
 
 def clear_cache():

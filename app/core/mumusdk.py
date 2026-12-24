@@ -892,8 +892,8 @@ def ensure_instance_running(serial, adb, timeout=150, log=None, name=None):
     return False
 
 
-def restart_instance(serial, adb, timeout=240, log=None, name=None):
-    """强制重启 MuMu 实例（定时维护用）：shutdown → 等退出 → 拉起 → 等 adb 在线。"""
+def restart_instance(serial, adb, timeout=240, log=None, name=None, tag="定时重启"):
+    """强制重启 MuMu 实例（定时维护 / 改分辨率用）：shutdown → 等退出 → 拉起 → 等 adb 在线。"""
     log = log or (lambda m: None)
     install = find_install()
     if not install:
@@ -909,7 +909,7 @@ def restart_instance(serial, adb, timeout=240, log=None, name=None):
         except Exception:
             pass
 
-    log("定时重启 MuMu 实例 %d（%s）→ shutdown" % (idx, serial2))
+    log("%s MuMu 实例 %d（%s）→ shutdown" % (tag, idx, serial2))
     _control(install, idx, "shutdown", timeout=60)
     exited = False
     for _ in range(30):
@@ -924,7 +924,7 @@ def restart_instance(serial, adb, timeout=240, log=None, name=None):
     if not exited:
         log("实例 %d 关闭超时（60 秒），仍尝试重启" % idx)
 
-    log("定时重启 MuMu 实例 %d → 拉起" % idx)
+    log("%s MuMu 实例 %d → 拉起" % (tag, idx))
     reset()   # 释放旧截图连接，重启后重新握手
     ok, _s, _i = launch_instance(serial2, log, install, idx=idx)
     if not ok:
@@ -938,6 +938,92 @@ def restart_instance(serial, adb, timeout=240, log=None, name=None):
         return True
     log("实例 %d 重启后 adb 未在 %d 秒内上线" % (idx, timeout))
     return False
+
+
+# ---------------- 开始任务前自动统一分辨率（1280×720 横屏） ----------------
+# ★ 2026-12-24 用户需求：连接的实例开始任务时自动检测分辨率，不是 1280×720 就改配置。
+#   分辨率降到 720p 后截图/模板匹配/OCR 像素量只剩 44%，识别开销约减半（实测模板分
+#   0.946~1.000、OCR 票数/弹窗正文仍准确）。MuMu 配置里分辨率按「竖屏」存：
+#   竖屏 720×1280 + dpi 320 = 游戏横屏 1280×720（与「模拟器实例」对话框预设一致）。
+RES_TARGET_CFG = (720, 1280, 320)   # (config width, config height, dpi)
+RES_TARGET_LANDSCAPE = (1280, 720)  # 横屏显示尺寸（wm size 归一化后比较）
+
+
+def ensure_resolution(serial, adb, log=None, name=None, cfg=RES_TARGET_CFG):
+    """把实例配置改成 720×1280/dpi320（横屏 1280×720）并重启实例生效。返回 (ok, changed)。"""
+    log = log or (lambda m: None)
+    width, height, dpi = cfg
+    install = find_install()
+    if not install:
+        log("分辨率检测：找不到 MuMu 安装目录，跳过自动改分辨率")
+        return False, False
+    cli = _cli_path(install)
+    if not cli:
+        log("分辨率检测：找不到 mumu-cli/MuMuManager，跳过自动改分辨率")
+        return False, False
+    serial2, idx = resolve_serial(serial, name, install, log)
+    if idx is None:
+        log("分辨率检测：找不到 %s 对应的 MuMu 实例，跳过" % serial)
+        return False, False
+    args = [cli, "setting", "-v", str(idx),
+            "-k", "resolution_mode", "-val", "custom",
+            "-k", "resolution_width.custom", "-val", str(width),
+            "-k", "resolution_height.custom", "-val", str(height),
+            "-k", "resolution_dpi.custom", "-val", str(dpi)]
+    try:
+        r = subprocess.run(args, capture_output=True, timeout=30, **_hidden_kwargs())
+        ok_set = (r.returncode == 0)
+        out = (r.stdout or b"").decode("utf-8", "replace")
+    except Exception as e:
+        log("分辨率检测：写 MuMu 配置失败 %s" % e)
+        return False, False
+    if not ok_set:
+        log("分辨率检测：写 MuMu 配置失败（%s）" % (out or "").strip()[:120])
+        return False, False
+    log("分辨率检测：实例 %d 配置改为 %d×%d（dpi %d）→ 重启实例生效…"
+        % (idx, width, height, dpi))
+    if adb is None:
+        return False, True
+    ok = restart_instance(serial2, adb, timeout=240, log=log, name=name, tag="改分辨率")
+    if not ok:
+        log("分辨率检测：实例重启后 adb 未上线，按当前分辨率继续")
+        return False, True
+    try:
+        cur = adb.wm_size()
+        cw, ch = max(int(cur[0]), int(cur[1])), min(int(cur[0]), int(cur[1]))
+    except Exception:
+        cw, ch = 0, 0
+    tw, th = max(RES_TARGET_LANDSCAPE), min(RES_TARGET_LANDSCAPE)
+    if (cw, ch) == (tw, th):
+        log("分辨率检测：实例已切换为 %d×%d" % (tw, th))
+        return True, True
+    log("分辨率检测：重启后实际分辨率 %d×%d（目标 %d×%d）→ 按当前分辨率继续"
+        % (cw, ch, tw, th))
+    return False, True
+
+
+def maybe_fix_resolution(adb, serial, log=None, name=None):
+    """开始任务前检测：当前分辨率不是 1280×720 横屏才去改。返回 (ok, changed)。
+
+    adb 不在线 / 读不到尺寸时直接跳过（不阻塞任务启动，由原有启动流程处理）。
+    """
+    log = log or (lambda m: None)
+    try:
+        cur = adb.wm_size()
+        cw, ch = max(int(cur[0]), int(cur[1])), min(int(cur[0]), int(cur[1]))
+    except Exception:
+        return False, False
+    tw, th = max(RES_TARGET_LANDSCAPE), min(RES_TARGET_LANDSCAPE)
+    if (cw, ch) == (tw, th):
+        return True, False
+    log("分辨率检测：当前 %d×%d → 自动改为 %d×%d（需重启模拟器，稍等）…"
+        % (cw, ch, tw, th))
+    ok, changed = ensure_resolution(serial, adb, log=log, name=name)
+    if ok:
+        log("分辨率检测：已切换为 %d×%d" % (tw, th))
+    else:
+        log("分辨率检测：未能自动切换（按当前分辨率继续）")
+    return ok, changed
 
 
 def reset():

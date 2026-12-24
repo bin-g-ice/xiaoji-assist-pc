@@ -3460,7 +3460,10 @@ class MainWindow(QMainWindow):
             online = False
         if online:
             self.detail_log.appendPlainText("启动账号…")
-            runner.start()
+            # ★ 2026-12-24：开跑前先检测/统一分辨率 1280×720（后台线程，不卡界面）
+            threading.Thread(target=self._start_with_res_check,
+                             args=(runner, inst), daemon=True,
+                             name="start-selected").start()
             return
         # ★ 模拟器没开时点「开始」：先自动拉起该实例 → 连接 → 再开始（后台线程，不卡界面）
         name = inst.get("name") or inst.get("serial") or "实例"
@@ -3487,7 +3490,35 @@ class MainWindow(QMainWindow):
         for card in self.cards:
             runner = self._runner_for(card.inst)
             if not runner.busy():
-                runner.start()
+                threading.Thread(target=self._start_with_res_check,
+                                 args=(runner, card.inst), daemon=True,
+                                 name="start-all").start()
+
+    def _ensure_res_1280x720(self, runner, inst):
+        """开跑前检测实例分辨率：不是 1280×720 就改 MuMu 配置并重启实例（阻塞，放后台线程）。"""
+        try:
+            dev = runner.dev
+            if not dev.adb.online():
+                return True
+            from ..core import mumusdk
+            ok, _ch = mumusdk.maybe_fix_resolution(
+                dev.adb, dev.serial, log=runner.log, name=(inst or {}).get("name"))
+            return ok
+        except Exception as e:
+            try:
+                runner.log("分辨率检测异常：%s" % e)
+            except Exception:
+                pass
+            return False
+
+    def _start_with_res_check(self, runner, inst):
+        """后台线程：先把实例分辨率统一成 1280×720，再通知主线程真正开跑任务。"""
+        rid = str((inst or {}).get("id") or "")
+        try:
+            self._ensure_res_1280x720(runner, inst)
+        except Exception:
+            pass
+        self.auto_one_sig.emit(rid)
 
     # ---------------- 一键全部开始：起模拟器 → 连接 → 开始任务 ----------------
     def _start_all_auto(self):
@@ -3562,6 +3593,10 @@ class MainWindow(QMainWindow):
         try:
             if dev.adb.online():
                 runner.log("全部开始：%s 已在运行" % (inst.get("name") or dev.serial))
+                try:
+                    self._ensure_res_1280x720(runner, inst)
+                except Exception:
+                    pass
                 return True
         except Exception:
             pass
@@ -3583,6 +3618,11 @@ class MainWindow(QMainWindow):
                                % (inst.get("name") or dev.serial))
             except Exception as e:
                 runner.log("全部开始：显示模拟器窗口失败 %s" % e)
+        if ok:
+            try:
+                self._ensure_res_1280x720(runner, inst)
+            except Exception:
+                pass
         return ok
 
     def _auto_msg(self, text):
@@ -4733,12 +4773,29 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _set_bg_priority(self, bg):
+        """挂后台（隐藏/最小化）时把进程降到 BelowNormal，让前台应用优先；恢复显示即还原。
+
+        只影响调度优先级（不降功能、不降任务速度），退出/隐藏都不影响后台挂机。
+        """
+        try:
+            if getattr(self, "_bg_prio", None) == bg:
+                return
+            self._bg_prio = bg
+            import ctypes
+            h = ctypes.windll.kernel32.GetCurrentProcess()
+            # 0x20 = NORMAL_PRIORITY_CLASS, 0x4000 = BELOW_NORMAL_PRIORITY_CLASS
+            ctypes.windll.kernel32.SetPriorityClass(h, 0x4000 if bg else 0x20)
+        except Exception:
+            pass
+
     def _sync_preview_timer(self):
         """预览定时器按窗口状态启停：隐藏/最小化停；后台降到 1fps；前台 4fps。"""
         try:
             active = bool(self.isVisible() and not self.isMinimized())
         except Exception:
             active = False
+        self._set_bg_priority(not active)
         try:
             if not active:
                 if self.preview_timer.isActive():

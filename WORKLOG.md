@@ -374,3 +374,18 @@
   - `app/tasks/dog_party.py`：`_classify` 最前面判 `nav.net_dialog_open(img)` → `"popup"`；`run()` 新增 popup 分支：先 `dismiss_confirm_modal` 点确认，连续 6 帧关不掉才 `save_fail_shot("dog_party_err_popup")` + 停手，避免误判结算页虚增场次。
 - 回归：新增 `tests/test_err_popup.py` 4/4 PASS（弹窗识别、点确认按钮坐标、`_classify` popup vs 正常 result、run 状态机 popup→确认→离开 1 次）；`test_nav_modal_and_shots` / `test_settle_blocker` / `test_dog_party` 10/10 / `test_confirm_rank_modal` / `test_candy_arena` 18/18 / `test_bounty_arena_fix` / `test_priority_and_anniv_fix` 8/8 / `test_star_tower` 25/25 全部 PASS。
 - 发版：v1.5.57 已上传 Release（`v1.5.57` id=495542663，精简包 + delta + manifest + patch）、CDN `xiaoji-cdn@v1.5.57` 经 `cdn_api_push.py` 兜底同步、安装器重建、本地覆盖并启动（PID 31740）；v1.5.58 见下一次发版记录。
+
+
+### 34. 后台挂机降 CPU：画面内容签名缓存 + 后台进程降优先级（2026-12-24 11:15，v1.5.59）
+- 用户需求：挂机在后台（看不见窗口）时把占用降到最低，且不影响功能和性能；另问是否有 GPU 推理。
+- 现状结论：小鸡辅助 OCR 已走 DirectML（`ocr.engine()` 里 `RapidOCR(det/rec/cls_use_dml=True)`，onnxruntime 1.24.4 本机 providers = DmlExecutionProvider + CPUExecutionProvider，启动日志「try to use DirectML as primary provider」）；模板匹配 `cv2.matchTemplate` 在 CPU（本机 OpenCV 无 CUDA 设备）。CPU 主要耗在挂机等待时每轮重截同画面却重跑模板匹配（全屏 150~225ms/次）与 OCR（0.3~1.4s/次）。
+- 修复：
+  - `app/core/vision.py`：新增 `frame_sig(img)`（64×36 缩略图 blake2s 8 字节，约 0.5ms）；`find_tpl` / `find_tpl_pos` 改走 `_best_match()`，按「shape + 内容签名 + 模板名 + 搜索框」缓存 2 秒（`_MATCH_CACHE`，上限 512，`clear_match_cache()`）；画面一变签名立刻不同必重算。
+  - `app/core/ocr.py`：`_frame_key` 去掉 data 指针、改纯内容签名寻址（64×36），`OCR_CACHE_SEC` 0.4→2.0：挂机等待时重新截的同画面帧直接命中上次 OCR 结果；内容变化必重算。
+  - `app/ui/main_window.py`：`_set_bg_priority(bg)` 在 `_sync_preview_timer` 里调用，隐藏/最小化时 `SetPriorityClass(BELOW_NORMAL)`，恢复显示还原 `NORMAL`（只降调度优先级，不影响功能与任务节奏）。
+- 实测（1920×1080 实机帧，静态画面）：首次 模板+OCR 1.862s → 同画面新帧 0.030s（约 60 倍）；改内容后正常重算。缓存命中时每轮仅剩 `dev.cap()`（约 5.8ms CPU）与签名计算。
+- **开始任务前自动统一分辨率 1280×720**（用户 2026-12-24 需求）：
+  - `app/core/mumusdk.py`：`restart_instance` 增加 `tag` 参数（改分辨率重启日志不再写「定时重启」）；新增 `RES_TARGET_CFG=(720,1280,320)` / `RES_TARGET_LANDSCAPE=(1280,720)`、`ensure_resolution()`（`mumu-cli setting -v <idx> -k resolution_mode -val custom -k resolution_width.custom -val 720 -k resolution_height.custom -val 1280 -k resolution_dpi.custom -val 320` → `restart_instance(tag="改分辨率")` → `adb.wm_size()` 复核）、`maybe_fix_resolution()`（`adb.wm_size()` 归一化后已是 1280×720 则零动作；否则改配置+重启；失败只记日志按当前分辨率继续，不阻塞任务）。
+  - `app/ui/main_window.py`：新增 `_ensure_res_1280x720(runner, inst)` 与 `_start_with_res_check(runner, inst)`（后台线程检测→改分辨率→`auto_one_sig` 通知主线程开跑）；挂到 `_start_selected`（在线路径）、`_start_all`、`_auto_prepare`（在线早退路径与拉起后成功路径，覆盖「全部开始」）。
+  - 验证：MuMu 当前配置 `resolution_mode=phone.1, 1080×1920, dpi 480`；720p 横屏对应配置 `720×1280 / dpi 320`（与「模拟器实例」对话框「竖屏 720×1280」预设一致）。新增 `tests/test_auto_resolution.py` 5/5 PASS（已是 720p 零动作 / 1080p 写配置+重启+复核 / 写配置失败不重启 / 重启失败按原样继续 / wm_size 异常跳过）。
+- 回归：新增 `tests/test_bg_cache.py` 2/2 PASS（同内容新帧命中缓存 / 局部变化必重算）；`test_ocr_cache` / `test_err_popup` 4/4 / `test_dog_party` 10/10 / `test_opt_20261223` 10/10 / `test_nav_modal_and_shots` / `test_candy_arena` 18/18 / `test_bounty_arena_fix` 3/3、`test_auto_resolution` 5/5 全部 PASS。
