@@ -27,4 +27,4 @@
 4. 涉及发版：更新 GitHub Release + 桌面安装器 + 本地覆盖安装，并 `git commit`。
 5. 跑 `tools/tidy_dev.py`，保证只留最新版本。
 
-当前基线：**v1.5.55**，22 个测试脚本基线通过（后续 UI 布局改动见 WORKLOG 29/30）（后续提交见 `git log`）。
+当前基线：**v1.5.56**，23 个测试脚本（新增 `test_bounty_arena_fix` 3/3；其余见 WORKLOG 29–31）（后续提交见 `git log`）。

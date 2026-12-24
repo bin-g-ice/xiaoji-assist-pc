@@ -138,11 +138,12 @@ def task_due_map(serial, keys, registry=None, task_intervals=None):
         if iv is None:
             iv = TASK_INTERVAL_MIN.get(key, DEFAULT_INTERVAL_MIN)
         due = clock.due_ms(key, iv)
-        subs = _TASK_CD_KEYS.get(key)
-        if subs:
-            vals = [cd.get(k) for k in subs if cd.get(k) > 0]
-            if vals:
-                due = max(due, min(vals))
+        # 子键任务用映射表，其余任务（热气球/列车/研究室/许愿树/贸易等）与 _cd_until_ms 一样
+        # 直接用主键同名冷却：CD.set_sec(key, 秒) 写的游戏内倒计时必须覆盖固定轮询间隔。
+        subs = _TASK_CD_KEYS.get(key) or [key]
+        vals = [cd.get(k) for k in subs if cd.get(k) > 0]
+        if vals:
+            due = max(due, min(vals))
         out[key] = max(0, int((due - now + 999) // 1000))
     return out
 

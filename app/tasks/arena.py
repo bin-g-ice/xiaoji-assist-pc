@@ -626,8 +626,9 @@ class ArenaTask(Task):
                 if buy_ticket:
                     self._buy_one_ticket(dev)
                     continue
+                dev.log("门票用完（弹出补充入场券）→ 竞技场今日打完，关闭弹窗收工")
                 self._close_ticket_buy(dev)
-                continue
+                return "noticket"
             if self._on_prepare(img):
                 dev.log("当前停在准备页 → 按返回键回对手列表")
                 dev.back()
@@ -841,6 +842,8 @@ class ArenaTask(Task):
 
         for sweep in range(3):
             el0 = self._ensure_list(dev, 2, buy_ticket)
+            if el0 == "noticket":
+                return "noticket"
             if el0 == "main":
                 log("扫对手：已在主界面 → 停止扫卡")
                 return False
@@ -1130,13 +1133,18 @@ class ArenaTask(Task):
             log("战斗结束 → 进入结算处理")
 
         el = self._ensure_list(dev, 3, buy_ticket)
+        if el == "noticket":
+            return "noticket"
         if el == "main":
             log("已在主界面 → 竞技场本轮结束")
             return "main"
         if not el:
             log("当前不在对手列表，停手")
             return False
-        if not self._open_any_card(dev, mode, True, buy_ticket):
+        oa = self._open_any_card(dev, mode, True, buy_ticket)
+        if oa == "noticket":
+            return "noticket"
+        if not oa:
             chk = dev.cap()
             if chk is not None and nav.in_main(chk):
                 log("已回主界面 → 竞技场打完，本轮结束")
@@ -1546,42 +1554,25 @@ class ArenaTask(Task):
             return True
 
         mode = settings.get("arena_mode", "all")
-        log("竞技场打法：" + ("只打奖杯比我高的" if mode == "higher" else "有票就全打"))
+        log("竞技场打法：" + ("只打奖杯比我高的" if mode == "higher" else "一直打（不读票，出买票弹窗=打完）"))
 
         n = 0
         no_ticket = False
         fail_n = 0
-        limit = int(max_battles) if max_battles and int(max_battles) > 0 else 20
+        # ★ 2026-12-24 用户：不再读「门票剩余」（OCR 经常读不出/读 0 就提前收工，剩一堆票不打）。
+        #   有票就一直打，直到弹出「补充竞技场入场券」= 票用完 = 今天打完了，关弹窗结算任务。
+        limit = int(max_battles) if max_battles and int(max_battles) > 0 else 30
         for _ in range(limit):
-            left = None
-            for tr in range(2):
-                if tr > 0:
-                    dev.sleep(0.35)
-                timg = dev.cap()
-                if timg is not None:
-                    left = self._tickets_left(timg)
-                if left is not None:
-                    break
-            log("门票剩余：" + ("读不出" if left is None else str(left)))
-            if left is None:
-                tb = dev.cap()
-                buy_open = tb is not None and self._ticket_buy_open(tb)
-                if buy_open:
-                    self._close_ticket_buy(dev)
-                    log("门票用完（补充入场券弹窗已关闭）→ 收工")
-                    no_ticket = True
-                    break
-                log("门票读不出，为安全起见不点对手，收工")
-                no_ticket = True
-                break
-            if left <= 0:
-                log("门票用完，收工")
+            timg = dev.cap()
+            if timg is not None and self._ticket_buy_open(timg):
+                self._close_ticket_buy(dev)
+                log("门票用完（弹出补充入场券）→ 今日竞技场打完，收工")
                 no_ticket = True
                 break
 
             fr = self._fight(dev, mode)
             if fr == "noticket":
-                log("门票用完（补充入场券弹窗已关闭）→ 收工")
+                log("门票用完（补充入场券弹窗已关闭）→ 今日竞技场打完，收工")
                 no_ticket = True
                 break
             if fr == "main":
@@ -1597,6 +1588,10 @@ class ArenaTask(Task):
                 if fail_n >= 3:
                     break
                 el_r = self._ensure_list(dev, 4)
+                if el_r == "noticket":
+                    log("门票用完（补充入场券弹窗已关闭）→ 今日竞技场打完，收工")
+                    no_ticket = True
+                    break
                 if el_r == "main":
                     log("已在主界面（竞技场已结束）→ 收工")
                     break

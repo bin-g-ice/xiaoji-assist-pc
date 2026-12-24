@@ -4,7 +4,7 @@
 > **硬性约定：每一次开发/修复/发版都必须同步更新本手册与 `WORKLOG.md`**，这样换模型、换设备、换人都能直接接着做。
 > 任何 AI 编码代理进入本仓库，先读根目录 `AGENTS.md`，再读本文件。
 
-当前版本：**1.5.55**（版本号唯一真源：`app/version.py`）
+当前版本：**1.5.56**（版本号唯一真源：`app/version.py`）
 源码仓库：`https://github.com/bin-g-ice/xiaoji-assist-pc.git`
 主运行目录：`D:\小鸡辅助`
 唯一实机验证实例：**`饼干人2 = 127.0.0.1:16416`**（另有 16448、16449 用于日常运行；测试一律在 16416 做）
@@ -17,7 +17,7 @@
 
 1. `AGENTS.md` —— 强制规则与每次开发必做清单
 2. 本文件 `DEVELOPMENT.md` —— 架构、规范、业务规则、坑位
-3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 30 节）
+3. `WORKLOG.md` —— 按时间倒序的每轮变更记录（目前到第 31 节）
 4. `README.md` —— 面板功能、已移植任务、用户侧发版流程
 5. `res/update.json` —— 在线更新源与 CDN 地址
 
@@ -252,8 +252,8 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 
 ## 7. 测试与验收规范
 
-- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 22 个：
-  `test_anniversary`、`test_arena_recall`、`test_bounty_reward`、`test_candy_arena`、`test_confirm_rank_modal`、`test_dog_party`、`test_frame_orientation`、`test_ghost_scope`、`test_issue_collect`、`test_mail_progress`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_opt_20261223`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_star_tower_scroll_speed`、`test_star_tower_stars`、`test_wish_shortage`、`test_yanshi`。
+- 测试全部是独立可执行脚本 `tests/test_*.py`（无 pytest），共 23 个：
+  `test_anniversary`、`test_arena_recall`、`test_bounty_arena_fix`、`test_bounty_reward`、`test_candy_arena`、`test_confirm_rank_modal`、`test_dog_party`、`test_frame_orientation`、`test_ghost_scope`、`test_issue_collect`、`test_mail_progress`、`test_nav_modal_and_shots`、`test_ocr_cache`、`test_opt_20261223`、`test_powder_lib`、`test_rift_guardian`、`test_scheduled_restart`、`test_settle_blocker`、`test_star_tower`、`test_star_tower_scroll_speed`、`test_star_tower_stars`、`test_wish_shortage`、`test_yanshi`。
 - 新增修复必须补对应回归测试；改核心识别逻辑优先用真实过程截图 fixture。
 - 实机验证只用 `饼干人2 = 127.0.0.1:16416`；日志审计看任务完成/失败、星星塔 14 场「离开」坐标 `(0.770,0.905)` 为胜、`(0.915)` 为败。
 - 发版前确认：全套测试 rc=0、桌面安装器版本正确、GitHub Release 资产齐全、`git status` 干净。
@@ -301,3 +301,4 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 28 节：周年庆典 7 个模板按裁剪规则重裁（只留稳定图标/文字，去掉多背景；dice 避开彩纸遮挡区），PC/APK res 同步，实机 0.92~1.00 命中、`test_anniversary` 5/5；v1.5.52 重新打包上传 + CDN API 同步 + 本地更新启动
 - 29 节：UI 布局再调整——账号页全局控制回中列（单项功能下方）；账号页任务配置清单按轮询时间排序（进行中→待运行→倒计时升序→今日完成→未勾选）；任务页改上下排布（详细配置在上、物品库在下填满高度）；激活页重排为授权主视觉+概览磁贴+试用功能清单+激活步骤（v1.5.53）
 - 30 节：账号页中列账号卡拉长填满空白；任务页右侧改为「详细配置 / 物品库」两个可收缩窗口（全展开 1/3 : 2/3，只展开一个占满，都收起占一小条；卡片头「收起▾/展开▸」切换）（v1.5.54 / v1.5.55）
+- 31 节：每日悬赏胜利画面残留计时被误判战斗中导致卡结算（结算横幅优先判非战斗）；`task_due_map` 补上非映射任务主键冷却（热气球 4 小时真实到点显示，不再 15 分）；日常竞技场不再读门票剩余，有票一直打，弹「补充入场券」弹窗即今日完成关弹窗收工（v1.5.56）

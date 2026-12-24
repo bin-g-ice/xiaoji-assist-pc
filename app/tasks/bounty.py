@@ -280,13 +280,40 @@ class BountyTask(Task):
             pass
         return {"again": again, "leave": leave, "tickets": tickets}
 
+    def _result_banner(self, img):
+        """顶部结算横幅「胜利 / 失败 / 战败」。"""
+        try:
+            for it in ocr.read_text(img, [0.30, 0.06, 0.70, 0.32]):
+                t = re.sub(r"\s+", "", str(it.get("text", "")))
+                if any(w in t for w in ("胜利", "失败", "战败")):
+                    return True
+        except Exception:
+            pass
+        return False
+
     def _in_battle(self, img):
-        """战斗中：左下角「自动战斗」按钮，或顶部中央 MM:SS 倒计时。
+        """战斗中：左下角「自动战斗」按钮，或顶部 MM:SS 倒计时。
 
         ★ 2026-12-05 失败截图：开战 5 秒后就开始点「结算画面」，20 秒盲点 4 次就放弃，
           而截图里倒计时还有 02:30、BOSS 满血 —— 战斗根本还没打完。
           战斗中盲点画面中部没有任何作用（不会弹结算），还可能误触暂停。
+        ★ 2026-12-24 实机：胜利横幅出来后左上角仍显示 00:31.07 战斗计时，
+          旧逻辑只看倒计时 → 判成「还在战斗」不点横幅，卡死在胜利画面到超时。
+          结算横幅 / 离开·再一次按钮优先判为非战斗，再展示倒计时。
         """
+        if img is None:
+            return False
+        # 1) 结算横幅（胜利/失败/战败）→ 已经打完，绝不是战斗中
+        if self._result_banner(img):
+            return False
+        # 2) 结算页按钮已出现 → 绝不是战斗中
+        try:
+            if (V.find_tpl(img, "bounty_leave.png", [0.85, 0.85, 1.0, 0.99], 0.78) >= 0.78
+                    or V.find_tpl(img, "bounty_again.png", [0.62, 0.85, 0.94, 0.99], 0.78) >= 0.78):
+                return False
+        except Exception:
+            pass
+        # 3) 左下角「自动战斗」按钮
         try:
             for it in ocr.read_text(img, [0.0, 0.70, 0.20, 0.99]):
                 t = str(it["text"]).replace(" ", "")
@@ -294,8 +321,7 @@ class BountyTask(Task):
                     return True
         except Exception:
             pass
-        # ★ 2026-12-23 实机截图：战斗倒计时在左上角（00:31.07），旧区域只看顶部居中
-        #   → 战斗中偶尔认不出，改成左上 + 顶部居中两块都看。
+        # 4) 倒计时（左上 + 顶部居中）；只在没有结算横幅/按钮时才算战斗中
         for box in ([0.0, 0.0, 0.16, 0.14], [0.30, 0.0, 0.70, 0.14]):
             try:
                 for it in ocr.read_text(img, box):
@@ -321,14 +347,7 @@ class BountyTask(Task):
                 return True
         except Exception:
             pass
-        try:
-            for it in ocr.read_text(img, [0.30, 0.06, 0.70, 0.32]):
-                t = re.sub(r"\s+", "", str(it.get("text", "")))
-                if any(w in t for w in ("胜利", "失败", "战败")):
-                    return True
-        except Exception:
-            pass
-        return False
+        return self._result_banner(img)
 
     def _wait_settle(self, dev, sec=90):
         log = dev.log
