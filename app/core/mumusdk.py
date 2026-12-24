@@ -971,15 +971,29 @@ def ensure_resolution(serial, adb, log=None, name=None, cfg=RES_TARGET_CFG):
             "-k", "resolution_width.custom", "-val", str(width),
             "-k", "resolution_height.custom", "-val", str(height),
             "-k", "resolution_dpi.custom", "-val", str(dpi)]
-    try:
-        r = subprocess.run(args, capture_output=True, timeout=30, **_hidden_kwargs())
-        ok_set = (r.returncode == 0)
-        out = (r.stdout or b"").decode("utf-8", "replace")
-    except Exception as e:
-        log("分辨率检测：写 MuMu 配置失败 %s" % e)
-        return False, False
+    # ★ 2026-12-25：实机偶发 mumu-cli setting 瞬间失败且 stdout 为空（20:55 写配置失败
+    #   → 自动改分辨率没生效）。把 stderr 一并打出来，并刷新安装路径重试一次。
+    ok_set = False
+    out = ""
+    for attempt in (1, 2):
+        try:
+            r = subprocess.run(args, capture_output=True, timeout=30, **_hidden_kwargs())
+            ok_set = (r.returncode == 0)
+            out = ((getattr(r, "stdout", None) or b"") + (getattr(r, "stderr", None) or b"")).decode("utf-8", "replace").strip()
+        except Exception as e:
+            ok_set, out = False, str(e)
+        if ok_set:
+            break
+        log("分辨率检测：写 MuMu 配置第 %d 次失败（%s）" % (attempt, out[:160]))
+        if attempt == 1:
+            time.sleep(1.0)
+            install = find_install(refresh=True)
+            cli = _cli_path(install)
+            if not cli:
+                log("分辨率检测：重新定位 MuMu CLI 失败，跳过")
+                return False, False
+            args[0] = cli
     if not ok_set:
-        log("分辨率检测：写 MuMu 配置失败（%s）" % (out or "").strip()[:120])
         return False, False
     log("分辨率检测：实例 %d 配置改为 %d×%d（dpi %d）→ 重启实例生效…"
         % (idx, width, height, dpi))

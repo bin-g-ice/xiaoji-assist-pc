@@ -161,6 +161,53 @@ def test_720p_dice_screens_and_ocr_variants():
     assert t._dice_popup([{"text": "战斗开始"}]) is False
 
 
+def test_balloon_expedition_result_overlay_720():
+    """★ 2026-12-25 用户截图：特别热气球「探险完成！」奖励结算层盖在大界面上。
+
+    大界面标题/剩余时间仍可读 → 旧逻辑判 hub，后续骰子/纪念展对着遮罩空点。
+    现在判 balloon_result，点「点击画面继续」收掉；热气球已就绪的大界面仍判 hub。
+    """
+    t = AnniversaryTask()
+    ready = _img("balloon_ready_720")
+    assert ready.shape[:2] == (720, 1280)
+    assert t._classify(ready, t._its(ready)) == "hub"
+    assert t._tpl(ready, "balloon")["score"] >= 0.86
+
+    res = _img("balloon_result_720")
+    assert res.shape[:2] == (720, 1280)
+    assert t._classify(res, t._its(res)) == "balloon_result"
+    assert t._tpl(res, "balloon")["score"] < 0.86
+
+    class D:
+        serial = "127.0.0.1:16416"
+        logs = []
+        taps = []
+
+        def cap(self):
+            return res
+
+        def tap(self, x, y, why="", *a, **k):
+            self.taps.append((round(float(x), 3), round(float(y), 3), why))
+
+        def sleep(self, s):
+            pass
+
+        def back(self):
+            raise AssertionError("结算层不应按返回键/点右上 X")
+
+        def log(self, m):
+            self.logs.append(m)
+
+        def save_fail_shot(self, tag, img=None):
+            pass
+
+    d = D()
+    assert t._sub_balloon(d, d.log) is True, d.logs
+    assert d.taps and "点击画面继续" in d.taps[0][2], d.taps
+    assert abs(d.taps[0][0] - 0.5) < 0.03 and 0.82 <= d.taps[0][1] <= 0.92, d.taps
+    assert "探险完成" in " ".join(d.logs), d.logs
+
+
 def run_all():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     bad = 0

@@ -146,6 +146,39 @@ def test_wm_size_error_skips():
         _restore(saved)
 
 
+def test_setting_retries_once_on_transient_failure():
+    """★ 2026-12-25：mumu-cli setting 偶发瞬时失败（stdout 空）→ 刷新路径重试一次。"""
+    adb = _FakeAdb([(720, 1280), (1920, 1080)])
+    logs = []
+    restarts = []
+    saved = _patch(restart_instance=lambda *a, **k: restarts.append(1) or True)
+    calls = []
+
+    class _FlakyRun:
+        returncode = 0
+        stdout = b"ok"
+        stderr = b""
+
+        def __call__(self, args, **kw):
+            calls.append(list(args))
+            if len(calls) == 1:
+                self.returncode, self.stdout, self.stderr = 1, b"", b"busy"
+                return self
+            self.returncode, self.stdout, self.stderr = 0, b"ok", b""
+            return self
+
+    mumusdk.subprocess = types.SimpleNamespace(run=_FlakyRun())
+    try:
+        ok, changed = mumusdk.maybe_fix_resolution(adb, adb.serial, log=logs.append)
+        assert (ok, changed) == (True, True), (ok, changed)
+        assert len(calls) == 2, len(calls)
+        assert any("第 1 次失败" in m and "busy" in m for m in logs), logs
+        assert restarts == [1], restarts
+        assert any("已切换为 1920×1080" in m for m in logs), logs
+    finally:
+        _restore(saved)
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items())
            if k.startswith("test_") and callable(v)]

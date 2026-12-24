@@ -163,6 +163,11 @@ class AnniversaryTask(Task):
             return "museum_shortage"
         if self._has(its, ["3周年纪念展活动", "3周年纪念屏活动"], [0.00, 0.02, 0.30, 0.12]):
             return "museum_main"
+        # ★ 2026-12-25：特别热气球「探险完成！」奖励结算层盖在大界面上，
+        #   大界面标题与「剩余时间」仍可见 → 旧逻辑当 hub 直接返回，后续骰子/纪念展
+        #   对着遮罩空点。必须先识别并点「点击画面继续」收掉。
+        if self._has(its, ["探险完成"], [0.10, 0.10, 0.75, 0.50]):
+            return "balloon_result"
         # 大界面
         if self._has(its, ["3周年纪念庆典"], [0.00, 0.02, 0.30, 0.14]) \
                 and self._has(its, ["剩余时间"]):
@@ -206,9 +211,13 @@ class AnniversaryTask(Task):
             if img is None:
                 dev.sleep(0.7)
                 continue
-            st = self._classify(img)
+            st = self._classify(img, None)
             if st == "hub":
                 return True
+            if st == "balloon_result":
+                # 探险完成结算层：先点「点击画面继续」，不要点右上 X（会退出整个大界面）
+                self._handle_generic(dev, log, st, max_steps=3)
+                continue
             if st in ("main", "unknown"):
                 dev.back()
                 dev.sleep(1.0)
@@ -229,6 +238,9 @@ class AnniversaryTask(Task):
             st = self._classify(img, its)
             if st == "hub":
                 return True
+            if st == "balloon_result":
+                self._handle_generic(dev, log, st, max_steps=3)
+                continue
             if st == "main":
                 r = self._tpl(img, "entry")
                 if r["score"] >= THR["entry"]:
@@ -265,6 +277,10 @@ class AnniversaryTask(Task):
         if img is None:
             return False
         its = self._its(img)
+        if self._classify(img, its) == "balloon_result":
+            log("特别热气球 探险完成结算层 → 点「点击画面继续」")
+            self._handle_generic(dev, log, "balloon_result", max_steps=4)
+            return True
         r = self._tpl(img, "balloon")
         if r["score"] < THR["balloon"]:
             # 已发车 → 大界面中央显示 22 小时倒计时
@@ -289,11 +305,16 @@ class AnniversaryTask(Task):
             self._tap_item(dev, hit, "探险开始", log)
         else:
             self._tap(dev, 0.727, 0.917, "探险开始", log)
-        st2, _, its2 = self._wait_state(dev, log, ("hub", "museum_get", "dice_result"), sec=14)
+        st2, _, its2 = self._wait_state(
+            dev, log, ("hub", "balloon_result", "museum_get", "dice_result"), sec=14)
         if st2 == "hub":
             cd = self._has(its2, [":"], [0.38, 0.42, 0.62, 0.65])
             log("特别热气球 探险已发车%s → 等待一天一次倒计时"
                 % ("（%s）" % self._norm(cd["text"]) if cd else ""))
+            return True
+        if st2 == "balloon_result":
+            log("特别热气球 探险完成 → 点「点击画面继续」收掉结算层")
+            self._handle_generic(dev, log, st2, max_steps=4)
             return True
         log("特别热气球 发车后界面=%s，按完成流程处理" % st2)
         return self._handle_generic(dev, log, st2, max_steps=8)
@@ -410,7 +431,8 @@ class AnniversaryTask(Task):
                 else:
                     self._tap(dev, 0.50, 0.946, "点击完成", log)
                 dev.sleep(1.2)
-            elif st in ("museum_chest", "museum_get", "museum_recall", "museum_shortage", "story"):
+            elif st in ("museum_chest", "museum_get", "museum_recall", "museum_shortage",
+                        "story", "balloon_result"):
                 if not self._handle_generic(dev, log, st, max_steps=4):
                     break
             else:
@@ -559,7 +581,13 @@ class AnniversaryTask(Task):
             st = self._classify(img, its)
             if st in ("hub", "dice_main", "museum_main", "balloon_base"):
                 return True
-            if st == "dice_result":
+            if st == "balloon_result":
+                cont = self._has(its, ["点击画面继续", "点击继续", "点击完成"])
+                if cont:
+                    self._tap_item(dev, cont, "探险完成「点击画面继续」", log)
+                else:
+                    self._tap(dev, 0.50, 0.87, "探险完成「点击画面继续」", log)
+            elif st == "dice_result":
                 self._tap_item(dev, self._has(its, ["点击完成"]), "点击完成", log)
             elif st == "museum_get":
                 self._tap_item(dev, self._has(its, ["点击以继续"]), "点击以继续", log)
