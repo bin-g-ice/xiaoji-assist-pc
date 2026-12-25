@@ -87,6 +87,13 @@ STAR_DETAIL_BOX = [0.12, 0.26, 0.29, 0.38]
 STAR_DETAIL_AREA = (200, 1600)
 STAR_DETAIL_WH = (24, 60)
 
+# ★ 2026-12-25 用户：地图底部星级进度（图：`★ 57/60` / `★ 100%`）是整塔满星的
+#   权威信号——100% 直接刷 200 层，不再逐屏扫补星；未满才用逐层详情星级记录选层。
+STAR_PROGRESS_BOX = [0.25, 0.90, 0.55, 0.995]
+STAR_META_MIN_FLOORS = 8          # 该塔星级记录少于这么多层 → 兜底全扫一次
+STAR_META_SCAN_MAX_HOURS = 12     # 距上次完整扫描超过这么久 → 兜底全扫刷新
+STAR_MAX_SKIP_TARGETS = 12        # 单轮最多标记多少个失效记录候选
+
 # 编队页最左侧属性共鸣按钮的「上方按钮」位置（实机量测：紫色发光圆钮中心）
 SYNERGY_BTN = (0.037, 0.479)
 
@@ -267,6 +274,12 @@ class StarTowerTask(Task):
         self._stars = {}
         self._stars_serial = ""
         self._stars_dirty = False
+        # ★ 2026-12-25：每账号每塔进度/扫描缓存（data/star_tower_meta.json）
+        self._meta_all = {}
+        self._meta = {}
+        self._meta_serial = ""
+        self._meta_dirty = False
+        self._skip_targets = set()     # 记录候选复核失效的 (塔,层) → 本轮换下一个/兜底全扫
         self._current = None           # 本场正在打的候选（用于结算失败记录）
         self._fail_recorded = False
 
@@ -344,10 +357,174 @@ class StarTowerTask(Task):
         serial = str(getattr(dev, "serial", "") or "default")
         if serial != self._stars_serial:
             self._save_stars()
+            self._save_meta()
             self._stars_all = self._load_stars()
             self._stars_serial = serial
             self._stars = self._stars_all.setdefault(serial, {})
             self._stars_dirty = False
+            self._bind_meta(serial)
+
+    # ---------------- 每账号每塔进度/扫描缓存（star_tower_meta.json） ----------------
+    def _meta_file(self):
+        """与星级文件同目录（测试把 _stars_path 指到临时目录时缓存也隔离）。"""
+        return os.path.join(os.path.dirname(self._stars_path), "star_tower_meta.json")
+
+    def _meta_enabled(self):
+        return bool(self._meta_serial) and self._meta_serial != "default"
+
+    def _load_meta(self):
+        try:
+            with open(self._meta_file(), "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_meta(self):
+        if not self._meta_dirty or not self._meta_enabled():
+            return False
+        try:
+            path = self._meta_file()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            merged = self._load_meta()
+            merged[self._meta_serial] = self._meta
+            tmp = "%s.%d.tmp" % (path, os.getpid())
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(merged, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, path)
+            self._meta_all = merged
+            self._meta_dirty = False
+            return True
+        except Exception:
+            return False
+
+    def _bind_meta(self, serial):
+        self._meta_serial = "" if (not serial or serial == "default") else serial
+        if not self._meta_enabled():
+            self._meta = {}
+            return
+        self._meta_all = self._load_meta()
+        self._meta = self._meta_all.setdefault(self._meta_serial, {})
+        self._meta_dirty = False
+
+    def _meta_record_progress(self, tower, prog, log=None):
+        """缓存本地图底部进度；进度数字变化 → 标记该塔记录过期（下次兜底扫）。"""
+        tk = self._tower_key(tower)
+        if not tk or not prog or not self._meta_enabled():
+            return
+        m = self._meta.setdefault(tk, {})
+        old_cur, old_total = m.get("cur"), m.get("total")
+        m["progress"] = prog.get("raw", "")
+        m["cur"] = int(prog.get("cur", 0))
+        m["total"] = int(prog.get("total", 0))
+        m["full"] = bool(prog.get("full"))
+        m["progress_ts"] = time.time()
+        changed = (old_cur is not None and old_total is not None
+                   and (old_cur, old_total) != (m["cur"], m["total"]))
+        if changed:
+            m["stale"] = True
+        if changed or old_cur is None:
+            try:
+                log_f = log or (lambda s: None)
+                log_f("星塔进度记录：%s ★ %s（%s）"
+                      % (tk, m["progress"],
+                         "较上次 %s/%s 变化 → 记录标为过期" % (old_cur, old_total)
+                         if changed else "首次记录"))
+            except Exception:
+                pass
+        self._meta_dirty = True
+        self._save_meta()
+
+    def _meta_mark_scanned(self, tower, log=None):
+        tk = self._tower_key(tower)
+        if not tk or not self._meta_enabled():
+            return
+        m = self._meta.setdefault(tk, {})
+        m["scan_ts"] = time.time()
+        m["last_full_scan"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        m["stale"] = False
+        self._meta_dirty = True
+        self._save_meta()
+
+    def _meta_mark_stale(self, tower):
+        tk = self._tower_key(tower)
+        if not tk or not self._meta_enabled():
+            return
+        m = self._meta.setdefault(tk, {})
+        m["stale"] = True
+        self._meta_dirty = True
+        self._save_meta()
+
+    @staticmethod
+    def _parse_progress_text(text):
+        """OCR 文本 → {raw, cur, total, full}；支持 `100%` 与 `57/60`。"""
+        t = StarTowerTask._norm_num(str(text or ""))
+        m = re.search(r"(?<!\d)(\d{1,3})\s*/\s*(\d{1,3})(?!\d)", t)
+        if m:
+            cur, total = int(m.group(1)), int(m.group(2))
+            if total > 0 and 0 <= cur <= total:
+                return {"raw": "%d/%d" % (cur, total), "cur": cur,
+                        "total": total, "full": cur >= total}
+        m = re.search(r"(?<!\d)(\d{1,3})\s*%", t)
+        if m:
+            pct = int(m.group(1))
+            if 0 <= pct <= 100:
+                return {"raw": "%d%%" % pct, "cur": pct,
+                        "total": 100, "full": pct >= 100}
+        return None
+
+    def _read_progress(self, img, its=None):
+        """OCR 地图底部星级进度（★ 100% / ★ 57/60）；读不出返回 None。"""
+        if img is None:
+            return None
+        try:
+            its_p = self._ocr(img, box=STAR_PROGRESS_BOX)
+        except Exception:
+            its_p = []
+        for it in its_p or []:
+            r = self._parse_progress_text(it.get("text"))
+            if r:
+                return r
+        joined = "".join(str(it.get("text") or "") for it in (its_p or []))
+        return self._parse_progress_text(joined)
+
+    def _record_candidates(self, tk, all_200):
+        """按该账号该塔的星级记录生成补星候选（3 星层/200 层不在此列）。"""
+        rec = self._stars.get(tk) or {}
+        out = []
+        for fs, stars in rec.items():
+            try:
+                fl = int(fs)
+                g = int(stars)
+            except Exception:
+                continue
+            if fl <= 0 or fl == 200 or g >= 3 or g < 0:
+                continue
+            c = {"floor": fl, "cx": 0.0, "cy": 0.0, "tower": tk,
+                 "state": "open", "gold": g, "dark": 0, "from_record": True}
+            c["prio"] = self._cand_class(c, all_200)
+            out.append(c)
+        out.sort(key=lambda x: (x["prio"], x["floor"] if all_200 else -x["floor"]))
+        return out
+
+    def _tower_needs_scan(self, tk, prog, rec, cands):
+        """哪些情况不能用记录直接选层、必须兜底扫整塔。"""
+        if not prog:
+            return True                                   # 底部进度读不出
+        if len(rec or {}) < STAR_META_MIN_FLOORS:
+            return True                                   # 记录不足
+        m = self._meta.get(tk) or {}
+        if m.get("stale"):
+            return True                                   # 打完一场/进度变化/记录可疑
+        try:
+            ts = float(m.get("scan_ts") or 0)
+        except Exception:
+            ts = 0.0
+        if ts <= 0 or time.time() - ts > STAR_META_SCAN_MAX_HOURS * 3600:
+            return True                                   # 从未完整扫过或过了定时兜底
+        if not prog.get("full") and not cands:
+            return True                                   # 未满星但记录里无候选 → 记录不全
+        return False
 
     @staticmethod
     def _node_stars(nd):
@@ -377,7 +554,13 @@ class StarTowerTask(Task):
                 continue
             rec = self._stars.setdefault(tk, {})
             key = str(int(fl))
-            if rec.get(key) != stars:
+            old = rec.get(key)
+            # ★ 2026-12-25：地图星级只允许「首次记录 / 升级」，绝不把已记录的星级往下改。
+            #   地图是粗略识别（ROI 偏移会少数一颗金星），实测把铁匠塔200/月遮塔200 的
+            #   3 星反复改成 2 星 → _tower_is_all_full 一直 False → 满星塔每轮又去逐屏
+            #   找补星、刷200层永远轮不到（一天 31 轮失败）。精确星级由预览页
+            #   _record_detail_stars 覆盖写入。
+            if old is None or stars > old:
                 rec[key] = stars
                 self._stars_dirty = True
 
@@ -950,15 +1133,26 @@ class StarTowerTask(Task):
         y0 = int(cy_px + STAR_ROI_PX[1] * sy)
         if y0 < 0.09 * h:
             return "unknown", 0, 0
+        # ★ 2026-12-25 用户「打满的塔刷200层没跑」根因：旧版在第一个偏移 dx=0 读到
+        #   open(2金星) 就立刻 return，不再看其它偏移 —— OCR 文字框中心略偏时
+        #   ROI 裁掉最左一颗星 → 3 金星满星关卡被误判成「2 星未满」→ 每轮都选它，
+        #   点进预览页发现已满星退出，循环切塔 9 分钟失败（16416 白天 31 轮全失败）。
+        #   现在所有偏移都评估：任一偏移看到 3 金星即 full；都没有 full 才取最优 open。
+        rank = {"full": 3, "open": 2, "locked": 1, "unknown": 0}
         best = ("unknown", 0, 0)
         for relaxed in (False, True):
             for dx in (0, -55, 55, -110, 110):
                 r = self._star_state_at(gray, hsv, cx_px + dx * sx, cy_px,
                                         sx, sy, relaxed=relaxed)
-                if r[0] == "full" or r[0] == "open":
+                if r[0] == "full":
                     return r
-                if r[0] == "locked" and best[0] == "unknown":
+                if (rank[r[0]] > rank[best[0]]
+                        or (r[0] == best[0] == "open" and r[1] > best[1])):
                     best = r
+            # 严格档已看到 open（有金星/暗星）就不必再宽松档；严格档 locked/unknown
+            # 才用宽松档补低对比暗星
+            if best[0] == "open":
+                break
         return best
 
     def _star_state_at(self, gray, hsv, cx_px, cy_px, sx=None, sy=None, relaxed=False):
@@ -1067,7 +1261,16 @@ class StarTowerTask(Task):
             if state == "unknown":
                 continue      # 贴边没完整入屏的节点不算候选（也不能当锁定）
             tk = l["tower"] or tower
-            if (tk, l["floor"]) in getattr(self, "_full_seen", ()) and state != "full":
+            tk_n = self._tower_key(tk) or tk
+            rec_stars = None
+            try:
+                rec_stars = (self._stars.get(tk_n) or {}).get(str(l["floor"]))
+            except Exception:
+                rec_stars = None
+            # 预览页复核过三星已满 / 星级记录已是 3 星 → 本轮不再当补星候选
+            if state != "full" and ((tk, l["floor"]) in getattr(self, "_full_seen", ())
+                                    or (tk_n, l["floor"]) in getattr(self, "_full_seen", ())
+                                    or rec_stars == 3):
                 state = "full"   # 预览页复核过三星已满 → 本轮不再点
             nodes.append({"floor": l["floor"], "cx": l["cx"], "cy": l["cy"],
                           "tower": tk, "state": state,
@@ -1322,6 +1525,66 @@ class StarTowerTask(Task):
             dev.sleep(1.2)
         return False
 
+    def _pick_tower_info(self, dev, log, all_200):
+        """单塔选层：底部进度 100% → 直接 200 farm；否则按记录选层，必要时兜底全扫。
+
+        ★ 2026-12-25 用户：地图底部 `★ 100%` 即整塔满星，直接刷 200 层，不再逐层扫；
+          未满塔用「点进详情页记下的每层星级」直接挑补星候选，不再每轮逐屏滑整塔。
+        """
+        img = dev.cap()
+        if img is None:
+            return self._scan_tower(dev, log)
+        its = self._ocr(img)
+        if self._classify(img, its) != "map":
+            return self._scan_tower(dev, log)
+        tower = self._header_tower(its)
+        tk = self._tower_key(tower)
+        if not tk:
+            # 认不出塔名 → 走原扫描（内部会 note_issue 收集现场）
+            return self._scan_tower(dev, log)
+        prog = self._read_progress(img)
+        rec = self._stars.get(tk) or {}
+        if prog is not None:
+            self._meta_record_progress(tk, prog, log)
+        if prog and prog.get("full"):
+            f2 = {"floor": 200, "cx": 0.0, "cy": 0.0, "tower": tower,
+                  "state": "full", "gold": 3, "dark": 0, "in_band": True}
+            c = dict(f2)
+            c["prio"] = self._cand_class(c, all_200)
+            c["farm"] = True
+            self._update_200_state(tower, f2)
+            log("满星塔直刷：%s 底部 ★ %s（100%%）→ 跳过逐层扫描，直接刷第200层"
+                % (tk, prog.get("raw")))
+            return {"tower": tower, "cand": c, "all_cands": [c], "nodes": {},
+                    "floor200": f2, "at_top": False}
+        cands_all = self._record_candidates(tk, all_200)
+        cands = [c for c in cands_all
+                 if (tk, int(c["floor"])) not in self._skip_targets]
+        if self._tower_needs_scan(tk, prog, rec, cands) or (cands_all and not cands):
+            if not prog:
+                reason = "底部进度读不出"
+            elif len(rec) < STAR_META_MIN_FLOORS:
+                reason = "记录仅 %d 层（<%d）" % (len(rec), STAR_META_MIN_FLOORS)
+            elif (self._meta.get(tk) or {}).get("stale"):
+                reason = "记录已过期（战后/进度变化）"
+            elif not cands_all:
+                reason = "进度 %s 未满但记录里无未满候选" % (prog.get("raw") or "")
+            elif not cands:
+                reason = "记录候选复核全部失效"
+            else:
+                reason = "距上次完整扫描超 %d 小时" % STAR_META_SCAN_MAX_HOURS
+            log("星塔选层兜底：%s %s → 逐屏扫描整塔" % (tk, reason))
+            info = self._scan_tower(dev, log)
+            if info.get("tower"):
+                self._meta_mark_scanned(info.get("tower"))
+            return info
+        c = dict(cands[0]) if cands else None
+        log("星塔按记录选层：%s 底部 ★ %s，记录 %d 层 → 候选 %s"
+            % (tk, prog.get("raw") if prog else "?", len(rec),
+               ("第%d层(金星%d,prio%d)" % (c["floor"], c["gold"], c["prio"])) if c else "无"))
+        return {"tower": tower, "cand": c, "all_cands": cands, "nodes": {},
+                "floor200": None, "at_top": False}
+
     def _pick_target(self, dev, log):
         """选本轮要打的关卡（最多比较 4 个塔）。返回 (cand, tower, info)。
 
@@ -1331,13 +1594,15 @@ class StarTowerTask(Task):
           3) 同级按最低层（从下往上）；未开启关卡（头顶无星）不进候选；
           4) 四塔都没有未满三星关卡 → 已通关到200的重复刷第200层
              （月遮塔200未满时两套阵容各打一次；其他塔刷200前先看月遮塔200）。
+        ★ 2026-12-25：单塔信息改由 `_pick_tower_info` 提供——底部 ★100% 直接 200 farm，
+          否则按逐层星级记录选层，记录不足/过期/失效才兜底 `_scan_tower`。
         """
         all_200 = self._all_towers_at_200()
         self._bind_stars(dev)
         best = None      # ((prio, floor), cand, tower, info)
         farm200 = None   # (cand, tower, info)
         for _ in range(4):
-            info = self._scan_tower(dev, log)
+            info = self._pick_tower_info(dev, log, all_200)
             tower = info.get("tower") or ""
             tk = self._tower_key(tower)
             if not tk:
@@ -1390,6 +1655,8 @@ class StarTowerTask(Task):
             _, c, tower, info = best
             why = ("补两星" if all_200 else
                    ("没打过的新关卡" if int(c.get("gold") or 0) == 0 else "补星"))
+            if c.get("farm") and int(c["floor"]) == 200:
+                why = "满星塔重复刷200层"
             log("选定 %s第%d层（%s，金星%d/暗星%d）"
                 % (c["tower"] or tower or "?", c["floor"], why,
                    int(c.get("gold") or 0), int(c.get("dark") or 0)))
@@ -2376,7 +2643,10 @@ class StarTowerTask(Task):
                     nav.back_to_main(dev, log=log)
                 return "mismatch"
             # ★ 2026-12-22 进关前复核：预览页左侧已是 3 金星 = 打过的满星关卡，别点「准备战斗」
-            if gold_detail >= 3:
+            if gold_detail >= 3 and self._allow_full_farm(c):
+                log("预览页复核：%s第200层 已满星 → 满星塔重复刷200层，仍点「准备战斗」"
+                    % (self._tower_key(c.get("tower")) or c.get("tower", "?")))
+            elif gold_detail >= 3:
                 tk2 = self._tower_key(c.get("tower"))
                 self._full_seen.add((tk2, int(c.get("floor", -1))))
                 log("预览页复核：%s第%d层 已有三颗金星（已完成）→ 返回退出，不打"
@@ -2508,6 +2778,15 @@ class StarTowerTask(Task):
             return l["tower"], l["floor"]
         return c.get("tower"), int(c.get("floor") or -1)
 
+    @staticmethod
+    def _allow_full_farm(c):
+        """满星塔重复刷第 200 层：200 层已满星也允许点进/开战（farm=True）。"""
+        try:
+            fl = int(c.get("floor") or 0)
+        except Exception:
+            return False
+        return bool(c.get("farm")) and fl == 200
+
     def _relocate_target(self, dev, log, c, tower):
         """选定目标后回切到目标塔，并把目标层滚到可点区域，返回带最新坐标的候选。
 
@@ -2515,8 +2794,11 @@ class StarTowerTask(Task):
           _pick_target 依次扫完 4 座塔，返回 best 时当前画面已经停在别的塔/别的屏，
           _enter_level 直接点 best 的旧坐标 → 点空或点到别的层（实测铁匠塔122层点空、
           铁匠塔109层实际点到158层）。点前必须按「塔+层」重新定位，绝不点旧坐标。
+        ★ 2026-12-25：「打满的塔就刷 200 层」——满星 200 层（farm=True）允许点，
+          旧版一律要求 state=open，满星 200 永远被判「不点」，刷200层实际从未跑起来。
         """
         want_tk = self._tower_key(c.get("tower") or tower)
+        allow_full = self._allow_full_farm(c)
         try:
             floor = int(c.get("floor") or 0)
         except Exception:
@@ -2543,10 +2825,17 @@ class StarTowerTask(Task):
             nd = next((n for n in nodes if n["floor"] == floor
                        and (not n.get("tower") or self._tower_key(n["tower"]) == want_tk)), None)
             if nd is not None and NODE_CY_BAND[0] <= nd["cy"] <= NODE_CY_BAND[1]:
-                if nd["state"] != "open":
-                    log("回切 %s第%d层：当前状态 %s → 不点" % (want_tk, floor, nd["state"]))
+                if nd["state"] != "open" and not (allow_full and nd["state"] == "full"):
+                    if c.get("from_record"):
+                        self._skip_targets.add((want_tk, floor))
+                        log("回切 %s第%d层：记录候选复核状态 %s ≠ open → 标记失效，换下一个/兜底全扫"
+                            % (want_tk, floor, nd["state"]))
+                    else:
+                        log("回切 %s第%d层：当前状态 %s → 不点" % (want_tk, floor, nd["state"]))
                     self._save_stars()
                     return None
+                if nd["state"] == "full" and allow_full:
+                    log("回切 %s第200层：已满星但为「满星塔刷200层」→ 仍点" % want_tk)
                 fresh = dict(c)
                 fresh.update({"cx": nd["cx"], "cy": nd["cy"],
                               "tower": tower_now or want_tk,
@@ -2566,11 +2855,19 @@ class StarTowerTask(Task):
                 opposite = "up" if direction == "down" else "down"
                 nxt = self._map_scroll(dev, log, opposite, "回切目标层第%d层（反向）" % floor)
                 if nxt is None or not getattr(self, "_last_scroll_moved", True):
-                    log("回切 %s第%d层：两方向都滑不动 → 不点旧坐标" % (want_tk, floor))
+                    if c.get("from_record"):
+                        self._skip_targets.add((want_tk, floor))
+                        log("回切 %s第%d层：两方向都滑不动找不到该记录层 → 标记失效" % (want_tk, floor))
+                    else:
+                        log("回切 %s第%d层：两方向都滑不动 → 不点旧坐标" % (want_tk, floor))
                     self._save_stars()
                     return None
                 last_dir = opposite
-        log("回切 %s第%d层：16 次滑动仍未定位 → 不点旧坐标" % (want_tk, floor))
+        if c.get("from_record"):
+            self._skip_targets.add((want_tk, floor))
+            log("回切 %s第%d层：16 次滑动未定位到记录层 → 标记失效" % (want_tk, floor))
+        else:
+            log("回切 %s第%d层：16 次滑动仍未定位 → 不点旧坐标" % (want_tk, floor))
         self._save_stars()
         return None
 
@@ -2605,6 +2902,7 @@ class StarTowerTask(Task):
 
         done = 0
         relocate_fails = 0
+        rec_fails = 0
         max_rounds = 34
         for rnd in range(max_rounds):
             # ★ 2026-12-24：每场之间是安全断点——优先时段活动（蛋糕犬）开放就先让路
@@ -2649,9 +2947,19 @@ class StarTowerTask(Task):
                 if not c and _info.get("retry_yz200"):
                     continue
                 if c:
+                    was_rec = bool(c.get("from_record"))
+                    rec_key = (self._tower_key(c.get("tower")), int(c.get("floor") or 0))
                     # ★ 2026-12-25：选完目标后回切目标塔+当前屏重新定位，绝不拿旧坐标点
                     c = self._relocate_target(dev, log, c, cur_tower)
                     if c is None:
+                        if was_rec and rec_key in self._skip_targets:
+                            # 记录候选复核失效 → 不点；重新选（自动换下一个或兜底全扫）
+                            if len(self._skip_targets) > STAR_MAX_SKIP_TARGETS:
+                                log("本轮失效记录候选超过 %d 个 → 停手等待下次兜底扫描"
+                                    % STAR_MAX_SKIP_TARGETS)
+                                return False
+                            dev.sleep(0.5)
+                            continue
                         relocate_fails += 1
                         if relocate_fails >= 3:
                             log("连续 %d 次点前重新定位失败 → 停手（不点旧坐标）" % relocate_fails)
@@ -2677,10 +2985,18 @@ class StarTowerTask(Task):
                     nav.back_to_main(dev, log=log)
                     self._to_map(dev, log)
                 if res == "mismatch":
-                    relocate_fails += 1
-                    if relocate_fails >= 3:
-                        log("连续 %d 次预览页楼层不符 → 停手（不盲点）" % relocate_fails)
-                        return False
+                    if c.get("from_record"):
+                        self._skip_targets.add(
+                            (self._tower_key(c.get("tower")), int(c.get("floor") or 0)))
+                        rec_fails += 1
+                        if rec_fails >= 6:
+                            log("预览页连续 %d 次与记录候选不符 → 停手" % rec_fails)
+                            return False
+                    else:
+                        relocate_fails += 1
+                        if relocate_fails >= 3:
+                            log("连续 %d 次预览页楼层不符 → 停手（不盲点）" % relocate_fails)
+                            return False
                 continue
             if res == "no_ticket":
                 log("提示票已用完 → 今天已打完，明天再来")
@@ -2704,6 +3020,8 @@ class StarTowerTask(Task):
                     % (c["tower"], c["floor"], st))
                 return False
             done += 1
+            # 打完一场 → 该塔进度/星级可能变化，标记记录过期（下次选它先兜底全扫刷新）
+            self._meta_mark_stale(c["tower"])
             log("第 %d 场打完（%s第%d层%s）→ 已点离开"
                 % (done, c["tower"], c["floor"], "·阵容2" if lineup_idx else ""))
             dev.sleep(1.6)

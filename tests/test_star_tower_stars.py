@@ -199,6 +199,277 @@ def test_relocate_target_never_clicks_stale_coords(tmp_path):
     assert t._relocate_target(d, logs.append, stale, "雪原药草师塔") is None
 
 
+def _synthetic_stars3(blob_xs=(300, 340, 380), blob_y=380):
+    """1080p 合成图：三个金色星形色块（面积/宽高都满足金星阈值）。"""
+    img = np.full((1080, 1920, 3), 40, dtype=np.uint8)
+    hsv = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    hsv[:, :, 1] = 30
+    hsv[:, :, 2] = 40
+    for cx in blob_xs:
+        cv2.rectangle(img, (cx - 15, blob_y), (cx + 14, blob_y + 27), (0, 200, 255), -1)
+        hsv[blob_y:blob_y + 28, cx - 15:cx + 15] = (25, 220, 230)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    return gray, hsv
+
+
+def test_star_state_multi_offset_finds_three_gold(tmp_path):
+    """OCR 文字框中心偏 55px 时 dx=0 只裁到 1~2 颗金星 → 必须继续看其它偏移判 full。
+
+    2026-12-25 16416 根因：旧版在 dx=0 读到 open(2金星) 立即 return，满星 171/200 层
+    被当成「2 星补星」反复选中 → 预览页发现已满星退出 → 切塔 9 分钟失败循环。
+    """
+    t = StarTowerTask()
+    gray, hsv = _synthetic_stars3()
+    assert t._star_state_at(gray, hsv, 434, 600, 1.0, 1.0)[0] == "open"  # 中心偏移只见部分星
+    st, gn, _dn = t._star_state(gray, hsv, 434, 600)
+    assert st == "full" and gn >= 3, (st, gn)
+    assert t._star_state(gray, hsv, 340, 600)[0] == "full"
+
+
+def test_map_stars_never_downgrade_and_detail_overrides(tmp_path):
+    """地图星级只允许首次记录/升级；预览页精确星级可覆盖。"""
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
+    d = Dev("127.0.0.1:16416")
+    t._bind_stars(d)
+    t._record_stars("铁匠塔", [{"floor": 200, "state": "full", "gold": 3, "tower": "铁匠塔"}])
+    # 地图误读成 2 星 / 1 星 open 不得改写已记录的 3 星
+    t._record_stars("铁匠塔", [{"floor": 200, "state": "open", "gold": 2, "tower": "铁匠塔"}])
+    t._record_stars("铁匠塔", [{"floor": 200, "state": "open", "gold": 1, "tower": "铁匠塔"}])
+    assert t._stars["铁匠塔"]["200"] == 3, t._stars
+    # 1 星可以升到 2 星
+    t._record_stars("铁匠塔", [{"floor": 130, "state": "open", "gold": 1, "tower": "铁匠塔"}])
+    t._record_stars("铁匠塔", [{"floor": 130, "state": "open", "gold": 2, "tower": "铁匠塔"}])
+    assert t._stars["铁匠塔"]["130"] == 2
+    # 预览页精确复核可以纠正
+    t._record_detail_stars(d, "铁匠塔", 130, 3)
+    assert t._stars["铁匠塔"]["130"] == 3
+
+
+def test_recorded_three_star_not_reselected_as_candidate(tmp_path):
+    """星级记录已是 3 星的层，即使地图误读成 open(2金星) 也不再作为补星候选。"""
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
+    t._bind_stars(Dev("127.0.0.1:16416"))
+    t._stars["铁匠塔"] = {"171": 3}
+    t._star_state = lambda gray, hsv, cx, cy: ("open", 2, 0)
+    img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    its = [{"text": "铁匠塔", "cx": 0.06, "cy": 0.105},
+           {"text": "铁匠塔第171层", "cx": 0.185, "cy": 0.725},
+           {"text": "铁匠塔第158层", "cx": 0.420, "cy": 0.850}]
+    tower, nodes = t._scan_nodes(img, its)
+    by = {n["floor"]: n for n in nodes}
+    assert by[171]["state"] == "full", by[171]
+    assert by[158]["state"] == "open", by[158]
+
+
+def test_full_tower_200_farm_clicks_and_allows_full(tmp_path):
+    """打满的塔刷 200 层：满星 200 层（farm=True）必须允许点击，非 farm 的满星仍不点。"""
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
+    d = Dev("127.0.0.1:16416")
+    t._bind_stars(d)
+    t._goto_tower = lambda dev, log, want: True
+    d.cap = lambda: np.zeros((10, 10, 3), dtype=np.uint8)
+    t._classify = lambda im, its=None: "map"
+    t._record_stars = lambda *a: None
+    t._save_stars = lambda: True
+    t._scan_nodes = lambda im, its=None: (
+        "月遮塔", [{"floor": 200, "cx": 0.707, "cy": 0.468, "tower": "月遮塔",
+                    "state": "full", "gold": 3, "dark": 0}])
+    log = []
+    farm = {"floor": 200, "cx": 0.1, "cy": 0.1, "tower": "月遮塔", "state": "full",
+            "gold": 3, "dark": 0, "farm": True}
+    fresh = t._relocate_target(d, log.append, farm, "月遮塔")
+    assert fresh is not None and fresh.get("farm") is True and fresh["state"] == "full", fresh
+    assert StarTowerTask._allow_full_farm(fresh) is True
+    # 非 200 层 / 非 farm 的满星节点仍拒绝点击
+    assert t._relocate_target(d, log.append,
+                              {"floor": 200, "cx": 0.1, "cy": 0.1, "tower": "月遮塔"},
+                              "月遮塔") is None
+    assert t._relocate_target(d, log.append,
+                              {"floor": 199, "cx": 0.1, "cy": 0.1, "tower": "月遮塔",
+                               "farm": True}, "月遮塔") is None
+
+
+def test_read_progress_from_real_screenshots():
+    """底部 ★ 100% / ★ 57/60 解析：满星塔直刷200、未满塔走记录选层；详情页不误读。"""
+    t = StarTowerTask()
+    p = t._read_progress(_img("fixtures_st_map_xy5760.png"))
+    assert p and p["cur"] == 57 and p["total"] == 60 and p["full"] is False, p
+    p2 = t._read_progress(_img("fixtures_st_map_tj100.png"))
+    assert p2 and p2["full"] is True and p2["cur"] == 100 and p2["total"] == 100, p2
+    assert t._read_progress(_img("fixtures_st_detail_3star.png")) is None
+    assert t._parse_progress_text("★100%")["full"] is True
+    assert t._parse_progress_text("☆57/60") == {"raw": "57/60", "cur": 57, "total": 60, "full": False}
+    assert t._parse_progress_text("星级Bonus") is None
+
+
+def test_progress_100_skips_scan_and_farms_200(tmp_path):
+    """底部 ★100% → 直接产出 200 层 farm 候选，绝不调用逐屏扫描。"""
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
+    d = Dev("127.0.0.1:16416")
+    t._bind_stars(d)
+    img = _img("fixtures_st_map_tj100.png")
+    d.cap = lambda: img
+    t._classify = lambda im, its=None: "map"
+
+    def boom(*a, **k):
+        raise AssertionError("★100% 满星塔不该逐屏扫描")
+
+    t._scan_tower = boom
+    logs = []
+    info = t._pick_tower_info(d, logs.append, False)
+    assert info["tower"] == "铁匠塔", info
+    c = info["cand"]
+    assert c["floor"] == 200 and c.get("farm") is True and c["state"] == "full", c
+    assert any("满星塔直刷" in s for s in logs), logs
+    meta = json.load(open(t._meta_file(), encoding="utf-8"))
+    m = meta["127.0.0.1:16416"]["铁匠塔"]
+    assert m["full"] is True and m["cur"] == 100
+
+
+def test_record_candidates_pick_without_scan(tmp_path):
+    """未满塔：按逐层星级记录直接挑候选（雪原57/60 → 第76层1星），不扫整塔。"""
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
+    d = Dev("127.0.0.1:16416")
+    t._bind_stars(d)
+    floors = [1, 15, 33, 41, 50, 65, 71, 76, 77, 83, 100, 106, 112, 127, 141, 150, 158, 171, 179, 185]
+    t._stars["雪原药草师塔"] = {str(f): (1 if f == 76 else 3) for f in floors}
+    t._meta["雪原药草师塔"] = {"scan_ts": __import__("time").time(), "stale": False}
+    img = _img("fixtures_st_map_xy5760.png")
+    d.cap = lambda: img
+    t._classify = lambda im, its=None: "map"
+    t._scan_tower = lambda *a, **k: (_ for _ in ()).throw(AssertionError("不该兜底全扫"))
+    logs = []
+    info = t._pick_tower_info(d, logs.append, False)
+    c = info["cand"]
+    assert c["floor"] == 76 and c["gold"] == 1 and c.get("from_record") is True, c
+    assert c["tower"] == "雪原药草师塔" and c["prio"] == 2, c
+    assert any("按记录选层" in s for s in logs), logs
+
+
+def test_record_fallback_scan_scenarios(tmp_path):
+    """记录不足/过期/无候选/进度读不出/候选全失效 → 必须兜底逐屏扫描整塔。"""
+    import time
+    floors = [1, 15, 33, 41, 50, 65, 71, 76, 77, 83, 100, 106, 112, 127]
+    full_rec = {str(f): 3 for f in floors}
+    base = {str(f): (1 if f == 76 else 3) for f in floors}
+    img57 = _img("fixtures_st_map_xy5760.png")
+    img_noprog = _img("fixtures_st_map_yz.jpg")
+
+    def run_case(rec, meta, skip=(), img=img57):
+        t = StarTowerTask()
+        t._stars_path = os.path.join(tmp_path, "s_%d.json" % abs(hash((len(rec), str(meta), img.shape))))
+        d = Dev("127.0.0.1:16416")
+        t._bind_stars(d)
+        tk = "雪原药草师塔"
+        t._stars[tk] = dict(rec)
+        t._meta[tk] = dict(meta)
+        t._skip_targets = set(skip)
+        calls = []
+        d.cap = lambda: img
+        t._classify = lambda im, its=None: "map"
+        t._ocr = (lambda im, box=None, scale=1.0: (
+            [] if box else [{"text": "雪原药草师塔", "cx": 0.06, "cy": 0.105}]))
+        t._read_progress = (lambda im, its=None: None) if img is img_noprog else (
+            lambda im, its=None: {"raw": "57/60", "cur": 57, "total": 60, "full": False})
+        t._scan_tower = lambda dev, log: (calls.append(1), {
+            "tower": tk, "cand": None, "all_cands": [], "nodes": {},
+            "floor200": None, "at_top": True})[1]
+        logs = []
+        t._pick_tower_info(d, logs.append, False)
+        assert calls, "该场景应兜底全扫：%r / %r" % (rec, meta)
+        return logs
+
+    # 空记录用真 OCR（需要 header 塔名）
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "empty.json")
+    d = Dev("127.0.0.1:16416")
+    t._bind_stars(d)
+    d.cap = lambda: img57
+    calls = []
+    t._classify = lambda im, its=None: "map"
+    t._scan_tower = lambda dev, log: (calls.append(1), {
+        "tower": "雪原药草师塔", "cand": None, "all_cands": [], "nodes": {},
+        "floor200": None, "at_top": True})[1]
+    t._pick_tower_info(d, lambda s: None, False)
+    assert calls, "空记录应兜底全扫"
+
+    # 其余场景可 mock OCR 加速
+    meta_ok = {"scan_ts": time.time(), "stale": False}
+    run_case(dict(full_rec), dict(meta_ok))                       # 记录全3星但进度57/60 → 无候选
+    run_case(base, {"scan_ts": time.time(), "stale": True})       # stale（刚打完/进度变化）
+    run_case(base, {"scan_ts": 0, "stale": False})                # 从未完整扫过
+    run_case(base, {"scan_ts": time.time() - 13 * 3600, "stale": False})  # 超12h定时兜底
+    run_case(base, meta_ok, skip=(("雪原药草师塔", 76),))         # 记录候选复核失效
+    # 进度读不出（mock OCR 返回空 → progress None）
+    t2 = StarTowerTask()
+    t2._stars_path = os.path.join(tmp_path, "noprog.json")
+    d2 = Dev("127.0.0.1:16416")
+    t2._bind_stars(d2)
+    t2._stars["雪原药草师塔"] = dict(base)
+    t2._meta["雪原药草师塔"] = dict(meta_ok)
+    d2.cap = lambda: img_noprog
+    t2._classify = lambda im, its=None: "map"
+    t2._ocr = lambda im, box=None, scale=1.0: (
+        [] if box else [{"text": "雪原药草师塔", "cx": 0.06, "cy": 0.105}])
+    calls2 = []
+    t2._scan_tower = lambda dev, log: (calls2.append(1), {
+        "tower": "雪原药草师塔", "cand": None, "all_cands": [], "nodes": {},
+        "floor200": None, "at_top": True})[1]
+    t2._pick_tower_info(d2, lambda s: None, False)
+    assert calls2, "进度读不出应兜底全扫"
+
+
+def test_record_candidate_invalid_marks_skip_and_corrects(tmp_path):
+    """记录候选复核为 full/locked → 不点、加入 skip、map full 时升级记录。"""
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
+    d = Dev("127.0.0.1:16416")
+    t._bind_stars(d)
+    t._stars["雪原药草师塔"] = {"76": 1}
+    t._goto_tower = lambda dev, log, want: True
+    d.cap = lambda: np.zeros((10, 10, 3), dtype=np.uint8)
+    t._classify = lambda im, its=None: "map"
+    t._save_stars = lambda: True
+    c = {"floor": 76, "cx": 0.2, "cy": 0.2, "tower": "雪原药草师塔",
+         "state": "open", "gold": 1, "dark": 0, "from_record": True}
+    t._scan_nodes = lambda im, its=None: (
+        "雪原药草师塔", [{"floor": 76, "cx": 0.2, "cy": 0.5, "tower": "雪原药草师塔",
+                        "state": "full", "gold": 3, "dark": 0}])
+    logs = []
+    assert t._relocate_target(d, logs.append, dict(c), "雪原药草师塔") is None
+    assert ("雪原药草师塔", 76) in t._skip_targets
+    assert t._stars["雪原药草师塔"]["76"] == 3, "预览/地图 full 应把记录升级到 3 星"
+    assert any("记录候选复核状态 full" in s for s in logs), logs
+
+    t._skip_targets.clear()
+    t._scan_nodes = lambda im, its=None: (
+        "雪原药草师塔", [{"floor": 76, "cx": 0.2, "cy": 0.5, "tower": "雪原药草师塔",
+                        "state": "locked", "gold": 0, "dark": 0}])
+    assert t._relocate_target(d, logs.append, dict(c), "雪原药草师塔") is None
+    assert ("雪原药草师塔", 76) in t._skip_targets
+
+
+def test_meta_progress_change_marks_stale_and_scan_clears(tmp_path):
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "meta_case", "star_tower_stars.json")
+    d = Dev("127.0.0.1:16416")
+    t._bind_stars(d)
+    t._meta_record_progress("铁匠塔", {"raw": "57/60", "cur": 57, "total": 60, "full": False})
+    m = t._meta["铁匠塔"]
+    assert m["cur"] == 57 and not m.get("stale")
+    t._meta_record_progress("铁匠塔", {"raw": "60/60", "cur": 60, "total": 60, "full": True})
+    assert m["stale"] is True and m["full"] is True, m
+    t._meta_mark_scanned("铁匠塔")
+    assert m["stale"] is False and m["scan_ts"] > 0
+    data = json.load(open(t._meta_file(), encoding="utf-8"))
+    assert data["127.0.0.1:16416"]["铁匠塔"]["progress"] == "60/60"
+
+
 def test_treasure_template_scrolls_to_bottom_before_fallback():
     """第三个宝物（紫闹钟）在第二页：模板必须先滑到底找，全页没中才逐格点开。"""
     t = StarTowerTask()
@@ -253,11 +524,21 @@ if __name__ == "__main__":
     import traceback
     ok = 0
     tests = [test_treasure_template_scrolls_to_bottom_before_fallback,
-             test_bounty_settle_timeout_room]
+             test_bounty_settle_timeout_room,
+             test_read_progress_from_real_screenshots]
     tmp_tests = [test_stars_per_account_and_all_full,
                  test_all_full_tower_skips_scan,
                  test_detail_stars_and_multi_instance_merge,
-                 test_relocate_target_never_clicks_stale_coords]
+                 test_relocate_target_never_clicks_stale_coords,
+                 test_star_state_multi_offset_finds_three_gold,
+                 test_map_stars_never_downgrade_and_detail_overrides,
+                 test_recorded_three_star_not_reselected_as_candidate,
+                 test_full_tower_200_farm_clicks_and_allows_full,
+                 test_progress_100_skips_scan_and_farms_200,
+                 test_record_candidates_pick_without_scan,
+                 test_record_fallback_scan_scenarios,
+                 test_record_candidate_invalid_marks_skip_and_corrects,
+                 test_meta_progress_change_marks_stale_and_scan_clears]
     for fn in tests:
         try:
             fn()
