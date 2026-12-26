@@ -87,6 +87,14 @@ STAR_DETAIL_BOX = [0.12, 0.26, 0.29, 0.38]
 STAR_DETAIL_AREA = (200, 1600)
 STAR_DETAIL_WH = (24, 60)
 
+# ★ 2026-12-27：200 层 Boss 头顶的 3 颗暗星是 17x18 小尺寸高对比斑块，且与黑色犄角、
+#   深色阴影粘连成一个大连通域 → 通用暗星过滤（面积 150~1200 / 宽高 24~56）漏判成 locked，
+#   导致「没打过的 200 层」既进不了补星候选、也进不了刷 200 分支。200 层单独放宽。
+STAR_200_SMALL_DARK_AREA = (80, 400)
+STAR_200_SMALL_DARK_WH = (12, 28)
+STAR_200_SMALL_DARK_MEAN = 90
+STAR_200_SMALL_DARK_DIFF = 25
+
 # ★ 2026-12-25 用户：地图底部星级进度（图：`★ 57/60` / `★ 100%`）是整塔满星的
 #   权威信号——100% 直接刷 200 层，不再逐屏扫补星；未满才用逐层详情星级记录选层。
 STAR_PROGRESS_BOX = [0.25, 0.90, 0.55, 0.995]
@@ -1117,7 +1125,7 @@ class StarTowerTask(Task):
             return YZ200_LINEUPS[1]
         return LINEUP.get(tk, {}).get(fl)
 
-    def _star_state(self, gray, hsv, cx_px, cy_px):
+    def _star_state(self, gray, hsv, cx_px, cy_px, floor=0):
         """多点横向偏移 + 严格/宽松两级取最优 → (state, 金星数, 暗星斑块数)。
 
         ★ 2026-12-22 用户「用多点的识别尽量不要找不到」：
@@ -1143,7 +1151,7 @@ class StarTowerTask(Task):
         for relaxed in (False, True):
             for dx in (0, -55, 55, -110, 110):
                 r = self._star_state_at(gray, hsv, cx_px + dx * sx, cy_px,
-                                        sx, sy, relaxed=relaxed)
+                                        sx, sy, relaxed=relaxed, floor=floor)
                 if r[0] == "full":
                     return r
                 if (rank[r[0]] > rank[best[0]]
@@ -1155,7 +1163,33 @@ class StarTowerTask(Task):
                 break
         return best
 
-    def _star_state_at(self, gray, hsv, cx_px, cy_px, sx=None, sy=None, relaxed=False):
+    @staticmethod
+    def _small_dark_stars(roi_g, diff):
+        """200 层 Boss 专属：数小尺寸高对比暗星（17x18、灰度~65、差分~40）。
+
+        普通暗星检测要求 24~56 宽高 / 面积 150~1200；200 层三颗暗星紧贴黑色犄角和
+        深色阴影，通用阈值下要么连通域超上限、要么尺寸偏小被过滤 → 误判 locked。
+        只在 floor==200 时启用，避免把普通未开启关卡误放行。
+        """
+        m = (diff > 20).astype("uint8")
+        n, _lab, st, _cent = cv2.connectedComponentsWithStats(m)
+        cnt = 0
+        for i in range(1, n):
+            a = int(st[i, cv2.CC_STAT_AREA])
+            bw, bh = int(st[i, cv2.CC_STAT_WIDTH]), int(st[i, cv2.CC_STAT_HEIGHT])
+            lx, ly = int(st[i, cv2.CC_STAT_LEFT]), int(st[i, cv2.CC_STAT_TOP])
+            if STAR_200_SMALL_DARK_AREA[0] <= a <= STAR_200_SMALL_DARK_AREA[1] \
+                    and STAR_200_SMALL_DARK_WH[0] <= bw <= STAR_200_SMALL_DARK_WH[1] \
+                    and STAR_200_SMALL_DARK_WH[0] <= bh <= STAR_200_SMALL_DARK_WH[1]:
+                patch = roi_g[ly:ly + bh, lx:lx + bw]
+                dp = diff[ly:ly + bh, lx:lx + bw]
+                if (float(patch.mean()) < STAR_200_SMALL_DARK_MEAN
+                        and float(dp.mean()) >= STAR_200_SMALL_DARK_DIFF):
+                    cnt += 1
+        return cnt
+
+    def _star_state_at(self, gray, hsv, cx_px, cy_px, sx=None, sy=None,
+                       relaxed=False, floor=0):
         """单个 ROI 的星星状态判定；relaxed=True 用于低对比暗星。"""
         h, w = gray.shape[:2]
         sx = sx if sx is not None else w / 1920.0
@@ -1202,6 +1236,12 @@ class StarTowerTask(Task):
                     dark_n += 1
         if gold_n >= 3:
             return "full", gold_n, dark_n
+        if int(floor or 0) == 200:
+            # ★ 2026-12-27：200 层是终局 Boss 节点，OCR 读到标签即已开放；
+            #   3 颗暗星（未打过）与黑角粘连，通用暗星检测会漏 → 一律按可打开放，
+            #   金星数照实记录（0/1/2 星），由 _cand_class 决定优先级。
+            sd = self._small_dark_stars(roi_g, diff)
+            return "open", gold_n, max(dark_n, sd)
         if gold_n >= 1 or dark_n >= DARK_STAR_MIN_N:
             return "open", gold_n, dark_n
         return "locked", gold_n, dark_n
@@ -1257,7 +1297,8 @@ class StarTowerTask(Task):
             if gray is None:
                 gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
                 hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-            state, gn, dn = self._star_state(gray, hsv, l["cx"] * w, l["cy"] * h)
+            state, gn, dn = self._star_state(gray, hsv, l["cx"] * w, l["cy"] * h,
+                                             floor=l["floor"])
             if state == "unknown":
                 continue      # 贴边没完整入屏的节点不算候选（也不能当锁定）
             tk = l["tower"] or tower
@@ -1492,6 +1533,9 @@ class StarTowerTask(Task):
                     continue
                 nd = info["nodes"].get(200)
                 state = nd["state"] if nd else "unknown"
+                if state in ("locked", "unknown"):
+                    # 200 层标签已 OCR 命中即已开放，不因暗星漏判写 locked
+                    state = "open"
                 info["floor200"] = {
                     "floor": 200, "cx": l["cx"], "cy": l["cy"],
                     "tower": l["tower"] or info["tower"], "state": state,
@@ -1525,11 +1569,36 @@ class StarTowerTask(Task):
             dev.sleep(1.2)
         return False
 
+    def _only_200_left(self, tk, prog):
+        """底部进度差 <=6 星、200 层未三星、且已记录 >=8 层 → 只剩 200 层没打。
+
+        ★ 2026-12-27：实测 16448 四塔全 `★ 57/60`、200 层三颗暗星（未打），
+          其余层三金星已满。57/60 本身就是「只差 200 层 3 星」的权威信号，
+          可直接定 200 层，省掉四塔各 60 秒逐屏空扫。
+        """
+        rec = self._stars.get(tk) or {}
+        if len(rec) < STAR_META_MIN_FLOORS or rec.get("200") == 3:
+            return False
+        # 低层还有已知未满星记录时，先按记录补星，不直接跳 200
+        if any(int(k) != 200 and int(v) < 3 for k, v in rec.items()
+               if str(k).isdigit() and str(v).isdigit()):
+            return False
+        if not prog or prog.get("full"):
+            return False
+        try:
+            cur, total = int(prog.get("cur", 0)), int(prog.get("total", 0))
+        except Exception:
+            return False
+        return total > 0 and 1 <= total - cur <= 6
+
     def _pick_tower_info(self, dev, log, all_200):
-        """单塔选层：底部进度 100% → 直接 200 farm；否则按记录选层，必要时兜底全扫。
+        """单塔选层：底部进度 100% → 直接 200 farm；57/60 仅剩200 → 直选200；
+        否则按记录选层，必要时兜底全扫。
 
         ★ 2026-12-25 用户：地图底部 `★ 100%` 即整塔满星，直接刷 200 层，不再逐层扫；
           未满塔用「点进详情页记下的每层星级」直接挑补星候选，不再每轮逐屏滑整塔。
+        ★ 2026-12-27：200 层未打时底部是 `★ 57/60`，暗星被误判 locked →
+          新增「仅剩 200 层」直选 + 200 层专用星级判定。
         """
         img = dev.cap()
         if img is None:
@@ -1554,6 +1623,16 @@ class StarTowerTask(Task):
             c["farm"] = True
             self._update_200_state(tower, f2)
             log("满星塔直刷：%s 底部 ★ %s（100%%）→ 跳过逐层扫描，直接刷第200层"
+                % (tk, prog.get("raw")))
+            return {"tower": tower, "cand": c, "all_cands": [c], "nodes": {},
+                    "floor200": f2, "at_top": False}
+        if self._only_200_left(tk, prog):
+            f2 = {"floor": 200, "cx": 0.0, "cy": 0.0, "tower": tower,
+                  "state": "open", "gold": 0, "dark": 3, "in_band": True}
+            c = dict(f2)
+            c["prio"] = 0          # 未打的 200 层优先开打
+            self._update_200_state(tower, f2)
+            log("进度判定：%s 底部 ★ %s（仅剩200层未打/未满）→ 直接选第200层"
                 % (tk, prog.get("raw")))
             return {"tower": tower, "cand": c, "all_cands": [c], "nodes": {},
                     "floor200": f2, "at_top": False}

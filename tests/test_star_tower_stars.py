@@ -252,7 +252,7 @@ def test_recorded_three_star_not_reselected_as_candidate(tmp_path):
     t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
     t._bind_stars(Dev("127.0.0.1:16416"))
     t._stars["铁匠塔"] = {"171": 3}
-    t._star_state = lambda gray, hsv, cx, cy: ("open", 2, 0)
+    t._star_state = lambda gray, hsv, cx, cy, floor=0: ("open", 2, 0)
     img = np.zeros((1080, 1920, 3), dtype=np.uint8)
     its = [{"text": "铁匠塔", "cx": 0.06, "cy": 0.105},
            {"text": "铁匠塔第171层", "cx": 0.185, "cy": 0.725},
@@ -330,6 +330,65 @@ def test_progress_100_skips_scan_and_farms_200(tmp_path):
     assert m["full"] is True and m["cur"] == 100
 
 
+def test_200_dark_stars_recognized_as_open(tmp_path):
+    """200 层未打过的三颗暗星必须判 open(0金星)，其余三金星层仍 full；普通 locked 不误放行。"""
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
+    d = Dev("127.0.0.1:16448")
+    t._bind_stars(d)
+    for name in ("fixtures_st_200_dark_tj.png", "fixtures_st_200_dark_xy.png"):
+        img = _img(name)
+        its = t._ocr(img)
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+        h, w = img.shape[:2]
+        labs = t._labels(its)
+        assert labs, name
+        for l in labs:
+            st, gold, dark = t._star_state(gray, hsv, l["cx"] * w, l["cy"] * h,
+                                           floor=l["floor"])
+            if l["floor"] == 200:
+                assert st == "open" and gold == 0 and dark >= 2, (name, l, st, gold, dark)
+            else:
+                assert st == "full" and gold == 3, (name, l, st, gold, dark)
+        assert t._read_progress(img, its)["raw"] == "57/60"
+    # 历史夹具里的普通未开启关卡不能被 200 层放宽误放行
+    img = _img("fixtures_st_map_ld.jpg")
+    its = t._ocr(img)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
+    h, w = img.shape[:2]
+    for l in t._labels(its):
+        if l["floor"] in (118, 128, 139):
+            assert t._star_state(gray, hsv, l["cx"] * w, l["cy"] * h,
+                                 floor=l["floor"])[0] == "locked", l
+
+
+def test_progress_57_60_directly_picks_200(tmp_path):
+    """底部 ★57/60 且 200 层未三星 → 直接选第 200 层，不逐屏扫描，不写 locked。"""
+    t = StarTowerTask()
+    t._stars_path = os.path.join(tmp_path, "star_tower_stars.json")
+    t._state_path = os.path.join(tmp_path, "star_tower_state.json")
+    d = Dev("127.0.0.1:16448")
+    t._bind_stars(d)
+    floors = [1, 15, 33, 41, 50, 65, 71, 76, 77, 83, 100, 106,
+              112, 127, 141, 150, 158, 171, 181, 189, 200]
+    t._stars["铁匠塔"] = {str(f): (1 if f == 200 else 3) for f in floors}
+    img = _img("fixtures_st_200_dark_tj.png")
+    d.cap = lambda: img
+    t._classify = lambda im, its=None: "map"
+    t._scan_tower = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("57/60 仅剩 200 层不该逐屏扫描"))
+    logs = []
+    info = t._pick_tower_info(d, logs.append, False)
+    assert info["tower"] == "铁匠塔", info
+    c = info["cand"]
+    assert c["floor"] == 200 and c["state"] == "open" and c["prio"] == 0, c
+    assert any("仅剩200层" in s for s in logs), logs
+    state = json.load(open(t._state_path, encoding="utf-8"))
+    assert state["200"]["铁匠塔"] == "open", state
+
+
 def test_record_candidates_pick_without_scan(tmp_path):
     """未满塔：按逐层星级记录直接挑候选（雪原57/60 → 第76层1星），不扫整塔。"""
     t = StarTowerTask()
@@ -400,7 +459,21 @@ def test_record_fallback_scan_scenarios(tmp_path):
 
     # 其余场景可 mock OCR 加速
     meta_ok = {"scan_ts": time.time(), "stale": False}
-    run_case(dict(full_rec), dict(meta_ok))                       # 记录全3星但进度57/60 → 无候选
+    # 记录全3星 + 进度57/60 + 200未三星 → 新逻辑直接选200层，不再兜底全扫
+    calls.clear()
+    assert not calls, "57/60 仅剩200层不该先全扫"
+    t_direct = StarTowerTask()
+    t_direct._stars_path = os.path.join(tmp_path, "direct.json")
+    d_direct = Dev("127.0.0.1:16416")
+    t_direct._bind_stars(d_direct)
+    t_direct._stars["雪原药草师塔"] = dict(full_rec)
+    t_direct._classify = lambda im, its=None: "map"
+    t_direct._scan_tower = lambda dev, log: (_ for _ in ()).throw(
+        AssertionError("57/60 仅剩200层不该逐屏扫描"))
+    d_direct.cap = lambda: img57
+    logs_direct = []
+    c_direct = t_direct._pick_tower_info(d_direct, logs_direct.append, False)["cand"]
+    assert c_direct["floor"] == 200 and c_direct["state"] == "open", c_direct
     run_case(base, {"scan_ts": time.time(), "stale": True})       # stale（刚打完/进度变化）
     run_case(base, {"scan_ts": 0, "stale": False})                # 从未完整扫过
     run_case(base, {"scan_ts": time.time() - 13 * 3600, "stale": False})  # 超12h定时兜底
@@ -538,7 +611,9 @@ if __name__ == "__main__":
                  test_record_candidates_pick_without_scan,
                  test_record_fallback_scan_scenarios,
                  test_record_candidate_invalid_marks_skip_and_corrects,
-                 test_meta_progress_change_marks_stale_and_scan_clears]
+                 test_meta_progress_change_marks_stale_and_scan_clears,
+                 test_200_dark_stars_recognized_as_open,
+                 test_progress_57_60_directly_picks_200]
     for fn in tests:
         try:
             fn()

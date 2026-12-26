@@ -498,7 +498,18 @@ class BountyTask(Task):
                 if blind_n >= 8:
                     log("等结算：连续 %d 次没认出「点击继续/完成」→ 退出等结算" % blind_n)
                     return None
-                log("等结算：没认出「点击继续/完成」→ 不点，继续等")
+                # ★ 2026-12-27：结算横幅展示阶段按钮尚未露出，属正常等待
+                banner = False
+                try:
+                    btxt = "".join(str(it.get("text") or "")
+                                   for it in ocr.read_text(img, [0.0, 0.0, 1.0, 0.35], scale=0.75))
+                    banner = any(w in btxt for w in ("胜利", "失败", "VICTORY", "DEFEAT"))
+                except Exception:
+                    pass
+                if banner:
+                    log("等结算：结算横幅展示中（按钮未露出）→ 继续等")
+                else:
+                    log("等结算：没认出「点击继续/完成」→ 不点，继续等")
         return None
 
     # ---------------- 进入关卡 ----------------

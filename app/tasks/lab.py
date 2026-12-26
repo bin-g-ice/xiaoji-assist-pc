@@ -214,10 +214,15 @@ class LabTask(Task):
                    ("模板 %.2f" % ap["score"] if ap else "配置坐标兜底"))
             log("点「自动选择研究」（%s）@(%.3f,%.3f)" % (how, ax, ay))
             dev.tap(ax, ay, "模板:自动选择研究" if ap else "图色:自动选择研究")
-            dev.sleep(2.0)
-
-            img = dev.cap()
-            c_how = self._confirm_open(img) if img is not None else ""
+            # ★ 2026-12-27：固定等 2s 偶发确认面板尚未弹出；短轮询最多 3s
+            img = None
+            c_how = ""
+            for _ in range(5):
+                dev.sleep(0.6)
+                img = dev.cap()
+                c_how = self._confirm_open(img) if img is not None else ""
+                if c_how:
+                    break
             research_pt = b.get("research", [0.7, 0.855])
             g = V.greenness(img, research_pt[0], research_pt[1], 0.030, 0.025) if img is not None else 0
             if not c_how and img is not None:
@@ -230,14 +235,13 @@ class LabTask(Task):
                 except Exception:
                     pass
                 if queue_empty:
-                    # ★ 2026-12-23：16448 点了自动选择研究仍提示没有进行中的研究，
-                    #   没图可查（材料不足？）。留一张现场图便于排查，同画面只存一张。
-                    log("自动选择研究后仍提示「没有进行中的研究」→ 本轮跳过（已存现场图便于排查）")
-                    dev.save_fail_shot("lab_auto_empty", img)
+                    # ★ 2026-12-27：截图实为「快速选择研究」弹窗本身，候选清单 0/2，
+                    #   属正常无可研究项目（任务仍判完成），不再存失败现场图污染分析。
+                    log("快速选择清单无可选项（0/2 没有进行中的研究）→ 正常跳过")
                 else:
                     dev.save_fail_shot("lab_confirm_missing", img)
             if not c_how:
-                log("确认面板未出现（队列已满 / 无可研究项目 / 材料不足），跳过")
+                log("快速选择未弹确认面板（无可研究项目 / 材料不足）→ 本轮跳过")
                 return True
             if c_how != "绿色研究按钮":
                 log("确认面板已打开（%s 命中）" % c_how)

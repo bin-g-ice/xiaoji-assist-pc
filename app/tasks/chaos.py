@@ -188,7 +188,7 @@ class ChaosTask(Task):
         log = dev.log
         cands = []
         p = b = None
-        for _ in range(4):
+        for _ in range(5):
             img = dev.cap()
             if img is not None:
                 p = V.find_tpl_pos(img, TPL["monster"], BOX["monster"], 0.78)
@@ -202,9 +202,9 @@ class ChaosTask(Task):
             cands.append({"x": p["cx"], "y": p["cy"], "src": "紫色怪物 %.2f" % p["score"]})
         if b and b["score"] >= 0.90:
             cands.append({"x": b["cx"], "y": b["cy"], "src": "底座星徽 %.2f" % b["score"]})
-        cands.append({"x": 0.500, "y": 0.520, "src": "地图中央"})
-        cands.append({"x": 0.500, "y": 0.545, "src": "中央偏下"})
-        cands.append({"x": 0.505, "y": 0.495, "src": "中央偏上"})
+        # ★ 2026-12-27：去掉「地图中央 / 中央偏下 / 中央偏上」三个盲点坐标。
+        #   实测蓝钮跳转失败时画面仍停在旧区域地图，盲点只会白耗 4 秒并误触普通节点；
+        #   跳转失败由 run() 重开弹窗再点一次蓝钮处理。
 
         for c in cands:
             dev.tap(c["x"], c["y"], "图色:" + c["src"])
@@ -235,7 +235,6 @@ class ChaosTask(Task):
     def _engage(self, dev, remaining):
         log = dev.log
         if not self._open_stage_panel(dev):
-            dev.save_fail_shot("riot_stage_missing")
             log("地图上没找到大骚动关卡，可能没跳过去")
             return False
         dev.sleep(1.0)
@@ -323,6 +322,10 @@ class ChaosTask(Task):
         if not self._tap_tpl(dev, "exit", "exit", 0.85, "退出编队", 6, 0.8):
             log("没找到退出按钮")
         dev.sleep(1.5)
+        # ★ 2026-12-27：实测两个实例打完一场后立刻重开大骚动弹窗点蓝钮，
+        #   第一次跳转必失效（仍停在旧区域地图）。先回主界面刷新状态再进下一次。
+        nav.back_to_main(dev)
+        log("大骚动：战后回主界面刷新状态")
         return True
 
     def _at_riot_screen(self, dev, tries=1):
@@ -382,6 +385,21 @@ class ChaosTask(Task):
             dev.tap(row["cx"], row["cy"], "图色:蓝色跳转按钮")
             dev.sleep(1.8)
             if self._engage(dev, rem):
+                done += 1
+                fails = 0
+                continue
+            # ★ 2026-12-27：蓝钮跳转偶发没生效（画面仍停在区域地图）→
+            #   重开弹窗再点一次当前蓝钮，实测第二次即跳过去；不再白扫/存失败图。
+            log("大骚动：蓝钮跳转未生效 → 重开弹窗再跳一次")
+            retry_ok = False
+            if self._open_popup(dev):
+                rimg = dev.cap()
+                rb = self._blue_bands(rimg) if rimg is not None else []
+                if rb:
+                    dev.tap(rb[0]["cx"], rb[0]["cy"], "图色:蓝色跳转按钮(重试)")
+                    dev.sleep(1.8)
+                    retry_ok = self._engage(dev, rem)
+            if retry_ok:
                 done += 1
                 fails = 0
             else:

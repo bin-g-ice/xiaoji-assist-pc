@@ -27,4 +27,4 @@
 4. 涉及发版：更新 GitHub Release + 桌面安装器 + 本地覆盖安装，并 `git commit`。
 5. 跑 `tools/tidy_dev.py`，保证只留最新版本。
 
-当前基线：**v1.5.65**（第 40 节：底部队标进度100%直刷200 + 逐层星级记录选层），29 个测试脚本（`test_auto_resolution` 6/6 含瞬时失败重试；`test_anniversary` 9/9 含特别热气球按小时延迟与纪念展绿色奖励气泡；`test_train_notice_dialog` 4/4 含月卡券注意弹窗/详情页黄按钮与支付弹窗区分；`test_multi_tpl_720` 8/8 含 is_plaza 不误判主街；`test_star_tower_stars` 16/16 含点前重新定位、详细星级记录、多偏移满星判定、满星200层刷取、底部队标进度100%直刷与记录选层/兜底；其余见 WORKLOG 29–39）（后续提交见 `git log`）。
+当前基线：**v1.5.66**（第 41 节：未打 200 层三暗星特判 + ★57/60 直选 200 + 大骚动战后跳转修复与降噪），29 个测试脚本（`test_auto_resolution` 6/6 含瞬时失败重试；`test_anniversary` 9/9 含特别热气球按小时延迟与纪念展绿色奖励气泡；`test_train_notice_dialog` 4/4 含月卡券注意弹窗/详情页黄按钮与支付弹窗区分；`test_multi_tpl_720` 8/8 含 is_plaza 不误判主街；`test_star_tower_stars` 18/18 含点前重新定位、详细星级记录、多偏移满星判定、满星200层刷取、100%直刷、200层三暗星与57/60直选；其余见 WORKLOG 29–40）（后续提交见 `git log`）。

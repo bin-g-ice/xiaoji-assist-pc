@@ -41,6 +41,17 @@ class ArenaTask(Task):
         「点击继续 / 完成」的模板或文字，点它的真实位置；认不出就不点。"""
         if nav.tap_continue(dev, img):
             return True
+        # ★ 2026-12-27：结算横幅（胜利/失败）展示阶段底部按钮还没露出，
+        #   此时本就不该找「点击继续/完成」，别刷「没认出」误导日志。
+        if img is not None:
+            try:
+                txt = "".join(str(it.get("text") or "")
+                              for it in ocr.read_text(img, [0.0, 0.0, 1.0, 0.35], scale=0.75))
+                if any(w in txt for w in ("胜利", "失败", "VICTORY", "DEFEAT")):
+                    dev.log("%s：结算横幅展示中（底部按钮未露出）→ 不点，继续等" % what)
+                    return False
+            except Exception:
+                pass
         dev.log("%s：没认出「点击继续/完成」→ 不点" % what)
         return False
 
