@@ -1424,6 +1424,7 @@ def back_to_main(dev, max_tries=8, log=None):
     last_start_tap = 0.0
     game_pull = 0
     back_n = 0
+    x_tried = 0
     for i in range(max_tries):
         img = dev.cap()
         if img is None:
@@ -1542,14 +1543,24 @@ def back_to_main(dev, max_tries=8, log=None):
                 return True
             if dismiss_exit_dialog(dev, late, log):
                 continue
-        # ★ 2026-12-08：开采矿脉 / 矿山战斗 / 活动页这类深层面板，右上角有蓝色圆形 X，
-        # 但不在旧搜索框 [0.82,0.04,0.98,0.18] 里 → 一路认不出、按返回 8 次也出不来。
-        # 实测 btn_close_x.png 在 [0.75,0,1,0.30] 命中 0.86，点它就走。
+        # ★ 2026-12-27 用户：遇到剧情/认不出的界面一律优先返回键退出到主界面，
+        #   不再反复点「深层面板右上 X」。星塔 200 层首次通关剧情弹窗右上角有亮蓝色 X，
+        #   旧逻辑每 10 秒点 @(0.977,0.057) 一次却关不掉，连累后续全部任务回不到主界面。
+        #   现在先按返回键最多 3 次；确实无效才最多试一次 X，之后仍只走返回键。
+        back_limit = min(3, max(1, max_tries - 1))
+        if back_n < back_limit:
+            back_n += 1
+            log("认不出/剧情界面 → 优先按返回键 (%d/%d)" % (back_n, back_limit))
+            dev.back()
+            dev.sleep(1.0)
+            continue
         xp = V.find_tpl_pos(img, "btn_close_x.png", [0.75, 0.0, 1.0, 0.30], 0.80)
-        if xp.get("score", 0) >= 0.80:
-            log("深层面板右上 X → 点它关闭")
+        if x_tried < 1 and xp.get("score", 0) >= 0.80:
+            x_tried += 1
+            log("返回键无效 → 试一次深层面板右上 X 关闭")
             dev.tap(xp["cx"], xp["cy"], "模板:深层面板X")
             dev.sleep(1.0)
+            back_n = 0
             continue
         # ★ 2026-12-23：活动结束常落回「区域地图选关页」（第 13 区域…，右下「前往王国」），
         #   以前不认识它 → 记认不出 + 按返回键，每次白耗 20~30 秒。识别后直接点「前往王国」。

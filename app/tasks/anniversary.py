@@ -230,7 +230,11 @@ class AnniversaryTask(Task):
         return self._classify(dev.cap()) == "hub"
 
     def _ensure_hub(self, dev, log):
-        """进入周年庆典大界面。"""
+        """进入周年庆典大界面。
+
+        ★ 2026-12-27 用户：遇到剧情/认不出的界面一律用返回键退出到主界面再重试，
+          不新增专门识别；主界面「各种活动进行中！」类提示挡住入口时也能靠重试进入。
+        """
         for _ in range(8):
             img = dev.cap()
             if img is None:
@@ -252,12 +256,15 @@ class AnniversaryTask(Task):
                     if hit:
                         self._tap(dev, hit["cx"], hit["cy"] + 0.012, "主界面「周年庆典」", log)
                     else:
-                        return False
+                        # 入口被提示条遮挡时，返回键清场后重试，不直接判失败
+                        log("主界面没认出周年庆典入口 → 返回键清场后重试")
+                        nav.back_to_main(dev, log=log)
+                        continue
                 dev.sleep(2.0)
                 continue
-            # 其他状态先退回
-            if not self._back_hub(dev, log):
-                return False
+            # 剧情/认不出/其他深层界面：一律返回键回主界面再试，不急着停手
+            log("周年庆典：当前状态 %s → 返回键回主界面重试" % st)
+            nav.back_to_main(dev, log=log)
         return False
 
     @staticmethod

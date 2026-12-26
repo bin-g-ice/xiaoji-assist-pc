@@ -125,9 +125,55 @@ def test_confirm_modal_without_x():
     print("PASS confirm modal without X")
 
 
+def test_unknown_story_popup_uses_back_key_first():
+    """★ 2026-12-27：星塔200层剧情弹窗（右上亮蓝X）被判认不出 → 返回键优先退出，不反复点X。"""
+    import cv2
+    import numpy as np
+    import os
+    here = os.path.dirname(os.path.abspath(__file__))
+    story = cv2.imdecode(np.fromfile(os.path.join(here, "fixtures_st_story_popup.png"),
+                                     dtype=np.uint8), cv2.IMREAD_COLOR)
+    main = cv2.imdecode(np.fromfile(os.path.join(here, "fixtures_main_production_1080.png"),
+                                    dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert not nav.in_main(story) and not nav.story_open(story) and not nav.is_modal(story)
+
+    class D:
+        def __init__(self):
+            self.frames = [story, main]
+            self.idx = 0
+            self.logs = []
+            self.taps = []
+            self.backs = 0
+            self.adb = None
+
+        def log(self, s):
+            self.logs.append(s)
+
+        def cap(self, max_age=0):
+            return self.frames[min(self.idx, len(self.frames) - 1)]
+
+        def tap(self, x, y, src=None, manual=False):
+            self.taps.append((x, y, src))
+
+        def back(self, manual=False):
+            self.backs += 1
+            self.idx += 1
+            return True
+
+        def sleep(self, s):
+            pass
+
+    d = D()
+    assert nav.back_to_main(d, 8) is True
+    assert d.backs >= 1 and not d.taps, (d.backs, d.taps, d.logs)
+    assert any("优先按返回键" in s for s in d.logs), d.logs
+    print("PASS unknown story popup uses back key first")
+
+
 if __name__ == "__main__":
     test_modal_x_preferred()
     test_fail_shot_dedupe_by_image()
     test_mine_battle_empty_is_skip()
     test_confirm_modal_without_x()
+    test_unknown_story_popup_uses_back_key_first()
     print("ALL PASS")

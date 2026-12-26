@@ -465,3 +465,11 @@ v1.5.62 实机运行后 30 分钟内发现并修复两处回归/漏移植：
 - **大骚动（`app/tasks/chaos.py`）**：两个实例 1.5.65 均复现「第1蓝钮成、第2败、第3成、第4败、第5成」——战后点「退出编队」立即重开弹窗点蓝钮，第一次跳转必失效，脚本再盲点 3 个中央坐标白耗 ~13s 并存 `riot_stage_missing` 误报图。修复：`_engage` 战后先 `nav.back_to_main` 刷新状态；`_open_stage_panel` 去掉 3 个盲点坐标、增加 5 次轮询；`run()` 蓝钮失败时重开弹窗再点一次当前蓝钮，仅连续 3 次真停手才计失败，不再存可恢复重试的现场图。
 - **降噪**：`app/tasks/lab.py` 快速选择清单 `0/2 没有进行中的研究` 属正常无可研究项目，短轮询最多 3s 等确认面板，正常空状态不存 `lab_auto_empty`；`app/tasks/arena.py` / `app/tasks/bounty.py` 结算横幅（胜利/失败）展示阶段改日志为「结算横幅展示中（按钮未露出）」，不再刷「没认出点击继续/完成」。
 - **回归**：全套 29 个测试脚本 rc=0（`test_star_tower_stars` 18/18、`test_star_tower` 25/25、`test_star_tower_scroll_speed` 2/2）。
+
+### 42. 剧情/认不出界面一律返回键回主界面（2026-12-27 05:50，v1.5.67）
+- **用户**：「怎么周年庆典一个没做，有时候会有这种挡住庆典点一下领取就能再进入了」+ 3 张实机图；随后明确方案：「遇到这种剧情或者认不出的就返回键退出到主界面就行了，然后后续再加识别」。
+- **实机核查**：v1.5.66 的 200 层修复已生效（04:45~05:22 两实例四塔 200 层全打通，16448 5 场 / 16416 6 场，底部均 `60/60 / 100%`）。但 05:20 打完最后一场后游戏回到星塔选塔页并弹出首次通关剧情「不，怎么会这样…星星塔出现了身分不明的怪物…！在月光被染红之前，得赶紧确认才行！」，右上角亮蓝色 X @(0.965,0.055)。该页 `in_main=False / story_open=False / is_modal=False`（右上亮 X 让 `story_open` 的暗角判据失效），`nav.back_to_main` 退化成每 10 秒点一次 `btn_close_x.png @(0.977,0.057)` 关不掉 → 05:20:51 起糖果擂台赛/实证战场/裂隙守护者/周年庆典全部「回不到主界面 → 停手」连环失败，周年庆典 `anniv_hub_failed_053707/053809.png` 实为该剧情页而非主界面。主界面底部「各种活动进行中！」提示条是用户手动清场后遇到的第二层遮挡。
+- **修复**（不新增剧情 OCR 识别，按用户要求先统一返回键）：
+  - `app/core/nav.py::back_to_main`：认不出/剧情界面先按返回键（上限 `min(3, max_tries-1)`），连续无效才最多试一次深层面板右上 X，之后仍只走返回键，杜绝同坐标 10 秒一次死循环。
+  - `app/tasks/anniversary.py::_ensure_hub`：非 `hub/main/balloon_result` 状态不再直接 `return False`，先 `nav.back_to_main` 清场再重试；主界面没认出周年入口时也返回键清场重试，应对「各种活动进行中！」遮挡。
+- **回归**：新增实机夹具 `tests/fixtures_st_story_popup.png`；`test_nav_modal_and_shots` 5/5（新增 `test_unknown_story_popup_uses_back_key_first`）、`test_priority_and_anniv_fix` 8/8、`test_anniversary` 9/9；全套 29 个测试脚本 rc=0。
