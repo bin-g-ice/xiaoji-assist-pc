@@ -7,7 +7,7 @@
 import re
 
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 GACHA_BOX = [0.470, 0.860, 0.610, 1.000]
 FREE_BOX = [0.000, 0.580, 0.120, 0.980]
@@ -27,6 +27,9 @@ class FreeRewardTask(Task):
 
     def run(self, dev):
         log = dev.log
+        if not FEAT.on("freereward", "claim"):
+            log("领取免费奖励：未勾选 → 跳过")
+            return True
         nav.back_to_main(dev, 8)
         dev.sleep(0.8)
 

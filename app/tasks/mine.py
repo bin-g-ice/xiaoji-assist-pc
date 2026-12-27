@@ -9,7 +9,7 @@ import re
 import numpy as np
 
 from .base import Task
-from ..core import cooldown as CD, nav, ocr, vision as V
+from ..core import cooldown as CD, features as FEAT, nav, ocr, vision as V
 
 BOX = {
     "mineEntry": [0.0, 0.10, 1.0, 0.62],
@@ -1235,8 +1235,11 @@ class MineTask(Task):
             elif self._hit_tpl(img, "mine_auto_select.png", BOX["autoProspect"], 0.80):
                 if not self._cart_checked:
                     self._cart_checked = True
-                    self._strengthen_cart(dev)
-                    dev.sleep(0.6)
+                    if FEAT.on("mine", "cart"):
+                        self._strengthen_cart(dev)
+                        dev.sleep(0.6)
+                    else:
+                        log("强化矿车未勾选 → 跳过")
                     continue
                 start_on = self._green_hit(img, "mine_prospect_start_on.png", BOX["prospectStart"], 0.85)
                 au = None if start_on else self._hit_tpl(img, "mine_auto_select.png", BOX["autoProspect"], 0.80)
@@ -1489,14 +1492,19 @@ class MineTask(Task):
     # ---------------- 主流程 ----------------
     def run(self, dev):
         log = dev.log
+        allow_battle = FEAT.on("mine", "battle")
+        allow_agar = FEAT.on("mine", "agar")
+        allow_prospect = FEAT.on("mine", "prospect")
+        allow_dig = FEAT.on("mine", "dig")
+        if not (allow_battle or allow_agar or allow_prospect or allow_dig):
+            log("矿山：所有子功能均未勾选 → 跳过")
+            return True
         cd = CD.Cooldown(dev.serial)
-        p_ready = cd.ready("mine_prospect")
-        d_ready = cd.ready("mine_dig")
-        a_ready = cd.ready("mine_agar")
-        if not p_ready and not d_ready and not a_ready:
-            log("矿山：勘查剩 %s，开采剩 %s，洋菜冻剩 %s，跳过"
-                % (CD.fmt(cd.left_ms("mine_prospect")), CD.fmt(cd.left_ms("mine_dig")),
-                   CD.fmt(cd.left_ms("mine_agar"))))
+        p_ready = allow_prospect and cd.ready("mine_prospect")
+        d_ready = allow_dig and cd.ready("mine_dig")
+        a_ready = allow_agar and cd.ready("mine_agar")
+        if not p_ready and not d_ready and not a_ready and not allow_battle:
+            log("矿山：已勾选子功能都在冷却，跳过")
             return True
 
         em = self._enter_mine(dev)
@@ -1506,11 +1514,14 @@ class MineTask(Task):
             return False
 
         # ⓪ 矿山战斗清卡：每次进矿山都看一眼，有卡就一直快转清空
-        br = self._run_battle(dev)
-        if br == "fail":
-            dev.save_fail_shot("mine_battle")
-        elif br == "skip":
-            log("矿山战斗跳过（空状态，不算失败）")
+        if allow_battle:
+            br = self._run_battle(dev)
+            if br == "fail":
+                dev.save_fail_shot("mine_battle")
+            elif br == "skip":
+                log("矿山战斗跳过（空状态，不算失败）")
+        else:
+            log("矿山战斗未勾选 → 跳过")
         dev.sleep(0.8)
         # 战斗面板没关干净就做解冻会卡死：先确认回矿山主界面
         self._ensure_mine_main(dev, 3)
@@ -1523,7 +1534,8 @@ class MineTask(Task):
             dev.sleep(0.8)
             self._ensure_mine_main(dev, 3)
         else:
-            log("洋菜冻解冻中（剩 %s），本轮不进" % CD.fmt(cd.left_ms("mine_agar")))
+            log("解除洋菜冻未勾选" if not allow_agar else
+                "洋菜冻解冻中（剩 %s），本轮不进" % CD.fmt(cd.left_ms("mine_agar")))
 
         if p_ready:
             if self._tap_mine_btn(dev, "mine_prospect_btn.png", BOX["prospectBtn"], ["勘查"]):
@@ -1537,7 +1549,8 @@ class MineTask(Task):
                 dev.save_fail_shot("mine_prospect_btn_missing")
                 log("没认出「勘查」按钮，跳过勘查")
         else:
-            log("勘查冷却中（剩 %s），本轮不勘查" % CD.fmt(cd.left_ms("mine_prospect")))
+            log("勘查未勾选" if not allow_prospect else
+                "勘查冷却中（剩 %s），本轮不勘查" % CD.fmt(cd.left_ms("mine_prospect")))
 
         if d_ready:
             if self._tap_mine_btn(dev, "mine_dig_btn.png", BOX["digBtn"], ["开采"]):
@@ -1551,7 +1564,8 @@ class MineTask(Task):
                 dev.save_fail_shot("mine_dig_btn_missing")
                 log("没认出「开采」按钮，跳过开采")
         else:
-            log("开采冷却中（剩 %s），本轮不开采" % CD.fmt(cd.left_ms("mine_dig")))
+            log("开采未勾选" if not allow_dig else
+                "开采冷却中（剩 %s），本轮不开采" % CD.fmt(cd.left_ms("mine_dig")))
 
         nav.back_to_main(dev)
         return True

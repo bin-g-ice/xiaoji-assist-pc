@@ -22,7 +22,7 @@ import re
 import time
 
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 TPL = {
     "card": "candy_arena_card.png",
@@ -1083,6 +1083,9 @@ class CandyArenaTask(Task):
     # ---------------- 主流程 ----------------
     def run(self, dev):
         log = dev.log
+        if not FEAT.on("candy_arena", "fight"):
+            log("糖果擂台赛：挑战清票未勾选 → 跳过")
+            return True
         self.completed_today = None
         img, its, st = self._to_arena(dev, log)
         if img is None:

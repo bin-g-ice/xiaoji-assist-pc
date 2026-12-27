@@ -6,7 +6,7 @@
 物品才会购买，没勾的一律不买。
 """
 from .base import Task
-from ..core import cooldown as CD, gamecfg, nav, ocr, vision as V
+from ..core import cooldown as CD, features as FEAT, gamecfg, nav, ocr, vision as V
 
 GREEN = 25
 DLG_BOX = [0.33, 0.24, 0.67, 0.48]
@@ -163,6 +163,12 @@ class TradeTask(Task):
 
     def run(self, dev):
         log = dev.log
+        allow_dock = FEAT.on("trade", "dock")
+        allow_shops = (FEAT.on("trade", "parrot") or FEAT.on("trade", "beads")
+                       or FEAT.on("trade", "buy") or FEAT.on("trade", "coin"))
+        if not (allow_dock or allow_shops):
+            log("海上贸易中心：所有子功能均未勾选 → 跳过")
+            return True
         cd = CD.Cooldown(dev.serial)
         if not cd.ready("trade"):
             log("海上贸易还在冷却（%s后），跳过" % CD.fmt(cd.left_ms("trade")))
@@ -214,16 +220,19 @@ class TradeTask(Task):
             if not unlocked:
                 log("第3码头未解锁（需王国通行证），跳过")
                 docks = docks[:2]
-            for name in docks:
-                d = self.B.get(name, [0.095, 0.3])
-                dev.tap(d[0], d[1], "图色:码头" + name)
-                dev.sleep(1.0)
-                if self._load_one(dev, name):
-                    loaded += 1
-            log("本轮装船 %d/%d 个码头" % (loaded, len(docks)))
+            if allow_dock:
+                for name in docks:
+                    d = self.B.get(name, [0.095, 0.3])
+                    dev.tap(d[0], d[1], "图色:码头" + name)
+                    dev.sleep(1.0)
+                    if self._load_one(dev, name):
+                        loaded += 1
+                log("本轮装船 %d/%d 个码头" % (loaded, len(docks)))
+            else:
+                log("码头装船未勾选 → 不装船")
 
             # 自动采集两个商店（免费；物品库勾选中的物品顺手购买）
-            if self._wait_trade(dev, 12):
+            if allow_shops and self._wait_trade(dev, 12):
                 try:
                     from .shop_collect import collect_shops
                     collect_shops(dev)

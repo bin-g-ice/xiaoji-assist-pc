@@ -1,0 +1,302 @@
+# -*- coding: utf-8 -*-
+"""守护之战回归：模板裁剪矩阵、状态机分类、法宝/队伍/开箱/补票规则。"""
+import os
+import sys
+import tempfile
+
+import cv2
+import numpy as np
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from app.config import TASK_ORDER  # noqa: E402
+from app.core import features as FEAT, settings as ST  # noqa: E402
+from app.tasks import REGISTRY  # noqa: E402
+from app.tasks import guardian_battle as GB  # noqa: E402
+
+FIX = os.path.join(ROOT, "tests", "fixtures_guardian")
+RES = os.path.join(ROOT, "res")
+
+# 模板 → 对应实机夹具（每个模板在该夹具上必须 1.000）
+OWN = {
+    "gb_season_card.png": "01_season.png",
+    "gb_list_title.png": "02_list.png",
+    "gb_enter_btn.png": "02_list.png",
+    "gb_team_setup.png": "03_prepare.png",
+    "gb_treasure_btn.png": "03_prepare.png",
+    "gb_start_btn.png": "03_prepare.png",
+    "gb_treasure_title.png": "04_treasure.png",
+    "gb_treasure_upgrade.png": "04_treasure.png",
+    "gb_treasure_arrow.png": "04_treasure.png",
+    "gb_ing_dlg.png": "05_ingredient.png",
+    "gb_beacon_dlg.png": "06_beacon.png",
+    "gb_beacon_noshow.png": "06_beacon.png",
+    "gb_reward_title.png": "07_chest.png",
+    "gb_chest_btn.png": "07_chest.png",
+    "gb_result_next.png": "08_result.png",
+    "gb_result_leave.png": "08_result.png",
+    "gb_rank_done.png": "09_rankup.png",
+    "gb_ticket_title.png": "10_ticket.png",
+    "gb_ticket_buy.png": "10_ticket.png",
+    "gb_ticket_cancel.png": "10_ticket.png",
+}
+# 游戏本身在多个页面复用同一按钮文字，允许在含该按钮的其他夹具共现
+COMMON_BUTTONS = {"gb_enter_btn.png", "gb_team_setup.png", "gb_treasure_btn.png",
+                  "gb_start_btn.png", "gb_ticket_cancel.png"}
+EXPECTED_STATES = {
+    "01_season.png": "season",
+    "02_list.png": "list",
+    "03_prepare.png": "prep",
+    "04_treasure.png": "treasure",
+    "05_ingredient.png": "ing_dlg",
+    "06_beacon.png": "beacon_dlg",
+    "07_chest.png": "chest",
+    "08_result.png": "result",
+    "09_rankup.png": "rankup",
+    "10_ticket.png": "ticket",
+}
+
+
+def _img(path):
+    return cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
+
+
+def _fixture(name):
+    return _img(os.path.join(FIX, name))
+
+
+class _ScriptDev:
+    """按夹具序列推进画面的仿真设备：每次 tap/back 前进一帧。"""
+
+    def __init__(self, frames, serial="127.0.0.1:16416"):
+        self.frames = list(frames)
+        self.i = 0
+        self.serial = serial
+        self.taps = []
+        self.logs = []
+        self.sends = []
+
+    def cap(self):
+        return _fixture(self.frames[min(self.i, len(self.frames) - 1)])
+
+    def tap(self, x, y, src="", **kw):
+        self.taps.append((self.frames[min(self.i, len(self.frames) - 1)], src, x, y))
+        self.i += 1
+
+    def back(self):
+        self.taps.append((self.frames[min(self.i, len(self.frames) - 1)], "back", 0, 0))
+        self.i += 1
+
+    def swipe(self, *a, **kw):
+        pass
+
+    def sleep(self, s):
+        pass
+
+    def log(self, m):
+        self.logs.append(m)
+
+    def save_fail_shot(self, *a, **kw):
+        pass
+
+
+def _stub_enter(dev, img, its, log):
+    dev.tap(0.88, 0.85, "模板:守护之战进入")
+    return True
+
+
+def _isolate():
+    """隔离守护之战状态文件与 settings.json，避免测试污染真实账号数据。"""
+    tmp = tempfile.TemporaryDirectory()
+    old = (GB.DATA_DIR, ST.PATH, ST.DATA_DIR)
+    GB.DATA_DIR = tmp.name
+    ST.DATA_DIR = tmp.name
+    ST.PATH = os.path.join(tmp.name, "settings.json")
+    ST.set_scope("127.0.0.1:16416")
+    return tmp, old
+
+
+def _restore(ctx):
+    tmp, (old_data, old_path, old_st_data) = ctx
+    GB.DATA_DIR = old_data
+    ST.PATH = old_path
+    ST.DATA_DIR = old_st_data
+    ST.set_scope("")
+    tmp.cleanup()
+
+
+def test_tpl_crop_matrix():
+    imgs = {f: _fixture(f) for f in sorted(os.listdir(FIX))}
+    assert len(imgs) == 10
+    for name, own in OWN.items():
+        p = os.path.join(RES, name)
+        assert os.path.isfile(p), "缺模板：" + name
+        tpl = _img(p)
+        assert 16 <= tpl.shape[1] <= 600 and 16 <= tpl.shape[0] <= 150, (
+            "模板过大/过小，须只留稳定文字或图标：%s %s" % (name, tpl.shape[:2][::-1]))
+        sc = {f: float(cv2.minMaxLoc(cv2.matchTemplate(im, tpl, cv2.TM_CCOEFF_NORMED))[1])
+              for f, im in imgs.items()}
+        assert sc[own] >= 0.92, "自有夹具未命中：%s %.3f" % (name, sc[own])
+        if name not in COMMON_BUTTONS:
+            other = max(v for f, v in sc.items() if f != own)
+            assert other <= 0.78, "模板跨画面误命中：%s other=%.3f" % (name, other)
+
+
+def test_features_and_registry():
+    assert "guardian_battle" in [k for k, _ in TASK_ORDER]
+    assert "guardian_battle" in REGISTRY
+    cls = REGISTRY["guardian_battle"]
+    assert cls.daily is True and cls.day_offset_hours == 0
+    groups = FEAT.ui_groups("guardian_battle")
+    assert groups == [("基础功能", "guardian_battle"), ("法宝属性", "guardian_treasure")]
+    for it in FEAT.items("guardian_battle"):
+        assert it["default"] is (it["key"] != "buy")
+        assert "（" not in it["name"] and "(" not in it["name"]
+    attrs = FEAT.items("guardian_treasure")
+    assert len(attrs) == len(GB.TREASURE_ATTRS) == 11
+    assert [it["name"] for it in attrs] == [n for _, n in GB.TREASURE_ATTRS]
+    assert all(it["default"] is False for it in attrs), "法宝属性默认全部不勾"
+
+
+def test_classify_all_fixtures_and_readers():
+    t = GB.GuardianBattleTask()
+    for fn, want in EXPECTED_STATES.items():
+        im = _fixture(fn)
+        its = t._ocr(im)
+        assert t._classify(im, its) == want, "%s 应判 %s" % (fn, want)
+    its = t._ocr(_fixture("02_list.png"))
+    assert t._read_season(its) == "2-22"
+    assert t._read_tickets(its) == 8
+    assert t._read_attr_level(_fixture("04_treasure.png")) == 0
+
+
+def test_state_per_account_and_first_ticket():
+    ctx = _isolate()
+    try:
+        t = GB.GuardianBattleTask()
+        a = t._account(_ScriptDev([], serial="127.0.0.1:16416"))
+        b = t._account(_ScriptDev([], serial="127.0.0.1:16448"))
+        assert a is not b
+        a["team_season"] = "2-22"
+        t._save_state()
+        t2 = GB.GuardianBattleTask()
+        assert t2._account(_ScriptDev([], serial="127.0.0.1:16416"))["team_season"] == "2-22"
+        assert "team_season" not in t2._account(_ScriptDev([], serial="127.0.0.1:16448"))
+        assert GB._today(0) == GB.GuardianBattleTask._day()
+    finally:
+        _restore(ctx)
+
+
+def test_non_infinite_flow_chest_once_and_ticket_cancel():
+    ctx = _isolate()
+    try:
+        # 勾选一个法宝属性，验证每天第一票检测并写 treasure_day
+        GB.FEAT.set_on("guardian_treasure", "dark", True)
+        t = GB.GuardianBattleTask()
+        # 仅验证调度；导航/选关/队伍单独测
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = lambda dev, log: True
+        t._season = "2-22"
+        t._infinite = False
+        frames = ["02_list.png", "03_prepare.png", "05_ingredient.png", "06_beacon.png",
+                  "07_chest.png", "07_chest.png", "10_ticket.png"]
+        d = _ScriptDev(frames)
+        assert t.run(d) is True
+        srcs = [s for _, s, _, _ in d.taps]
+        assert any("开启箱子" in s for s in srcs), srcs
+        assert sum("开启箱子" in s for s in srcs) == 1, "非无限难度只开一个箱子"
+        assert any("补票取消" in s or s == "back" for s in srcs), srcs
+        assert not any("钻石补票" in s for s in srcs)
+        assert t._account(d)["done_day"] == t._day()
+        assert t._account(d)["treasure_day"] == t._day()
+        assert t._account(d)["team_season"] == "2-22"
+    finally:
+        _restore(ctx)
+
+
+def test_infinite_opens_two_chests_and_optional_diamond_buy():
+    ctx = _isolate()
+    try:
+        # 勾选钻石买票
+        GB.FEAT.set_on("guardian_battle", "buy", True, serial="127.0.0.1:16416")
+        t = GB.GuardianBattleTask()
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = lambda dev, log: True
+        t._season = "2-22"
+        t._infinite = True
+        frames = ["02_list.png", "03_prepare.png", "07_chest.png", "07_chest.png",
+                  "07_chest.png", "10_ticket.png", "02_list.png", "10_ticket.png"]
+        d = _ScriptDev(frames)
+        assert t.run(d) is True
+        srcs = [s for _, s, _, _ in d.taps]
+        assert sum("开启箱子" in s for s in srcs) == 2, "无限难度可开两个箱子"
+        assert sum("钻石补票" in s for s in srcs) == 1, "钻石买票最多一次"
+        assert any("补票取消" in s or s == "back" for s in srcs)
+    finally:
+        GB.FEAT.set_on("guardian_battle", "buy", False, serial="127.0.0.1:16416")
+        _restore(ctx)
+
+
+def test_team_fail_cancels_battle():
+    ctx = _isolate()
+    try:
+        t = GB.GuardianBattleTask()
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = lambda dev, log: False
+        t._season = "2-22"
+        d = _ScriptDev(["02_list.png", "03_prepare.png"])
+        assert t.run(d) is False
+        assert not any("开始战斗" in s for _, s, _, _ in d.taps)
+        assert "取消开战" in " ".join(d.logs)
+    finally:
+        _restore(ctx)
+
+
+def test_no_treasure_selection_skips_red_dot_logic():
+    ctx = _isolate()
+    try:
+        for it in GB.FEAT.items("guardian_treasure"):
+            GB.FEAT.set_on("guardian_treasure", it["key"], False)
+        assert GB.FEAT.any_on("guardian_treasure") is False
+        # 未勾选法宝属性时，主流程不会去检查红点/进法宝页
+        called = []
+        t = GB.GuardianBattleTask()
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: called.append(1)
+        t._setup_team = lambda dev, log: True
+        t._season = "2-22"
+        d = _ScriptDev(["02_list.png", "03_prepare.png", "10_ticket.png"])
+        assert t.run(d) is True
+        assert called == []
+    finally:
+        _restore(ctx)
+
+
+if __name__ == "__main__":
+    import traceback
+    tests = [
+        test_tpl_crop_matrix,
+        test_features_and_registry,
+        test_classify_all_fixtures_and_readers,
+        test_state_per_account_and_first_ticket,
+        test_non_infinite_flow_chest_once_and_ticket_cancel,
+        test_infinite_opens_two_chests_and_optional_diamond_buy,
+        test_team_fail_cancels_battle,
+        test_no_treasure_selection_skips_red_dot_logic,
+    ]
+    ok = 0
+    for fn in tests:
+        try:
+            fn()
+            print("[PASS]", fn.__name__)
+            ok += 1
+        except Exception:
+            print("[FAIL]", fn.__name__)
+            traceback.print_exc()
+    print("通过 %d/%d" % (ok, len(tests)))
+    sys.exit(0 if ok == len(tests) else 1)

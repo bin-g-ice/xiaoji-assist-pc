@@ -1,0 +1,731 @@
+# -*- coding: utf-8 -*-
+"""守护之战（赛季活动，每天一次清票）。
+
+用户 2026-12-28 全流程需求：
+  主界面 → 冒险 → 赛季 → 守护之战 → 右侧滑到底看专家/无限是否解锁 → 点最下面「进入」
+  → 法宝右上角红点则进法宝页，按玩家勾选升级属性（最高 30 级，仅每天第一票检测）
+  → 左下「队伍设置」按星星塔方式配三宝物 + 五饼干（每账号每赛季只配一次）
+  → 开始战斗（未装配配料弹窗点确认、勇气烽火弹窗勾选不再显示后开始）
+  → 挂机等结算 → 开文物箱（仅无限难度开第二个）→ 升阶点「点击完成」
+  → 非无限难度点「下一阶段」，无限难度点「离开」再进入 → 补票弹窗点取消（默认不买票）。
+
+裁剪规则：模板只保留稳定文字/小图标，不带边框、多余背景和会变的数字；
+每张模板在自己的实机夹具上 1.000，详见 tests/test_guardian_battle.py 矩阵测试。
+"""
+import json
+import os
+import re
+import time
+
+from ..core import features as FEAT, nav, ocr, vision as V
+from ..core.paths import DATA_DIR
+from .base import Task
+from .star_tower import StarTowerTask
+from .yanshi import YanshiTask
+
+# 五饼干固定阵容（每个账号每个赛季只配置一次）
+COOKIES = ["千年古树", "魔女饼干", "永恒砂糖", "火精灵饼干", "纯香草饼干"]
+TREASURES = ["蕴含红色魔力的哨子", "老旅人的致胜秘籍", "做梦熊熊果冻的闪烁果冻钟表"]
+
+# 法宝属性（与 features.py::GROUPS["guardian_treasure"] 一一对应，最高 +30）
+TREASURE_ATTRS = [
+    ("dark", "蚕食黑暗"),
+    ("nature", "木之治愈"),
+    ("gold", "百炼如金"),
+    ("wave", "汹涌海浪"),
+    ("holy", "神圣光辉"),
+    ("flame", "炽热火团"),
+    ("lightning", "飞坠闪电"),
+    ("earth", "稳固桓土"),
+    ("poison", "侵心猛毒"),
+    ("ice", "凛冽寒冰"),
+    ("wind", "掠影疾风"),
+]
+MAX_TREASURE_LV = 30
+
+# 模板与识别 ROI（全部从 1920×1080 实机截图按裁剪规则紧包）
+TPL = {
+    "season_card": "gb_season_card.png",
+    "list_title": "gb_list_title.png",
+    "enter": "gb_enter_btn.png",
+    "team_setup": "gb_team_setup.png",
+    "treasure_btn": "gb_treasure_btn.png",
+    "start": "gb_start_btn.png",
+    "treasure_title": "gb_treasure_title.png",
+    "upgrade": "gb_treasure_upgrade.png",
+    "arrow": "gb_treasure_arrow.png",
+    "ing_dlg": "gb_ing_dlg.png",
+    "beacon_dlg": "gb_beacon_dlg.png",
+    "beacon_noshow": "gb_beacon_noshow.png",
+    "reward_title": "gb_reward_title.png",
+    "chest": "gb_chest_btn.png",
+    "next": "gb_result_next.png",
+    "leave": "gb_result_leave.png",
+    "rank_done": "gb_rank_done.png",
+    "ticket_title": "gb_ticket_title.png",
+    "ticket_buy": "gb_ticket_buy.png",
+    "ticket_cancel": "gb_ticket_cancel.png",
+}
+BOX = {
+    "season_card": [0.22, 0.16, 0.48, 0.72],
+    "list_title": [0.58, 0.08, 0.80, 0.20],
+    "enter": [0.78, 0.18, 0.99, 1.0],
+    "team_setup": [0.0, 0.86, 0.16, 0.99],
+    "treasure_btn": [0.52, 0.86, 0.70, 0.99],
+    "start": [0.72, 0.84, 0.98, 0.99],
+    "treasure_title": [0.40, 0.12, 0.62, 0.25],
+    "upgrade": [0.72, 0.68, 0.96, 0.86],
+    "arrow": [0.20, 0.22, 0.26, 0.95],
+    "ing_dlg": [0.20, 0.24, 0.78, 0.44],
+    "beacon_dlg": [0.34, 0.38, 0.68, 0.58],
+    "beacon_noshow": [0.38, 0.78, 0.60, 0.90],
+    "reward_title": [0.30, 0.10, 0.72, 0.26],
+    "chest": [0.54, 0.56, 0.74, 0.72],
+    "next": [0.82, 0.84, 1.0, 0.99],
+    "leave": [0.68, 0.84, 0.83, 0.99],
+    "rank_done": [0.36, 0.84, 0.64, 0.98],
+    "ticket_title": [0.30, 0.22, 0.70, 0.40],
+    "ticket_buy": [0.50, 0.70, 0.65, 0.86],
+    "ticket_cancel": [0.34, 0.70, 0.50, 0.86],
+    # 法宝弹窗左侧列表 / 右侧等级
+    "attr_list": [0.07, 0.24, 0.25, 0.92],
+    "attr_lv": [0.45, 0.25, 0.70, 0.35],
+}
+
+# 星星塔队伍设定页复用坐标（守护之战进入的是同一套队伍设定/装备宝物/搜寻界面）
+TEAM_TREASURE_SLOT = (0.138, 0.365)
+DIALOG_TREASURE_SLOTS = ((0.775, 0.235), (0.865, 0.235), (0.955, 0.235))
+SEARCH_BTN = (0.156, 0.620)
+SEARCH_INPUT = (0.430, 0.335)
+SEARCH_CLEAR_X = (0.630, 0.335)
+SEARCH_RESULT = (0.270, 0.870)
+ATTR_LIST_X = 0.150
+
+MAX_STEPS = 180
+
+
+def _today(offset_hours=0):
+    import datetime
+    d = datetime.datetime.now() - datetime.timedelta(hours=offset_hours or 0)
+    return d.strftime("%Y%m%d")
+
+
+def _green_at(img, cx, cy, r=0.018):
+    """按钮/箭头是否绿色（归一化中心，0~1）。"""
+    if img is None:
+        return False
+    h, w = img.shape[:2]
+    x0, x1 = max(0, int((cx - r) * w)), min(w, int((cx + r) * w))
+    y0, y1 = max(0, int((cy - r) * h)), min(h, int((cy + r) * h))
+    if x1 <= x0 or y1 <= y0:
+        return False
+    try:
+        import cv2
+        import numpy as np
+        roi = img[y0:y1, x0:x1]
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        m = cv2.inRange(hsv, np.array([35, 90, 90]), np.array([95, 255, 255]))
+        return float(cv2.countNonZero(m)) / max(1, m.size) > 0.30
+    except Exception:
+        return False
+
+
+def _red_at(img, cx, cy, r=0.012):
+    """法宝按钮右上角小红点是否存在。"""
+    if img is None:
+        return False
+    h, w = img.shape[:2]
+    x0, x1 = max(0, int((cx - r) * w)), min(w, int((cx + r) * w))
+    y0, y1 = max(0, int((cy - r) * h)), min(h, int((cy + r) * h))
+    if x1 <= x0 or y1 <= y0:
+        return False
+    try:
+        import cv2
+        import numpy as np
+        roi = img[y0:y1, x0:x1]
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        m = cv2.inRange(hsv, np.array([0, 140, 120]), np.array([12, 255, 255]))
+        return float(cv2.countNonZero(m)) / max(1, m.size) > 0.15
+    except Exception:
+        return False
+
+
+class GuardianBattleTask(YanshiTask):
+    """守护之战：复用 YanshiTask 的冒险/赛季导航与 OCR helpers。"""
+
+    key = "guardian_battle"
+    label = "守护之战"
+    daily = True
+    day_offset_hours = 0
+
+    def __init__(self):
+        super().__init__()
+        self.state_path = os.path.join(DATA_DIR, "guardian_battle_state.json")
+        self._state_all = self._load_state()
+        self._season = ""
+        self._infinite = False
+        self._chest_opened = 0
+        self._battle_rounds = 0
+        self._unknown_streak = 0
+
+    # ---------------- 状态持久化（按账号，0 点换日） ----------------
+    def _load_state(self):
+        try:
+            with open(self.state_path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def _save_state(self):
+        try:
+            os.makedirs(DATA_DIR, exist_ok=True)
+            tmp = self.state_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self._state_all, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.state_path)
+        except Exception:
+            pass
+
+    def _account(self, dev):
+        s = str(getattr(dev, "serial", "") or "")
+        st = self._state_all.get(s)
+        if not isinstance(st, dict):
+            st = {}
+            self._state_all[s] = st
+        return st
+
+    @staticmethod
+    def _day():
+        return _today(0)
+
+    # ---------------- 界面分类 ----------------
+    def _tpl(self, img, key, thr=0.88):
+        return V.find_tpl_pos(img, TPL[key], BOX[key], thr)
+
+    def _on_list(self, img, its=None):
+        its = its if its is not None else self._ocr(img)
+        if self._tpl(img, "list_title", 0.85)["score"] >= 0.85:
+            return True
+        return bool(self._has(its, ["战斗清单"], [0.55, 0.08, 0.82, 0.22])
+                    and self._has(its, ["守护之战第"]))
+
+    def _on_season_page(self, its):
+        return bool(self._has(its, ["公会讨伐战", "守护之战", "实证战场"],
+                              [0.0, 0.12, 1.0, 0.86]))
+
+    def _on_prep(self, img, its=None):
+        its = its if its is not None else self._ocr(img)
+        if self._tpl(img, "start", 0.85)["score"] >= 0.85:
+            return True
+        return bool(self._has(its, ["开始战斗"], [0.72, 0.82, 1.0, 1.0])
+                    and self._has(its, ["队伍设置"], [0.0, 0.85, 0.20, 1.0]))
+
+    def _on_treasure(self, img, its=None):
+        its = its if its is not None else self._ocr(img)
+        if self._tpl(img, "treasure_title", 0.85)["score"] >= 0.85:
+            return True
+        return bool(self._has(its, ["强化阶段"], [0.20, 0.20, 0.75, 0.40])
+                    and self._has(its, ["强化法宝"]))
+
+    def _on_ticket(self, img, its=None):
+        its = its if its is not None else self._ocr(img)
+        if self._tpl(img, "ticket_title", 0.85)["score"] >= 0.85:
+            return True
+        return bool(self._has(its, ["入场券"], [0.30, 0.20, 0.72, 0.42])
+                    and self._has(its, ["补充"]))
+
+    def _classify(self, img, its=None):
+        its = its if its is not None else self._ocr(img)
+        s = " ".join(it["text"] for it in its)
+        # 弹窗优先于底层页面
+        if self._on_ticket(img, its):
+            return "ticket"
+        if self._tpl(img, "rank_done", 0.85)["score"] >= 0.85:
+            return "rankup"
+        if ("已升至" in s and "点击完成" in s):
+            return "rankup"
+        if self._on_treasure(img, its):
+            return "treasure"
+        if self._tpl(img, "ing_dlg", 0.85)["score"] >= 0.85 or "未装载配料" in s:
+            return "ing_dlg"
+        if self._tpl(img, "beacon_dlg", 0.85)["score"] >= 0.85 or "勇气烽火尚未启用" in s:
+            return "beacon_dlg"
+        if "已获得" in s and ("开启箱子" in s or "奖励" in s or "获得物品" in s):
+            return "item"
+        if self._tpl(img, "reward_title", 0.85)["score"] >= 0.85 or "获得关卡" in s:
+            return "chest"
+        if (self._tpl(img, "next", 0.85)["score"] >= 0.85
+                or self._tpl(img, "leave", 0.85)["score"] >= 0.85
+                or ("最终分数" in s and ("下一阶段" in s or "离开" in s))):
+            return "result"
+        if self._on_list(img, its):
+            return "list"
+        if self._on_prep(img, its):
+            return "prep"
+        if self._on_season_page(its):
+            return "season"
+        if self._on_adv(its):
+            return "adv"
+        if nav.in_main(img):
+            return "main"
+        return "unknown"
+
+    # ---------------- 导航 ----------------
+    def _tap_season_card(self, dev, img, its, log):
+        p = self._tpl(img, "season_card", 0.85)
+        if p["score"] >= 0.85:
+            log("守护之战：赛季页命中卡片标题 @(%.3f,%.3f)" % (p["cx"], p["cy"]))
+            dev.tap(p["cx"], p["cy"] + 0.16, "模板:守护之战卡片")
+            return True
+        h = self._has(its, ["守护之战"], [0.0, 0.12, 1.0, 0.86])
+        if h:
+            log("守护之战：OCR 命中卡片标题 @(%.3f,%.3f)" % (h["cx"], h["cy"]))
+            dev.tap(h["cx"], min(0.62, h["cy"] + 0.16), "OCR:守护之战卡片")
+            return True
+        return False
+
+    @staticmethod
+    def _read_season(its):
+        for it in its or []:
+            m = re.search(r"守护之战第\s*([0-9]+)\s*-\s*([0-9]+)\s*季", it["text"])
+            if m:
+                return "%s-%s" % (m.group(1), m.group(2))
+        return ""
+
+    @staticmethod
+    def _read_tickets(its):
+        """右上票券 x/y；读不出返回 -1。"""
+        for it in its or []:
+            if it["cy"] > 0.12 or not (0.42 < it["cx"] < 0.68):
+                continue
+            m = re.search(r"(\d{1,2})\s*/\s*(\d{1,2})", YanshiTask._norm(it["text"]))
+            if m:
+                return int(m.group(1))
+        return -1
+
+    def _pick_and_enter(self, dev, img, its, log):
+        """右侧滑到底，找最下面一个绿色「进入」并点；记录是否无限难度。"""
+        log("守护之战：战斗清单 → 右侧下滑到底找最高已解锁关卡")
+        # 先滑到底
+        for _ in range(4):
+            dev.swipe(0.88, 0.78, 0.88, 0.22, 420)
+            dev.sleep(0.6)
+        best = None
+        bottom_y = 0.0
+        seen_text = []
+        for _ in range(6):
+            cur = dev.cap()
+            if cur is None:
+                return False
+            seen_text.append(" ".join(it["text"] for it in self._ocr(cur)))
+            p = self._tpl(cur, "enter", 0.85)
+            hits = []
+            if p["score"] >= 0.85:
+                hits.append(p)
+            try:
+                for it in ocr.read_text(cur, BOX["enter"]):
+                    if "进入" in it["text"]:
+                        hits.append({"cx": it["cx"], "cy": it["cy"], "score": 1.0})
+            except Exception:
+                pass
+            # 只取确实绿色（已解锁）的进入按钮
+            greens = [h for h in hits if _green_at(cur, h["cx"], h["cy"], 0.020)]
+            if greens:
+                greens.sort(key=lambda h: h["cy"], reverse=True)
+                cand = greens[0]
+                if cand["cy"] > bottom_y:
+                    bottom_y = cand["cy"]
+                    best = cand
+            if bottom_y >= 0.82 or len(hits) >= 5:
+                break
+            dev.swipe(0.88, 0.80, 0.88, 0.30, 420)
+            dev.sleep(0.6)
+        if best is None:
+            log("守护之战：没找到已解锁的绿色「进入」→ 本轮停手")
+            return False
+        # 只有列表里读到「无限」且点的是滑到底最下面的进入，才按无限难度（可开两箱）
+        s = " ".join(seen_text)
+        self._infinite = "无限" in s and best["cy"] >= 0.60
+        self._chest_opened = 0
+        log("守护之战：点击最下方「进入」@(%.3f,%.3f)（无限难度=%s）"
+            % (best["cx"], best["cy"], self._infinite))
+        dev.tap(best["cx"], best["cy"], "模板:守护之战进入")
+        return True
+
+    # ---------------- 法宝升级（每天第一票，勾选属性，最高 30） ----------------
+    def _upgrade_treasures(self, dev, log):
+        img = dev.cap()
+        if img is None:
+            return False
+        p = self._tpl(img, "treasure_btn", 0.85)
+        cx, cy = (p["cx"], p["cy"]) if p["score"] >= 0.85 else (0.615, 0.930)
+        # 用户：看法宝右上角有没有小红点，有的话才进
+        if not _red_at(img, 0.678, 0.892):
+            log("守护之战：法宝按钮无红点 → 不进法宝界面")
+            return True
+        log("守护之战：法宝有红点 → 进入法宝升级")
+        dev.tap(cx, cy, "模板:法宝按钮")
+        dev.sleep(1.4)
+        picked = [k for k, _ in TREASURE_ATTRS if FEAT.on("guardian_treasure", k)]
+        if not picked:
+            log("守护之战：法宝属性一项未勾选 → 退出法宝界面")
+            dev.back()
+            dev.sleep(0.8)
+            return True
+        # 先滑到列表顶
+        dev.swipe(0.15, 0.34, 0.15, 0.84, 360)
+        dev.sleep(0.5)
+        upgrades = 0
+        seen_scan = 0
+        while seen_scan < 4 and upgrades < 120:
+            cur = dev.cap()
+            if cur is None:
+                break
+            if self._classify(cur) != "treasure":
+                break
+            its = self._ocr(cur, BOX["attr_list"])
+            matched = []
+            for it in its:
+                for k, nm in TREASURE_ATTRS:
+                    if k in picked and nm in it["text"].replace(" ", ""):
+                        matched.append((it["cy"], k, nm))
+            advanced = False
+            for cy_i, k, nm in matched:
+                cur = dev.cap()
+                if cur is None or self._classify(cur) != "treasure":
+                    break
+                dev.tap(ATTR_LIST_X, cy_i, "OCR:法宝属性" + nm)
+                dev.sleep(0.5)
+                chk = dev.cap()
+                if chk is None:
+                    continue
+                lv = self._read_attr_level(chk)
+                if lv is None or lv >= MAX_TREASURE_LV:
+                    log("守护之战：法宝「%s」%s → 已满级，跳过"
+                        % (nm, ("+%d" % lv) if lv is not None else ""))
+                    continue
+                up = self._tpl(chk, "upgrade", 0.85)
+                ux = up["cx"] if up["score"] >= 0.85 else 0.835
+                uy = up["cy"] if up["score"] >= 0.85 else 0.782
+                if not _green_at(chk, ux, uy, 0.030):
+                    log("守护之战：法宝「%s」强化按钮灰/材料不足 → 跳过" % nm)
+                    continue
+                dev.tap(ux, uy, "模板:强化法宝")
+                dev.sleep(0.6)
+                upgrades += 1
+                advanced = True
+                log("守护之战：法宝「%s」升级 +%d" % (nm, min(lv + 1, MAX_TREASURE_LV)))
+            if advanced:
+                seen_scan = 0
+            else:
+                seen_scan += 1
+            dev.swipe(0.15, 0.82, 0.15, 0.30, 400)
+            dev.sleep(0.5)
+        log("守护之战：法宝升级检查结束，共升级 %d 次" % upgrades)
+        dev.back()
+        dev.sleep(0.8)
+        return True
+
+    @staticmethod
+    def _read_attr_level(img):
+        try:
+            its = ocr.read_text(img, BOX["attr_lv"])
+        except Exception:
+            return None
+        for it in its:
+            m = re.search(r"目前\s*\+?\s*(\d{1,2})\s*/\s*最大\s*\+?\s*(\d{1,2})",
+                          it["text"].replace(" ", ""))
+            if m:
+                return int(m.group(1))
+        return None
+
+    # ---------------- 队伍配置（每账号每赛季一次） ----------------
+    def _setup_team(self, dev, log):
+        """复用星星塔的装备宝物查找与中文输入法，按守护之战自己的安全闸点击。"""
+        img = dev.cap()
+        if img is None:
+            return False
+        p = self._tpl(img, "team_setup", 0.85)
+        if p["score"] >= 0.85:
+            dev.tap(p["cx"], p["cy"], "模板:队伍设置")
+        else:
+            dev.tap(0.081, 0.948, "图色:队伍设置")
+        dev.sleep(1.8)
+        # 等队伍设定页「全部解除」
+        setup_its = None
+        for _ in range(12):
+            cur = dev.cap()
+            if cur is None:
+                continue
+            its = self._ocr(cur)
+            if any("全部解除" in it["text"] for it in its):
+                setup_its = its
+                break
+            dev.sleep(0.8)
+        if setup_its is None:
+            log("守护之战：队伍设定页没就绪 → 取消开战")
+            dev.back()
+            return False
+        hit = next(it for it in setup_its if "全部解除" in it["text"])
+        dev.tap(hit["cx"], hit["cy"], "OCR:全部解除")
+        dev.sleep(1.2)
+        # 三件宝物：只开一次弹窗
+        cur = dev.cap()
+        if cur is None:
+            return False
+        dev.tap(TEAM_TREASURE_SLOT[0], TEAM_TREASURE_SLOT[1], "图色:宝物槽1")
+        dev.sleep(1.6)
+        st = StarTowerTask()
+        opened = False
+        chk = dev.cap()
+        if chk is not None:
+            opened = any("装备宝物" in it["text"] for it in self._ocr(chk))
+        if opened:
+            for i, tname in enumerate(TREASURES):
+                cp = dev.cap()
+                if cp is None or not any("装备宝物" in it["text"] for it in self._ocr(cp)):
+                    break
+                dev.swipe(0.68, 0.30, 0.68, 0.78, 380)
+                dev.sleep(0.4)
+                pos = st._find_visible_treasure(dev, tname, log)
+                if pos is None:
+                    log("守护之战：宝物「%s」没找到 → 跳过" % tname)
+                    continue
+                dev.tap(pos[0], pos[1], "模板:宝物图标")
+                dev.sleep(0.4)
+                cp = dev.cap()
+                if cp is not None and any("装备宝物" in it["text"] for it in self._ocr(cp)):
+                    ds = DIALOG_TREASURE_SLOTS[i]
+                    dev.tap(ds[0], ds[1], "图色:弹窗宝物槽%d" % (i + 1))
+                log("守护之战：宝物 %s → 槽%d" % (tname, i + 1))
+                dev.sleep(0.6)
+            dev.back()
+            dev.sleep(0.8)
+        # 搜寻五个饼干
+        orig_ime = ""
+        try:
+            orig_ime = (dev.adb.shell("settings get secure default_input_method")[1] or "").strip()
+        except Exception:
+            pass
+        if not st._ensure_adb_keyboard(dev, log):
+            log("守护之战：中文输入法不可用 → 放弃配置队伍并取消开战")
+            dev.back()
+            return False
+        cur = dev.cap()
+        if cur is not None and not any("搜寻" in it["text"] for it in self._ocr(cur)):
+            dev.tap(SEARCH_BTN[0], SEARCH_BTN[1], "图色:搜寻")
+            dev.sleep(1.0)
+        for cname in COOKIES:
+            dev.tap(SEARCH_CLEAR_X[0], SEARCH_CLEAR_X[1], "图色:清空搜索框")
+            dev.sleep(0.4)
+            dev.tap(SEARCH_INPUT[0], SEARCH_INPUT[1], "图色:搜索输入框")
+            dev.sleep(0.5)
+            st._adb_input_text(dev, cname)
+            dev.sleep(0.5)
+            try:
+                dev.adb.shell("input keyevent 66")
+            except Exception:
+                pass
+            dev.sleep(1.2)
+            res = dev.cap()
+            if res is None:
+                continue
+            card_its = self._ocr(res, [0.20, 0.78, 0.34, 1.0])
+            if not any("级" in it["text"] for it in card_its):
+                log("守护之战：饼干「%s」没有搜索结果 → 跳过" % cname)
+                continue
+            dev.tap(SEARCH_RESULT[0], SEARCH_RESULT[1], "图色:搜寻结果卡")
+            dev.sleep(0.9)
+            log("守护之战：饼干 %s → 配置进队伍" % cname)
+        dev.back()
+        dev.sleep(0.8)
+        if orig_ime and "adbkeyboard" not in orig_ime:
+            try:
+                dev.adb.shell("ime set %s" % orig_ime)
+            except Exception:
+                pass
+        log("守护之战：本赛季队伍配置完成")
+        return True
+
+    # ---------------- 主流程 ----------------
+    def run(self, dev):
+        log = dev.log
+        if not (FEAT.any_on("guardian_battle") or FEAT.any_on("guardian_treasure")):
+            log("守护之战：所有子功能均未勾选 → 跳过")
+            self.completed_today = True
+            return True
+        acc = self._account(dev)
+        today = self._day()
+        if acc.get("done_day") == today and FEAT.on("guardian_battle", "fight"):
+            log("守护之战：今日已完成，跳过")
+            self.completed_today = True
+            return True
+        self._season = str(acc.get("season") or "")
+        self._unknown_streak = 0
+
+        def _finish(ok=True):
+            acc["done_day"] = today
+            self._save_state()
+            self.completed_today = ok
+            return ok
+
+        for _step in range(MAX_STEPS):
+            img = dev.cap()
+            if img is None:
+                log("守护之战：截不到画面 → 本轮停手")
+                return False
+            its = self._ocr(img)
+            st = self._classify(img, its)
+            if st == "unknown":
+                self._unknown_streak += 1
+                log("守护之战：未知画面（第 %d 次）→ 返回键" % self._unknown_streak)
+                dev.back()
+                dev.sleep(1.0)
+                if self._unknown_streak >= 4:
+                    dev.save_fail_shot("guardian_unknown")
+                    return False
+                continue
+            self._unknown_streak = 0
+
+            if st == "main":
+                if not self._tap_adv(dev, img, its, log):
+                    dev.save_fail_shot("guardian_adv")
+                    return False
+            elif st == "adv":
+                if not self._tap_season_tab(dev, its, log):
+                    return False
+            elif st == "season":
+                if not self._tap_season_card(dev, img, its, log):
+                    return False
+            elif st == "list":
+                se = self._read_season(its)
+                if se and se != self._season:
+                    self._season = se
+                    acc["season"] = se
+                    self._save_state()
+                    log("守护之战：赛季 %s" % se)
+                if not self._pick_and_enter(dev, img, its, log):
+                    return False
+            elif st == "prep":
+                # 每天第一票检测法宝升级
+                if acc.get("treasure_day") != today and FEAT.any_on("guardian_treasure"):
+                    self._upgrade_treasures(dev, log)
+                    acc["treasure_day"] = today
+                    self._save_state()
+                    continue
+                # 每账号每赛季配置一次队伍
+                if (self._season and acc.get("team_season") != self._season
+                        and FEAT.on("guardian_battle", "team")):
+                    if not self._setup_team(dev, log):
+                        log("守护之战：配置失败 → 取消开战")
+                        return False
+                    acc["team_season"] = self._season
+                    self._save_state()
+                    continue
+                if not FEAT.on("guardian_battle", "fight"):
+                    log("守护之战：战斗清票未勾选 → 结束")
+                    return _finish(True)
+                p = self._tpl(img, "start", 0.85)
+                dev.tap(p["cx"] if p["score"] >= 0.85 else 0.845,
+                        p["cy"] if p["score"] >= 0.85 else 0.910,
+                        "模板:开始战斗")
+                self._battle_rounds += 1
+                log("守护之战：第 %d 场开始战斗（挂机等待结算）" % self._battle_rounds)
+            elif st == "ing_dlg":
+                p = self._tpl(img, "ing_dlg", 0.85)
+                btns = [it for it in ocr.read_text(img, [0.28, 0.65, 0.72, 0.85])
+                        if "确认" in it["text"]] if p["score"] >= 0.85 else []
+                if btns:
+                    dev.tap(btns[0]["cx"], btns[0]["cy"], "OCR:未装配配料确认")
+                else:
+                    dev.tap(0.585, 0.755, "图色:未装配配料确认")
+                log("守护之战：未装配配料弹窗 → 点确认")
+            elif st == "beacon_dlg":
+                # 勾选「不再显示该讯息」，再点「开始战斗」
+                cb = self._tpl(img, "beacon_noshow", 0.80)
+                if cb["score"] >= 0.80:
+                    dev.tap(cb["cx"], cb["cy"], "模板:不再显示该讯息")
+                    dev.sleep(0.4)
+                btns = [it for it in ocr.read_text(img, [0.48, 0.62, 0.72, 0.78])
+                        if "开始战斗" in it["text"]]
+                if btns:
+                    dev.tap(btns[0]["cx"], btns[0]["cy"], "OCR:勇气烽火开始战斗")
+                else:
+                    dev.tap(0.595, 0.700, "图色:勇气烽火开始战斗")
+                log("守护之战：勇气烽火弹窗 → 不再显示并开始战斗")
+            elif st == "chest":
+                if not FEAT.on("guardian_battle", "chest"):
+                    log("守护之战：开启文物箱未勾选 → 返回")
+                    dev.back()
+                    dev.sleep(0.8)
+                    continue
+                limit = 2 if self._infinite else 1
+                if self._chest_opened < limit:
+                    p = self._tpl(img, "chest", 0.85)
+                    cx = p["cx"] if p["score"] >= 0.85 else 0.635
+                    cy = p["cy"] if p["score"] >= 0.85 else 0.640
+                    dev.tap(cx, cy, "模板:开启箱子")
+                    self._chest_opened += 1
+                    log("守护之战：开第 %d 个文物箱（本难度上限 %d）"
+                        % (self._chest_opened, limit))
+                    dev.sleep(5.0)
+                    dev.tap(0.50, 0.50, "图色:收起获得物品")
+                    dev.sleep(0.8)
+                else:
+                    log("守护之战：非无限难度/已开满 → 返回键退出箱子层")
+                    dev.back()
+                    dev.sleep(0.8)
+            elif st == "item":
+                dev.sleep(4.0)
+                dev.tap(0.50, 0.50, "图色:收起获得物品")
+                dev.sleep(0.8)
+            elif st == "rankup":
+                p = self._tpl(img, "rank_done", 0.85)
+                if p["score"] >= 0.85:
+                    dev.tap(p["cx"], p["cy"], "模板:点击完成")
+                else:
+                    h = self._has(its, ["点击完成"], [0.30, 0.84, 0.70, 1.0])
+                    if h:
+                        dev.tap(h["cx"], h["cy"], "OCR:点击完成")
+                log("守护之战：升阶提示 → 点击完成")
+            elif st == "result":
+                is_inf = self._infinite
+                self._chest_opened = 0
+                p_next = self._tpl(img, "next", 0.85)
+                p_leave = self._tpl(img, "leave", 0.85)
+                if is_inf:
+                    if p_leave["score"] >= 0.85:
+                        dev.tap(p_leave["cx"], p_leave["cy"], "模板:离开")
+                        log("守护之战：无限难度结果页 → 离开后再进入")
+                    else:
+                        dev.back()
+                elif p_next["score"] >= 0.85:
+                    dev.tap(p_next["cx"], p_next["cy"], "模板:下一阶段")
+                    log("守护之战：非无限难度结果页 → 下一阶段")
+                elif p_leave["score"] >= 0.85:
+                    dev.tap(p_leave["cx"], p_leave["cy"], "模板:离开")
+                    log("守护之战：无下一阶段 → 离开")
+                else:
+                    dev.back()
+                dev.sleep(1.0)
+            elif st == "ticket":
+                if FEAT.on("guardian_battle", "buy") and acc.get("bought_day") != today:
+                    p = self._tpl(img, "ticket_buy", 0.85)
+                    if p["score"] >= 0.85:
+                        dev.tap(p["cx"], p["cy"], "模板:钻石补票")
+                        acc["bought_day"] = today
+                        self._save_state()
+                        log("守护之战：入场券用尽 → 钻石补票一次")
+                        continue
+                p = self._tpl(img, "ticket_cancel", 0.85)
+                if p["score"] >= 0.85:
+                    dev.tap(p["cx"], p["cy"], "模板:补票取消")
+                else:
+                    dev.back()
+                log("守护之战：补票弹窗 → 取消，今日任务完成")
+                return _finish(True)
+            else:
+                dev.sleep(0.8)
+        log("守护之战：达到最大步数 → 本轮收手")
+        return False

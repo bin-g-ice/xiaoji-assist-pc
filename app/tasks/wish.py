@@ -15,7 +15,7 @@ import numpy as np
 from .base import Task
 from .digit_tpl import DIGIT_TPL, NUM_W, NUM_H
 from ..config import DailyState
-from ..core import gamecfg, nav, ocr, settings, vision as V
+from ..core import features as FEAT, gamecfg, nav, ocr, settings, vision as V
 
 MAX_ROUNDS = 30
 GREEN = 25
@@ -909,6 +909,12 @@ class WishTask(Task):
     # ---------------- 主流程 ----------------
     def run(self, dev):
         log = dev.log
+        allow_deliver = FEAT.on("wish", "deliver")
+        allow_refresh = FEAT.on("wish", "refresh")
+        allow_claim = FEAT.on("wish", "claim")
+        if not (allow_deliver or allow_refresh or allow_claim):
+            log("许愿树：所有子功能均未勾选 → 跳过")
+            return True
         state = DailyState(dev.serial)
         if settings.get("wish_stop_done", True) and state.is_done_today("wish"):
             log("许愿树今天已完成，按设置不再进入")
@@ -928,6 +934,13 @@ class WishTask(Task):
         refreshed = 0
         round_complete = False
         bad_slots = {}
+
+        def _do_refresh(cx):
+            if not allow_refresh:
+                return False
+            self._refresh(dev, cx)
+            return True
+
         try:
             if self._finished(dev) and stop_when_done:
                 log("每日奖励今天已领完，不提交任何委托")
@@ -937,6 +950,8 @@ class WishTask(Task):
                 log("每日奖励已领完，但设置是「继续提交」，接着交委托")
 
             for rnd in range(1, MAX_ROUNDS + 1):
+                if not allow_deliver:
+                    break
                 alive = 0
                 waiting = 0
                 tried_slots = set()
@@ -1020,8 +1035,8 @@ class WishTask(Task):
                     held = st["held"]
                     if held.get("low"):
                         log("槽位%d %s → 刷新单条" % (idx + 1, held["reason"]))
-                        self._refresh(dev, cx)
-                        refreshed += 1
+                        if _do_refresh(cx):
+                            refreshed += 1
                         continue
                     if not held["nums"]:
                         # ★ 2026-12-07 用户：物品不够也提交了。
@@ -1053,13 +1068,13 @@ class WishTask(Task):
                     if short:
                         log("槽位%d 持有 %d < 需求 %d → 交不了，刷新单条"
                             % (idx + 1, short[0][0], short[0][1]))
-                        self._refresh(dev, cx)
-                        refreshed += 1
+                        if _do_refresh(cx):
+                            refreshed += 1
                         continue
                     if low:
                         log("槽位%d 持有量 %s < %d → 刷新单条" % (idx + 1, low, keep))
-                        self._refresh(dev, cx)
-                        refreshed += 1
+                        if _do_refresh(cx):
+                            refreshed += 1
                         continue
                     # ★ 2026-12-20 用户：左边三个一直没动，一直在交一个，应该同时处理四个才下一轮。
                     #   根因：同一秒内连点 4 个交付按钮，中间没有等待，游戏动画没走完就点下一个，
@@ -1141,7 +1156,8 @@ class WishTask(Task):
                     log("达到安全轮次上限 %d，先退出" % MAX_ROUNDS)
                     break
 
-            self._try_claim(dev)
+            if allow_claim:
+                self._try_claim(dev)
         finally:
             self._dismiss_overlay(dev)
             self._to_main(dev)

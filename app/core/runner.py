@@ -20,12 +20,13 @@ PRIORITY_GUARD_SEC = 15 * 60
 # 每个任务自己的轮询间隔（分钟），与手机版 lib/配置.js TASK_CD_DEFAULT 对齐
 TASK_INTERVAL_MIN = {
     "production": 10, "gift": 10, "freereward": 10, "wish": 10,
+    "daily_checkin": 60,
     "balloon": 15, "train": 10, "trade": 15, "arena": 120,
     "chaos": 240, "lab": 30, "pavilion": 30, "bounty": 30,
     "mine": 10, "pass": 240,
     "soda": 30, "daily_hook": 30, "guide": 60, "star": 60, "farm": 30,
     # 赛季活动票会随时间恢复，轮询放慢到 60 分钟（2026-12-18 用户要求）
-    "star_tower": 60, "candy_arena": 60, "yanshi": 60, "rift_guardian": 60,
+    "star_tower": 60, "guardian_battle": 60, "candy_arena": 60, "yanshi": 60, "rift_guardian": 60,
     # 2026-12-23 蛋糕犬大集合：开放时段内 runner 会强制立即到点，这里只是窗口外兜底
     "dog_party": 60,
     "anniversary": 60,

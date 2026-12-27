@@ -8,7 +8,7 @@ import json
 import os
 import time
 
-from ..core import cooldown as CD, gamecfg, nav, ocr, vision as V
+from ..core import cooldown as CD, features as FEAT, gamecfg, nav, ocr, vision as V
 from ..core.paths import DATA_DIR
 from .base import Task
 
@@ -883,6 +883,8 @@ class PlazaTask(Task):
 
     def mail_due(self, dev):
         """当前是否处于整点邮箱窗口、本窗口没处理过且今日未满 3 次。"""
+        if not FEAT.on("plaza", "mail"):
+            return False
         if not mail_window():
             return False
         st = self._load_state(dev)
@@ -895,13 +897,15 @@ class PlazaTask(Task):
         """广场里的默认往来：猫薄荷（每天一次）+ 偶数整点小狗邮箱。"""
         state = self._load_state(dev)
         today = time.strftime("%Y-%m-%d")
-        if state.get("mint_day") != today:
+        if FEAT.on("plaza", "mint") and state.get("mint_day") != today:
             try:
                 if self.claim_mint(dev):
                     state["mint_day"] = today
                     self._save_state(dev, state)
             except Exception as e:
                 dev.log("猫薄荷异常：%s" % e)
+        if not FEAT.on("plaza", "mail"):
+            return
         got, _ = self._mail_day_state(state)
         if mail_window():
             slot = _mail_slot()
@@ -1033,6 +1037,9 @@ class PlazaTask(Task):
         return nav.back_to_main(dev, 8)
 
     def run(self, dev):
+        if not FEAT.on("plaza", "idle"):
+            dev.log("广场挂机：领取挂机奖励未勾选 → 跳过")
+            return True
         cd = CD.Cooldown(dev.serial)
         if not cd.ready("plaza"):
             dev.log("广场挂机还在冷却（%s后），跳过" % CD.fmt(cd.left_ms("plaza")))

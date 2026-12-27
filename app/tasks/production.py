@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """生产（移植 APK 功能/生产.js）：饼干活动 → 王国生产总览 → 一次填满。"""
 from .base import Task
-from ..core import gamecfg, nav, ocr, vision as V
+from ..core import features as FEAT, gamecfg, nav, ocr, vision as V
 
 DIALOG_BRIGHT = 180
 DIALOG_BOX = [0.31, 0.32, 0.69, 0.36]
@@ -114,6 +114,9 @@ class ProductionTask(Task):
 
     def run(self, dev):
         log = dev.log
+        if not FEAT.on("production", "fill"):
+            log("生产：一次填满未勾选 → 跳过")
+            return True
         B = self.B
         if not self._enter_overview(dev):
             log("进不去生产总览")

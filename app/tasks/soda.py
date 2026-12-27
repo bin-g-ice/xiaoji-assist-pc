@@ -11,7 +11,7 @@
 ★ 2026-12-05 用户要求：所有点击必须有模板 / OCR 依据，认不出就不点。
 """
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 THR = 0.85
 
@@ -188,6 +188,11 @@ class SodaTask(Task):
     # ---------------- 主流程 ----------------
     def run(self, dev):
         log = dev.log
+        allow_fast = FEAT.on("soda", "fast")
+        allow_claim = FEAT.on("soda", "claim")
+        if not (allow_fast or allow_claim):
+            log("收泉池：所有子功能均未勾选 → 跳过")
+            return True
         es = self._ensure_soda(dev, 3)
         if es == "nohook":
             # ★ 2026-12-06：没有绿勾 = 温泉/喷泉奖励已领完，是正常空状态，
@@ -215,12 +220,16 @@ class SodaTask(Task):
                 finished = True
                 break
 
-            if fast["score"] >= THR:
+            if fast["score"] >= THR and allow_fast:
                 log("第 %d 轮：快转按钮在(分%.2f)，开始快速转条" % (r, fast["score"]))
                 self._fast_forward(dev)
             else:
-                log("第 %d 轮：没有快转按钮(分%.2f)，跳过" % (r, fast["score"]))
+                log("第 %d 轮：%s" % (r, "时间快转未勾选，跳过" if not allow_fast
+                                   else "没有快转按钮(分%.2f)，跳过" % fast["score"]))
 
+            if not allow_claim:
+                log("领取泉池奖励未勾选 → 不领")
+                break
             if self._claim_once(dev):
                 claimed += 1
                 log("第 %d 轮：领到一轮奖励" % r)

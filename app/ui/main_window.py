@@ -30,7 +30,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..config import TASK_ORDER, load_config, save_config
-from ..core import applog, gamecfg, license, mumusdk, mumuwindow, paths, settings, updater
+from ..core import applog, features as FEAT, gamecfg, license, mumusdk, mumuwindow, paths, settings, updater
 from ..core.runner import (
     AUTO_CD_TASKS, DEFAULT_INTERVAL_MIN, TASK_INTERVAL_MIN, InstanceRunner, task_due_map,
 )
@@ -75,8 +75,7 @@ def _fmt_ms(ms):
         return "—"
 TASK_DESC = {
     "production": "王国生产总览「一次填满」，所有生产建筑一键排产",
-    "gift": "好友列表「全部」一键送礼，每天一次（早 5 点换日）",
-    "freereward": "扭蛋 → 免费奖励领取，每天一次",
+    "daily_checkin": "日常签到任务：赠送好友礼物、领取免费奖励、王国通行证、梦幻繁星岛，按子功能分别勾选",
     "wish": "提交货物委托，领每日箱子奖励（字形识别持有量）",
     "balloon": "热气球探险，收沿途奖励，到点自动再来",
     "train": "绿色「全部交货」发车 + 月卡券补货 + 归来列车领奖",
@@ -88,14 +87,13 @@ TASK_DESC = {
     "bounty": "每日悬赏：选定关卡循环刷票，买票/入场券自动处理",
     "mine": "矿山：勘查收菜重发、开采卡牌领奖励、矿车强化",
     "push": "推图：香脆世界找普通没满星区域，点未通关关卡（第一步）",
-    "pass": "王国通行证：每日签到三选一 + 全部奖励领取（每天一次）",
     "plaza": "广场挂机：空闲时进广场驻留领挂机奖励，到下一轮自动回主界面跑日常",
     "daily_hook": "绿钩日常：群岛左侧绿钩入口，逐条领取日常奖励",
     "soda": "收泉池：群岛「泉池」快转 + 一次领取 + 回收",
     "guide": "王国向导：四个标签页的任务卡与宝箱奖励，按红点判断该领哪页",
-    "star": "梦幻繁星岛：点饼干对白 / 回忆小岛 / 好友小岛三条日常 + 任务面板领奖（每天一次）",
     "farm": "刷图·世界探险：香脆世界找目标关卡反复刷，打完「再一次」循环，次数用完「离开」",
     "anniversary": "3周年纪念庆典：特别热气球（一天一次）+ 幸运骰子（清骰子）+ 3周年纪念展（补拼图），三项可单独勾选",
+    "guardian_battle": "守护之战：赛季清票、法宝属性升级（默认不勾、满30级停）、每赛季配一次队伍；详细配置里逐项勾选法宝属性",
 }
 DEFAULT_WALLPAPER = os.path.join(paths.RES_DIR, "wallpaper_default.png")
 
@@ -1065,7 +1063,7 @@ class MainWindow(QMainWindow):
             return
         reg = [k for k, _ in TASK_ORDER if k in REGISTRY]
         # v6 新增的移植模块（与 APK 功能/ 目录对齐）
-        new_keys = [k for k in ("daily_hook", "soda", "guide", "star", "farm") if k in REGISTRY]
+        new_keys = [k for k in ("daily_hook", "soda", "guide", "daily_checkin", "farm") if k in REGISTRY]
         for inst in self.cfg.get("instances", []):
             cur = [k for k in (inst.get("tasks") or []) if k in REGISTRY]
             if ver < 2:
@@ -3040,12 +3038,12 @@ class MainWindow(QMainWindow):
             cb.setChecked(bool(cur.get("wish_stop_done", True)))
             cb.toggled.connect(lambda v: self._save_setting("wish_stop_done", v))
             self._form_target.addWidget(cb)
-        elif key == "pass":
+        elif key == "daily_checkin":
             cb = self._form_combo([("水晶", 1), ("彩虹方块", 2), ("金面团（默认）", 3)],
                                   int(cur.get("pass_choice", 3)))
             cb.currentIndexChanged.connect(
                 lambda i, c=cb: self._save_setting("pass_choice", c.currentData()))
-            self._add_form_row("每日签到选择", cb, "进入通行证时自动选择该奖励")
+            self._add_form_row("每日签到选择", cb, "进入王国通行证时自动选择该奖励")
         elif key == "bounty":
             from ..tasks.bounty import LEVELS
             items = [("第%d关 · %s（奖励：%s）" % (i + 1, lv["boss"], lv["reward"]), i + 1)
@@ -3055,10 +3053,7 @@ class MainWindow(QMainWindow):
             cb.currentIndexChanged.connect(
                 lambda i, c=cb: self._save_setting("bounty_level", c.currentData()))
             self._add_form_row("刷第几关", cb, "每关的 BOSS 与奖励都在下拉列表里")
-            buy = QCheckBox("次数用完后用钻石买票继续")
-            buy.setChecked(bool(cur.get("bounty_buy", False)))
-            buy.toggled.connect(lambda v: self._save_setting("bounty_buy", v))
-            self._form_target.addWidget(buy)
+            # ★ 2026-12-28：钻石买票改为统一子功能勾选，下方「子功能」区管理
             # ★ 2026-12-23：单轮悬赏预算，避免一场接一场把后面任务全挤掉（0 = 不限）
             sp_f = QSpinBox()
             sp_f.setRange(0, 999)
@@ -3074,29 +3069,8 @@ class MainWindow(QMainWindow):
             sp_m.valueChanged.connect(lambda v: self._save_setting("bounty_max_minutes", v))
             self._add_form_row("单轮时间上限", sp_m,
                                "达到分钟数就收工；0 = 不限")
-        elif key == "anniversary":
-            lb = QLabel("勾选要执行的子功能（默认全部勾选）：")
-            lb.setStyleSheet("font-size:12px; color:#CFC9FF;")
-            self._form_target.addWidget(lb)
-            for ck, title, tip in (
-                ("anniv_balloon", "特别热气球（按数小时倒计时）",
-                 "点热气球进探险基地 → 探险开始；发车后读真实倒计时（约8小时）到点自动回来收结算"),
-                ("anniv_dice", "苹果糖饼干的幸运骰子（用完所有骰子）",
-                 "勾「一次使用所有骰子」→ 掷骰子 → 最多 → 一次使用 → 点击完成，循环到用完"),
-                ("anniv_museum", "3周年纪念展（补拼图/领奖）",
-                 "一次回忆 → 最多 → 回忆拼图 → 点击以继续 → 跳过动画 → 领奖 → 下一个；道具不足即今日完成"),
-            ):
-                cb = QCheckBox(title)
-                cb.setChecked(bool(cur.get(ck, True)))
-                cb.toggled.connect(lambda v, k=ck: self._save_setting(k, v))
-                self._form_target.addWidget(cb)
-                hint = QLabel(tip)
-                hint.setObjectName("sub")
-                hint.setWordWrap(True)
-                self._form_target.addWidget(hint)
         elif key == "trade":
-            lb = QLabel("采集/购买物品清单在左侧任务列表下方的「物品库」里勾选。\n"
-                        "商店采购（沙滩交易所/璀璨贝艺廊）尚未移植，清单为后续版本预留。")
+            lb = QLabel("采集/购买物品清单在左侧任务列表下方的「物品库」里勾选。")
             lb.setWordWrap(True)
             lb.setObjectName("sub")
             self._form_target.addWidget(lb)
@@ -3126,14 +3100,84 @@ class MainWindow(QMainWindow):
             cb.currentIndexChanged.connect(
                 lambda i, c=cb: self._save_setting("pavilion_target", c.currentData()))
             self._add_form_row("去见哪位饼干", cb)
-        else:
-            lb = QLabel("该任务无需额外配置。")
-            lb.setObjectName("sub")
-            self._form_target.addWidget(lb)
         self._form_target = None
+        self._add_subfeatures(key, box_lay)
         self.task_form_lay.addWidget(box)
         self._refresh_task_sel(key)
         self._refresh_task_progress(force=True)
+
+    def _add_subfeatures(self, key, parent):
+        """子功能勾选区：每个任务的所有子项独立开关，默认全勾选，按账号保存。"""
+        groups = FEAT.ui_groups(key)
+        entries = [(title, g) for title, g in groups if FEAT.items(g)]
+        if not entries:
+            return
+        head = QHBoxLayout()
+        title = QLabel("子功能")
+        title.setStyleSheet("font-size:13px; font-weight:bold; color:#CFC9FF;")
+        head.addWidget(title)
+        self.lb_subfeat_count = QLabel("")
+        self.lb_subfeat_count.setObjectName("sub")
+        head.addWidget(self.lb_subfeat_count)
+        head.addStretch(1)
+        btn_all = QPushButton("全选")
+        btn_all.setObjectName("mini")
+        btn_none = QPushButton("全不选")
+        btn_none.setObjectName("mini")
+        head.addWidget(btn_all)
+        head.addWidget(btn_none)
+        parent.addLayout(head)
+
+        def _refresh_count():
+            total = n_on = 0
+            for _, g in entries:
+                for it in FEAT.items(g):
+                    total += 1
+                    if FEAT.on(g, it["key"]):
+                        n_on += 1
+            self.lb_subfeat_count.setText("已启用 %d/%d 项" % (n_on, total))
+
+        def _set_all(value):
+            for _, g in entries:
+                for it in FEAT.items(g):
+                    FEAT.set_on(g, it["key"], value)
+            for cb in all_boxes:
+                cb.blockSignals(True)
+                cb.setChecked(value)
+                cb.blockSignals(False)
+            self.lb_task_saved.setText("子功能已保存 ✓")
+            _refresh_count()
+
+        all_boxes = []
+        for group_title, g in entries:
+            if group_title:
+                sep = QLabel(group_title)
+                sep.setStyleSheet("font-size:12px; font-weight:bold; color:#6FE0A8;")
+                parent.addWidget(sep)
+            for it in FEAT.items(g):
+                cb = QCheckBox(it["name"])
+                cb.setChecked(FEAT.on(g, it["key"]))
+                if it["hint"]:
+                    cb.setToolTip(it["hint"])
+                cb.toggled.connect(
+                    lambda v, gg=g, ik=it["key"]: (
+                        self._save_subfeature(gg, ik, v), _refresh_count()))
+                parent.addWidget(cb)
+                all_boxes.append(cb)
+                if it["hint"]:
+                    hint = QLabel(it["hint"])
+                    hint.setObjectName("sub")
+                    hint.setWordWrap(True)
+                    parent.addWidget(hint)
+        btn_all.clicked.connect(lambda: _set_all(True))
+        btn_none.clicked.connect(lambda: _set_all(False))
+        _refresh_count()
+
+    @staticmethod
+    def _save_subfeature(group, key, value):
+        FEAT.set_on(group, key, value)
+        # 主窗口保存提示由各任务行 own 的 label 承担，这里不强制刷新整个表单
+        return True
 
     def _detect_devices(self):
         """adb devices 里在线的设备（模拟器已启动时自动填给新实例）。"""

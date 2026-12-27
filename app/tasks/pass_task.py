@@ -3,7 +3,7 @@
 右侧入口 → 每日签到三选一（默认金面团）→ 三页签「全部领取」→
 右上「领取所有奖励」→ 退出。"""
 from .base import Task
-from ..core import nav, ocr, settings, vision as V
+from ..core import features as FEAT, nav, ocr, settings, vision as V
 
 ENTRY_BOX = [0.900, 0.170, 1.000, 0.330]
 TITLE_BOX = [0.380, 0.280, 0.620, 0.400]
@@ -144,6 +144,12 @@ class PassTask(Task):
 
     def run(self, dev):
         log = dev.log
+        allow_daily = FEAT.on("pass", "daily")
+        allow_all = FEAT.on("pass", "claim_all")
+        allow_tabs = FEAT.on("pass", "tabs")
+        if not (allow_daily or allow_all or allow_tabs):
+            log("王国通行证：所有子功能均未勾选 → 跳过")
+            return True
         nav.back_to_main(dev, 8)
         dev.sleep(0.6)
 
@@ -191,19 +197,29 @@ class PassTask(Task):
             return False
 
         popup_n = 0
-        for _ in range(2):
-            if not self._handle_daily_popup(dev):
-                break
-            popup_n += 1
-            dev.sleep(0.8)
-        if popup_n == 0:
-            log("没有每日签到弹窗（今天可能已领过）→ 继续任务奖励")
+        if allow_daily:
+            for _ in range(2):
+                if not self._handle_daily_popup(dev):
+                    break
+                popup_n += 1
+                dev.sleep(0.8)
+            if popup_n == 0:
+                log("没有每日签到弹窗（今天可能已领过）→ 继续任务奖励")
+        else:
+            pim = dev.cap()
+            if pim is not None and self._daily_popup_open(pim):
+                log("每日签到未勾选 → 不领签到弹窗，退出通行证")
+                nav.back_to_main(dev, 6)
+                return True
 
-        self._claim_all_rewards(dev)
-        for tab in TABS:
-            self._tap_tab(dev, tab)
-            self._claim_tab_rewards(dev, tab["name"])
+        if allow_all:
+            self._claim_all_rewards(dev)
+        if allow_tabs:
+            for tab in TABS:
+                self._tap_tab(dev, tab)
+                self._claim_tab_rewards(dev, tab["name"])
 
         nav.back_to_main(dev, 8)
-        log("王国通行证已完成（签到 %d 次 + 领取所有奖励 + 三页签检查）" % popup_n)
+        log("王国通行证已完成（签到 %d 次 + 领取所有奖励 %s + 三页签 %s）"
+            % (popup_n, "✓" if allow_all else "跳过", "✓" if allow_tabs else "跳过"))
         return True

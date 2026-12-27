@@ -4,7 +4,7 @@
 import re
 
 from .base import Task
-from ..core import gamecfg, nav, ocr, settings, vision as V
+from ..core import features as FEAT, gamecfg, nav, ocr, settings, vision as V
 
 COUNT_RE = re.compile(r"([\d,]+)\s*[/／|｜]\s*([\d,]+)")
 
@@ -125,6 +125,8 @@ class PavilionTask(Task):
         return False
 
     def _try_travel_page(self, dev):
+        if not FEAT.on("pavilion", "travel"):
+            return False
         log = dev.log
         img = dev.cap()
         if img is None:
@@ -230,6 +232,11 @@ class PavilionTask(Task):
 
     def run(self, dev):
         log = dev.log
+        allow_call = FEAT.on("pavilion", "call")
+        allow_travel = FEAT.on("pavilion", "travel")
+        if not (allow_call or allow_travel):
+            log("相约之亭：所有子功能均未勾选 → 跳过")
+            return True
         b = self.B
         boxes = self.BOXES
         if not self._enter(dev):
@@ -240,7 +247,7 @@ class PavilionTask(Task):
             if self._try_travel_page(dev):
                 return True
             x = self._find_card_x(dev)
-            if x is None:
+            if x is None or not allow_call:
                 return True
 
             # 点「去见」→ 轮询等呼唤界面
@@ -343,7 +350,7 @@ class PavilionTask(Task):
                 if img is None:
                     break
                 travel = V.find_tpl_pos(img, "pv_travel_btn.png", [0.70, 0.72, 1.0, 0.99], 0.82)
-                if travel["score"] >= 0.82:
+                if allow_travel and travel["score"] >= 0.82:
                     log("好奇点数已满 → 点「邀约旅行」获得饼干（模板 %.2f）" % travel["score"])
                     dev.tap(travel["cx"], travel["cy"], "模板:邀约旅行")
                     dev.sleep(2.0)

@@ -8,7 +8,7 @@ import time
 import numpy as np
 
 from .base import Task
-from ..core import cooldown as CD, gamecfg, nav, ocr, vision as V
+from ..core import cooldown as CD, features as FEAT, gamecfg, nav, ocr, vision as V
 
 RET_BOX = [0.42, 0.08, 0.98, 0.98]
 RET_THR = 0.85
@@ -662,6 +662,12 @@ class TrainTask(Task):
     # ---------------- 主流程 ----------------
     def run(self, dev):
         log = dev.log
+        allow_deliver = FEAT.on("train", "deliver")
+        allow_coupon = FEAT.on("train", "coupon")
+        allow_claim = FEAT.on("train", "claim")
+        if not (allow_deliver or allow_coupon or allow_claim):
+            log("熊熊果冻列车：所有子功能均未勾选 → 跳过")
+            return True
         cd = CD.Cooldown(dev.serial)
         if not cd.ready("train"):
             log("列车还在运输中（最早 %s后到站），跳过" % CD.fmt(cd.left_ms("train")))
@@ -751,7 +757,7 @@ class TrainTask(Task):
 
                 # ★ 2026-12-27 v1.5.68：注意弹窗可能在点「使用」后、点缺货物品后
                 #   才弹出；主循环统一先拦截，避免遮挡发车/领奖/时间识别。
-                if self._notice_dialog(dev, img):
+                if allow_coupon and self._notice_dialog(dev, img):
                     log("月卡券：主循环拦截注意弹窗 → 勾选「今日不再显示」并点「进行」")
                     notice_hit = True
                     dev.sleep(0.8)
@@ -782,7 +788,7 @@ class TrainTask(Task):
                     except Exception:
                         pass
 
-                if btn["score"] >= BTN_THR:
+                if btn["score"] >= BTN_THR and allow_deliver:
                     if self._same_pos(last, btn):
                         same_n += 1
                         if same_n >= SAME_POS_MAX:
@@ -809,7 +815,7 @@ class TrainTask(Task):
 
                 # ② 月卡交货券
                 use = {"score": 0, "cx": 0, "cy": 0}
-                if not skip_use:
+                if not skip_use and allow_coupon:
                     for name in ("train_use_btn.png", "train_use_btn2.png"):
                         up = V.find_tpl_pos(img, name, USE_BOX, USE_THR)
                         if up["score"] >= USE_THR and up["score"] > use["score"]:
@@ -912,7 +918,7 @@ class TrainTask(Task):
                     log("第一帧：绿色「全部交货」未命中，归来车头 " +
                         ("命中 %.2f（%s）" % (back["score"], back["tpl"])
                          if back["score"] >= RET_THR else "未命中（当前没有归来的列车）"))
-                if back["score"] >= RET_THR:
+                if back["score"] >= RET_THR and allow_claim:
                     if self._same_pos(last, back):
                         same_n += 1
                         if same_n >= SAME_POS_MAX:

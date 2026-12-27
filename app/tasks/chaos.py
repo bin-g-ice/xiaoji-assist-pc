@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 TPL = {
     "entry": "riot_entry.png",
@@ -418,6 +418,9 @@ class ChaosTask(Task):
 
     def run(self, dev):
         log = dev.log
+        if not FEAT.on("chaos", "fight"):
+            log("怪物大骚动：关卡清理未勾选 → 跳过")
+            return True
         ready = self._at_riot_screen(dev, 3)
         if not ready:
             if nav.back_to_main(dev):

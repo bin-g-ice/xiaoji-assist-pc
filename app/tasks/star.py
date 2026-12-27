@@ -24,7 +24,7 @@ import cv2
 import numpy as np
 
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 BOX = {
     "task": [0.920, 0.170, 1.000, 0.300],    # 小岛右上「任务」
@@ -786,6 +786,14 @@ class StarTask(Task):
 
     # ---------------- 主流程 ----------------
     def run(self, dev):
+        allow_cookies = FEAT.on("star", "cookies")
+        allow_memory = FEAT.on("star", "memory")
+        allow_friend = FEAT.on("star", "friend")
+        allow_claim = FEAT.on("star", "claim")
+        if not (allow_cookies or allow_memory or allow_friend or allow_claim):
+            dev.log("梦幻繁星岛：所有子功能均未勾选 → 跳过")
+            self.completed_today = True
+            return True
         self._escape_star(dev)
         if not nav.back_to_main(dev, log=dev.log):
             dev.log("梦幻繁星岛：回不到主界面")
@@ -838,15 +846,15 @@ class StarTask(Task):
             self._leave_island(dev)
             return True
 
-        ok1 = self._touch_cookies(dev)
-        ok2 = self._do_memory(dev)
+        ok1 = self._touch_cookies(dev) if allow_cookies else True
+        ok2 = self._do_memory(dev) if allow_memory else True
         if not ok2:
             self._back_to_island(dev, "回忆小岛")
-        ok3 = self._do_friend(dev)
+        ok3 = self._do_friend(dev) if allow_friend else True
         if not ok3:
             self._back_to_island(dev, "好友小岛")
-        rw = self._claim_rewards(dev)
-        ok4 = rw["opened"]
+        rw = self._claim_rewards(dev, claim=allow_claim)
+        ok4 = rw["opened"] if allow_claim else False
 
         # 一天一次：三条都「完成」或三条步骤都成功就算做完。
         # ★ 2026-12-06 用户反馈「全部完成了每天还进去」：以前这里只在

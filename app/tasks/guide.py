@@ -16,7 +16,7 @@
 import numpy as np
 
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 TITLE_TPL = "guide_title.png"
 TITLE_BOX = [0.008, 0.025, 0.125, 0.11]
@@ -411,6 +411,11 @@ class GuideTask(Task):
     # ---------------- 主流程 ----------------
     def run(self, dev):
         log = dev.log
+        enabled = {k for k in ("weekly", "calendar", "weekend", "forward")
+                   if FEAT.on("guide", k)}
+        if not enabled:
+            log("王国向导：所有子功能均未勾选 → 跳过")
+            return True
         if not nav.back_to_main(dev, log=log):
             log("王国向导：回不到主界面")
             return False
@@ -444,6 +449,7 @@ class GuideTask(Task):
             return False
 
         total = 0
+        had_badge = False
         img = dev.cap()
         tabs = self._find_tabs(img) if img is not None else []
         if not tabs:
@@ -454,6 +460,9 @@ class GuideTask(Task):
             % (len(tabs), "/".join(t["key"] for t in tabs)))
 
         for tab in tabs:
+            if tab["key"] not in enabled:
+                log("标签「%s」未勾选 → 跳过" % tab["key"])
+                continue
             img = dev.cap()
             if img is None:
                 break
@@ -468,6 +477,7 @@ class GuideTask(Task):
             log("标签「%s」红点像素 %d" % (tab["key"], npix))
             if npix < 80:
                 continue
+            had_badge = True
             log("切到标签「%s」@(%.3f,%.3f)" % (tab["key"], tab["cx"], tab["cy"]))
             dev.tap(tab["cx"], tab["cy"], "OCR:" + tab["key"])
             dev.sleep(1.8)
@@ -492,4 +502,4 @@ class GuideTask(Task):
         log("王国向导：本轮共领 %d 项" % total)
         self._close_panel(dev)
         nav.back_to_main(dev, log=log)
-        return total > 0
+        return total > 0 or not had_badge

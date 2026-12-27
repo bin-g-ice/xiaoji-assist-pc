@@ -17,7 +17,7 @@ import time
 
 import cv2
 
-from ..core import cooldown as CD, gamecfg, nav, ocr, settings
+from ..core import cooldown as CD, features as FEAT, gamecfg, nav, ocr, settings
 from ..core.paths import DATA_DIR
 from ..core.vision import (
     crop_icon, crop_icon_auto, find_tpl, find_tpl_pos, green_pixels, greenness,
@@ -583,6 +583,10 @@ class ParrotCollector:
 
         ★ 购买会花货币，落点必须由 parrot_buy.png 模板给出；模板认不出就不买。
         """
+        if not FEAT.on("trade", "buy"):
+            self.log("  自动采购未勾选 → 不买「%s」" % name)
+            self._close_overlay()
+            return "tapfail"
         self.log("  勾选命中「%s」→ 购买" % name)
         img = self.dev.cap()
         bp = None
@@ -1099,6 +1103,9 @@ class BeadsCollector:
         return False
 
     def _buy(self, name, big=False):
+        if not FEAT.on("trade", "buy"):
+            self.log("  自动采购未勾选 → 不买「%s」" % name)
+            return "tapfail"
         if big:
             self.log("  勾选命中「%s」→ 购买（高级灵魂石大格）" % name)
             img = self.dev.cap()
@@ -1434,16 +1441,20 @@ class BeadsCollector:
 def collect_shops(dev):
     """贸易中心里自动跑两个商店的采集（采集免费；勾选物品才购买）。"""
     log = dev.log
-    ok_any = False
-    log("=== 自动采集：海滩交易所（大嘴鹦鹉） ===")
-    try:
-        ok_any = ParrotCollector(dev).run() or ok_any
-    except Exception as e:
-        log("海滩交易所采集异常：%s" % e)
-    dev.sleep(1.0)
-    log("=== 自动采集：璀璨贝艺廊 ===")
-    try:
-        ok_any = BeadsCollector(dev).run() or ok_any
-    except Exception as e:
-        log("璀璨贝艺廊采集异常：%s" % e)
+    if FEAT.on("trade", "parrot"):
+        log("=== 自动采集：海滩交易所（大嘴鹦鹉） ===")
+        try:
+            ok_any = ParrotCollector(dev).run() or ok_any
+        except Exception as e:
+            log("海滩交易所采集异常：%s" % e)
+    else:
+        log("海滩交易所采集未勾选 → 跳过")
+    if FEAT.on("trade", "beads"):
+        log("=== 自动采集：璀璨贝艺廊 ===")
+        try:
+            ok_any = BeadsCollector(dev).run() or ok_any
+        except Exception as e:
+            log("璀璨贝艺廊采集异常：%s" % e)
+    else:
+        log("璀璨贝艺廊采集未勾选 → 跳过")
     return ok_any

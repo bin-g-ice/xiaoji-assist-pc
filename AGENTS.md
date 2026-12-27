@@ -27,4 +27,5 @@
 4. 涉及发版：更新 GitHub Release + 桌面安装器 + 本地覆盖安装，并 `git commit`。
 5. 跑 `tools/tidy_dev.py`，保证只留最新版本。
 
-当前基线：**v1.5.69**（第 44 节：大骚动跳转后角色站上关卡被立绘遮挡 → 箭头+中心关卡编号定位，PC/APK 同步），30 个测试脚本（`test_chaos_map_node` 5/5 含当前位置箭头/中心关卡编号与主街不误报；`test_auto_resolution` 6/6 含瞬时失败重试；`test_anniversary` 9/9 含特别热气球按小时延迟与纪念展绿色奖励气泡；`test_train_notice_dialog` 7/7 含注意弹窗合并按钮、run() 时序与发车后抵达时间冷却断言；`test_multi_tpl_720` 8/8 含 is_plaza 不误判主街；`test_star_tower_stars` 18/18 含点前重新定位、详细星级记录、多偏移满星判定、满星200层刷取、100%直刷、200层三暗星与57/60直选；`test_nav_modal_and_shots` 5/5 含星塔剧情弹窗返回键优先；其余见 WORKLOG 29–41）（后续提交见 `git log`）。
+当前基线：**v1.5.70（待发版）**（第 44 节：大骚动跳转后角色站上关卡被立绘遮挡 → 箭头+中心关卡编号定位，PC/APK 同步），30 个测试脚本（`test_chaos_map_node` 5/5 含当前位置箭头/中心关卡编号与主街不误报；`test_auto_resolution` 6/6 含瞬时失败重试；`test_anniversary` 9/9 含特别热气球按小时延迟与纪念展绿色奖励气泡；`test_train_notice_dialog` 7/7 含注意弹窗合并按钮、run() 时序与发车后抵达时间冷却断言；`test_multi_tpl_720` 8/8 含 is_plaza 不误判主街；`test_star_tower_stars` 18/18 含点前重新定位、详细星级记录、多偏移满星判定、满星200层刷取、100%直刷、200层三暗星与57/60直选；`test_nav_modal_and_shots` 5/5 含星塔剧情弹窗返回键优先；其余见 WORKLOG 29–41）（后续提交见 `git log`）。
+注：v1.5.70 待发版新增「守护之战」与全任务子功能细分/日常签到合并；实机调试仍只在 127.0.0.1:16416，发版前须先给方案等确认。

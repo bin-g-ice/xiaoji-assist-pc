@@ -6,6 +6,7 @@ from .bounty import BountyTask
 from .candy_arena import CandyArenaTask
 from .chaos import ChaosTask
 from .daily_hook import DailyHookTask
+from .daily_checkin import DailyCheckinTask
 from .farm import FarmTask
 from .free_reward import FreeRewardTask
 from .friend_gift import FriendGiftTask
@@ -27,12 +28,12 @@ from .yanshi import YanshiTask
 from .rift_guardian import RiftGuardianTask
 from .dog_party import DogPartyTask
 from .anniversary import AnniversaryTask
+from .guardian_battle import GuardianBattleTask
 
 TASK_CLASSES = [
-    FreeRewardTask,
     ProductionTask,
+    DailyCheckinTask,
     LabTask,
-    FriendGiftTask,
     GuideTask,
     TradeTask,
     ChaosTask,
@@ -47,14 +48,13 @@ TASK_CLASSES = [
     PushTask,
     FarmTask,
     SodaTask,
-    StarTask,
     StarTowerTask,
+    GuardianBattleTask,
     CandyArenaTask,
     YanshiTask,
     RiftGuardianTask,
     DogPartyTask,
     AnniversaryTask,
-    PassTask,
     PlazaTask,
 ]
 

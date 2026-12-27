@@ -6,7 +6,7 @@ import re
 import time
 
 from .base import Task
-from ..core import nav, ocr, settings, vision as V
+from ..core import features as FEAT, nav, ocr, settings, vision as V
 
 CARD_X = [0.207, 0.500, 0.793]
 LEVELS = [
@@ -937,7 +937,12 @@ class BountyTask(Task):
     # ---------------- 主流程 ----------------
     def run(self, dev):
         log = dev.log
-        buy_diamond = settings.get("bounty_buy", False)
+        allow_fight = FEAT.on("bounty", "fight")
+        allow_reward = FEAT.on("bounty", "reward_pick")
+        if not allow_fight:
+            log("每日悬赏：悬赏战斗未勾选 → 跳过")
+            return True
+        buy_diamond = FEAT.on("bounty", "buy")
         cur = dev.cap()
         at_bounty = cur is not None and self._in_bounty(cur)
         if at_bounty:
@@ -1017,7 +1022,7 @@ class BountyTask(Task):
                 return False
 
         reward = LEVELS[pick - 1]["reward"]
-        if reward in ("技能粉末", "砂糖结晶"):
+        if allow_reward and reward in ("技能粉末", "砂糖结晶"):
             try:
                 self._pick_least_reward(dev, reward)
             except Exception as e:

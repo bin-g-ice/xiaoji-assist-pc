@@ -9,7 +9,7 @@ import time
 
 from .base import Task
 from .wish import read_digits
-from ..core import nav, ocr, settings, vision as V
+from ..core import features as FEAT, nav, ocr, settings, vision as V
 
 
 class ArenaTask(Task):
@@ -1010,7 +1010,7 @@ class ArenaTask(Task):
                     if not self._recover_to_list(dev, "点对战后"):
                         return False
 
-            if not played_any and allow_refresh is not False and not self._refreshed_once:
+            if not played_any and allow_refresh is not False and FEAT.on("arena", "refresh") and not self._refreshed_once:
                 self._refreshed_once = True
                 log("这一页对手都打过了 → 点「免费刷新」换一批")
                 if self._tap_refresh(dev):
@@ -1078,7 +1078,7 @@ class ArenaTask(Task):
                             if rs:
                                 xs = rs
 
-        if allow_refresh is not False and not self._refreshed_once:
+        if allow_refresh is not False and FEAT.on("arena", "refresh") and not self._refreshed_once:
             self._refreshed_once = True
             if self._tap_refresh(dev):
                 dev.sleep(1.5)
@@ -1550,6 +1550,9 @@ class ArenaTask(Task):
         """
         if solo:
             return self._run_solo(dev, max_battles)
+        if not FEAT.on("arena", "fight"):
+            dev.log("竞技场：竞技场战斗未勾选 → 跳过")
+            return True
         log = dev.log
         self.battles_done = 0
         self.wins = 0

@@ -2,7 +2,7 @@
 """糖糖地精研究室（移植 APK 功能/研究室.js）：
 快速选择研究 → 自动选择研究 → 确认面板绿色「研究」→ 记录冷却。"""
 from .base import Task
-from ..core import cooldown as CD, gamecfg, nav, ocr, vision as V
+from ..core import cooldown as CD, features as FEAT, gamecfg, nav, ocr, vision as V
 
 QUICK_BOX = [0.610, 0.780, 0.910, 0.880]
 CONFIRM_BOX = [0.610, 0.780, 0.790, 0.930]
@@ -120,6 +120,9 @@ class LabTask(Task):
 
     def run(self, dev):
         log = dev.log
+        if not FEAT.on("lab", "research"):
+            log("糖糖地精研究室：自动研究未勾选 → 跳过")
+            return True
         cd = CD.Cooldown(dev.serial)
         if not cd.ready("lab"):
             log("研究室还在研究中（%s后完成），跳过" % CD.fmt(cd.left_ms("lab")))

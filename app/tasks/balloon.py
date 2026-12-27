@@ -5,7 +5,7 @@
 import re
 
 from .base import Task
-from ..core import cooldown as CD, gamecfg, nav, ocr, vision as V
+from ..core import cooldown as CD, features as FEAT, gamecfg, nav, ocr, vision as V
 
 THR = 0.85
 SETTLE_TRIES = 6
@@ -145,6 +145,11 @@ class BalloonTask(Task):
 
     def run(self, dev):
         log = dev.log
+        allow_claim = FEAT.on("balloon", "claim")
+        allow_dispatch = FEAT.on("balloon", "dispatch")
+        if not (allow_claim or allow_dispatch):
+            log("热气球：所有子功能均未勾选 → 跳过")
+            return True
         B = self.B
         cd = CD.Cooldown(dev.serial)
         if not cd.ready("balloon"):
@@ -216,6 +221,9 @@ class BalloonTask(Task):
                 return False
 
             # ① 结算页：点掉收获展示
+            if not allow_claim and st == "settle":
+                log("领取探险奖励未勾选 → 不点结算层")
+                return True
             for i in range(SETTLE_TRIES):
                 if st != "settle":
                     break
@@ -270,6 +278,9 @@ class BalloonTask(Task):
                 return True
 
             # ③ 可派遣
+            if not allow_dispatch:
+                log("派遣新探险未勾选 → 不派遣")
+                return True
             dispatched = False
             for d_try in range(3):
                 if dispatched:

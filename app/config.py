@@ -12,8 +12,9 @@ CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 # 任务顺序与 APK 版主.js TASKS 对齐
 TASK_ORDER = [
     ("production", "生产"),
-    ("gift", "赠送好友礼物"),
-    ("freereward", "领取免费奖励"),
+    # ★ 2026-12-28 用户：赠送礼物 / 领取免费奖励 / 王国通行证 / 梦幻繁星岛
+    #   合并为一个「日常签到任务」，四个模块作为它的子功能分别勾选；0 点换日。
+    ("daily_checkin", "日常签到任务"),
     ("wish", "许愿树"),
     ("balloon", "热气球"),
     ("train", "熊熊果冻列车"),
@@ -27,12 +28,11 @@ TASK_ORDER = [
     ("daily_hook", "绿钩日常"),
     ("soda", "收泉池"),
     ("guide", "王国向导"),
-    ("star", "梦幻繁星岛"),
     ("farm", "刷图·世界探险"),
-    ("pass", "王国通行证"),
     ("plaza", "广场挂机"),
     # ★ 2026-12-20 用户：赛季活动统一放在最后做（TASK_ORDER 末尾 = 调度最低优先级）
     ("star_tower", "共鸣星星塔"),
+    ("guardian_battle", "守护之战"),
     ("candy_arena", "糖果擂台赛"),
     ("yanshi", "实证战场"),
     ("rift_guardian", "裂隙守护者"),
@@ -92,13 +92,54 @@ def load_config():
             save_config(cfg)
     except Exception:
         pass
+    try:
+        if migrate_daily_checkin(cfg):
+            save_config(cfg)
+    except Exception:
+        pass
     return cfg
+
+
+# 合并进「日常签到任务」的旧任务 key
+OLD_CHECKIN_KEYS = ("gift", "freereward", "pass", "star")
+
+
+def migrate_daily_checkin(cfg):
+    """把老配置里的四个签到任务合并成 daily_checkin（幂等，0 点换日）。
+
+    老任务原本没勾选的，对应子功能分组按账号写成关闭，保留用户原意。
+    """
+    from .core import features, settings
+    changed = False
+    added = cfg.setdefault("added_tasks", [])
+    for inst in cfg.get("instances") or []:
+        ts = inst.setdefault("tasks", [])
+        old = [k for k in OLD_CHECKIN_KEYS if k in ts]
+        if not old:
+            continue
+        idx = min(ts.index(k) for k in old)
+        before = set(ts)
+        ts[:] = [k for k in ts if k not in OLD_CHECKIN_KEYS]
+        if "daily_checkin" not in ts:
+            ts.insert(idx, "daily_checkin")
+        serial = str(inst.get("serial") or "")
+        if serial:
+            for k in OLD_CHECKIN_KEYS:
+                if k not in before:
+                    for it in features.items(k):
+                        settings.set_value(
+                            features.setting_key(k, it["key"]), False, serial=serial)
+        changed = True
+    if "daily_checkin" not in added:
+        added.append("daily_checkin")
+        changed = True
+    return changed
 
 
 # 新增任务：老配置里的实例 tasks 列表不含新 key，首次加载时默认补上（只补一次，
 # 之后用户手动关掉不会被再次打开）。
 NEW_DEFAULT_TASKS = ["star_tower", "candy_arena", "yanshi", "rift_guardian", "dog_party",
-                     "anniversary"]
+                     "anniversary", "guardian_battle"]
 
 
 def ensure_new_tasks(cfg):

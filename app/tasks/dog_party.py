@@ -19,7 +19,7 @@ import re
 import time
 
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 TPL = {
     "card": "dog_party_card.png",
@@ -225,6 +225,10 @@ class DogPartyTask(Task):
     # ---------------- 主流程 ----------------
     def run(self, dev):
         log = dev.log
+        if not FEAT.on("dog_party", "play"):
+            log("蛋糕犬大集合：参与清票未勾选 → 跳过")
+            self.completed_today = True
+            return True
         self.completed_today = None
         self.defer_until = None
         now = time.time()

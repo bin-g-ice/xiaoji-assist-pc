@@ -5,7 +5,7 @@
 （双模板取分高 + 绿度判定真实状态，灰按钮/遮罩/双帧复查防误判）。
 """
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 ENTRY_BOX = [0.760, 0.000, 0.900, 0.100]
 TAB_BOX = [0.000, 0.140, 0.100, 0.380]
@@ -52,6 +52,10 @@ class FriendGiftTask(Task):
 
     def run(self, dev):
         log = dev.log
+        if not FEAT.on("gift", "send"):
+            log("赠送好友礼物：一键送礼未勾选 → 跳过")
+            self.completed_today = True
+            return True
         self.completed_today = None
         nav.back_to_main(dev, 8)
         dev.sleep(0.8)

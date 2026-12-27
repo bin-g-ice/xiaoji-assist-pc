@@ -17,7 +17,7 @@ import re
 import time
 
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 WORLD = "香脆世界"
 CARD_DOWN = 0.19          # 冒险抽屉里卡片标题 → 卡片中心
@@ -934,6 +934,9 @@ class FarmTask(Task):
 
     # ---------------- 主流程 ----------------
     def run(self, dev):
+        if not FEAT.on("farm", "fight"):
+            dev.log("刷图：自动刷图未勾选 → 跳过")
+            return True
         self._map_zoomed = False
         self._sel_world_tries = 0
 

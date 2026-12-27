@@ -15,7 +15,7 @@ import re
 import time
 
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 TPL = {
     "entry": "rg_entry.png",
@@ -681,12 +681,12 @@ class RiftGuardianTask(Task):
             log("召唤费用已到 %d 块（≥60）→ 停止普通召唤，转把召唤机率升到 10" % cost)
 
         # 人口满先回收到 17/18，留一个空位等三选一；此后不再普通召唤，转强化
-        if pop >= 18 and 0 <= st["heroes"] < 2:
-            if not st["stop_summon"]:
-                st["stop_summon"] = True
-                log("人口已满 18/18 → 停止普通召唤，回收后转升攻速/攻击")
-            if self._try_recycle(dev, img, st, log):
-                return True
+            if pop >= 18 and 0 <= st["heroes"] < 2:
+                if not st["stop_summon"]:
+                    st["stop_summon"] = True
+                    log("人口已满 18/18 → 停止普通召唤，回收后转升攻速/攻击")
+                if getattr(self, "_feat_recycle", True) and self._try_recycle(dev, img, st, log):
+                    return True
 
         # 强化优先级：初始 → boss 奖励后攻速/攻击同步到 4
         # → 召唤费用到 60 块后停止普通召唤，把召唤机率升到 10
@@ -696,7 +696,7 @@ class RiftGuardianTask(Task):
         need_levels = (not st["init_done"] or st["after_reward"]
                        or (st["cost_reached"] and not st["prob_maxed"])
                        or st["heroes"] >= 2 or st["stop_summon"])
-        if need_levels:
+        if need_levels and getattr(self, "_feat_upgrade", True):
             info = self.read_levels(img)
             levels, costs = info["levels"], info["costs"]
             if not st["init_done"]:
@@ -769,6 +769,19 @@ class RiftGuardianTask(Task):
     # ---------------- 主流程 ----------------
     def run(self, dev, max_battles=0):
         log = dev.log
+        allow_fight = FEAT.on("rift_guardian", "fight")
+        allow_tower = FEAT.on("rift_guardian", "tower")
+        allow_upgrade = FEAT.on("rift_guardian", "upgrade")
+        allow_recycle = FEAT.on("rift_guardian", "recycle")
+        allow_reward = FEAT.on("rift_guardian", "reward")
+        allow_codex = FEAT.on("rift_guardian", "codex")
+        if not (allow_fight or allow_tower or allow_upgrade or allow_recycle
+                or allow_reward or allow_codex):
+            log("裂隙守护者：所有子功能均未勾选 → 跳过")
+            self.completed_today = True
+            return True
+        self._feat_upgrade = allow_upgrade
+        self._feat_recycle = allow_recycle
         self.completed_today = False
         log("裂隙守护者开始：默认困难（没解锁回普通），优先毒塔，清完票停")
 
@@ -792,12 +805,22 @@ class RiftGuardianTask(Task):
             if state != "unknown":
                 unknown = 0
             if state == "level_dialog":
+                if not allow_codex:
+                    dev.back()
+                    dev.sleep(0.8)
+                    continue
                 r = self._handle_codex(dev, img, log, True)
                 if not r:
                     dev.back()
                     dev.sleep(0.8)
                 continue
             if state == "codex":
+                if not allow_codex:
+                    dev.back()
+                    dev.sleep(0.8)
+                    need_codex = False
+                    mode_checked = False
+                    continue
                 r = self._handle_codex(dev, img, log, False)
                 if r == "back":
                     need_codex = False
@@ -814,6 +837,10 @@ class RiftGuardianTask(Task):
                 dev.sleep(0.8)
                 continue
             if state == "reward":
+                if not allow_reward:
+                    log("BOSS奖励选择未勾选 → 不点奖励，退出")
+                    nav.back_to_main(dev)
+                    return True
                 if not self._handle_reward(dev, img, log):
                     dev.save_fail_shot("rg_reward")
                     nav.back_to_main(dev)
@@ -858,6 +885,11 @@ class RiftGuardianTask(Task):
                 rounds += 1
                 continue
             if state == "tower":
+                if not allow_tower:
+                    log("炮塔精华装备未勾选 → 关闭炮塔页")
+                    nav.tap_close_x(dev, img, log) or dev.back()
+                    dev.sleep(1.0)
+                    continue
                 if not self._handle_tower(dev, img, log):
                     dev.save_fail_shot("rg_tower")
                     nav.back_to_main(dev)
@@ -865,7 +897,7 @@ class RiftGuardianTask(Task):
                 dev.sleep(1.5)
                 continue
             if state == "event":
-                if need_codex:
+                if need_codex and allow_codex:
                     it = self._find(self._ocr(img, [0.84, 0.50, 0.99, 0.64], scale=2.0),
                                     ["图鉴"])
                     if it:
@@ -889,6 +921,10 @@ class RiftGuardianTask(Task):
                     dev.sleep(1.0)
                     continue
                 end_frames = 0
+                if not allow_fight:
+                    log("挑战清票未勾选 → 不挑战")
+                    nav.back_to_main(dev)
+                    return True
                 if ev["ticket"] == 0:
                     log("挑战票 0/5 → 今日完成，明天再来")
                     self.completed_today = True

@@ -35,7 +35,7 @@ import time
 import cv2
 
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, settings, vision as V
 from ..core.paths import DATA_DIR, RES_DIR
 
 TPL = {
@@ -1615,7 +1615,13 @@ class StarTowerTask(Task):
         rec = self._stars.get(tk) or {}
         if prog is not None:
             self._meta_record_progress(tk, prog, log)
+        allow_push = getattr(self, "_feat_push", True)
+        allow_farm200 = getattr(self, "_feat_farm200", True)
         if prog and prog.get("full"):
+            if not allow_farm200:
+                log("满星塔刷200层未勾选 → 跳过 %s" % tk)
+                return {"tower": tower, "cand": None, "all_cands": [], "nodes": {},
+                        "floor200": None, "at_top": False}
             f2 = {"floor": 200, "cx": 0.0, "cy": 0.0, "tower": tower,
                   "state": "full", "gold": 3, "dark": 0, "in_band": True}
             c = dict(f2)
@@ -1626,7 +1632,7 @@ class StarTowerTask(Task):
                 % (tk, prog.get("raw")))
             return {"tower": tower, "cand": c, "all_cands": [c], "nodes": {},
                     "floor200": f2, "at_top": False}
-        if self._only_200_left(tk, prog):
+        if allow_push and self._only_200_left(tk, prog):
             f2 = {"floor": 200, "cx": 0.0, "cy": 0.0, "tower": tower,
                   "state": "open", "gold": 0, "dark": 3, "in_band": True}
             c = dict(f2)
@@ -1636,9 +1642,13 @@ class StarTowerTask(Task):
                 % (tk, prog.get("raw")))
             return {"tower": tower, "cand": c, "all_cands": [c], "nodes": {},
                     "floor200": f2, "at_top": False}
-        cands_all = self._record_candidates(tk, all_200)
+        cands_all = self._record_candidates(tk, all_200) if allow_push else []
         cands = [c for c in cands_all
                  if (tk, int(c["floor"])) not in self._skip_targets]
+        if not allow_push:
+            log("逐层补星未勾选 → 不扫描 %s 未满关卡" % tk)
+            return {"tower": tower, "cand": None, "all_cands": [], "nodes": {},
+                    "floor200": None, "at_top": False}
         if self._tower_needs_scan(tk, prog, rec, cands) or (cands_all and not cands):
             if not prog:
                 reason = "底部进度读不出"
@@ -1716,7 +1726,12 @@ class StarTowerTask(Task):
                 if f2 is not None and f2.get("state") in ("open", "full") and f2.get("in_band"):
                     fc = dict(f2)
                     fc["tower"] = fc.get("tower") or tower
-                    fc["farm"] = (fc["state"] == "full")
+                    is_full = (fc["state"] == "full")
+                    if is_full and not getattr(self, "_feat_farm200", True):
+                        continue
+                    if not is_full and not getattr(self, "_feat_push", True):
+                        continue
+                    fc["farm"] = is_full
                     if farm200 is None or tk == "月遮塔":
                         farm200 = (fc, tower, info)
                     log("地图 %s：本塔已满星/无未满关卡，200层已开放（候选刷200）" % (tower or "?"))
@@ -2833,6 +2848,8 @@ class StarTowerTask(Task):
             return False
         if c.get("farm") or c.get("state") == "full":
             return False
+        if not FEAT.on("star_tower", "yz200"):
+            return False
         return True
 
     def _find_floor_now(self, dev, log, tower, floor):
@@ -2864,7 +2881,8 @@ class StarTowerTask(Task):
             fl = int(c.get("floor") or 0)
         except Exception:
             return False
-        return bool(c.get("farm")) and fl == 200
+        return (bool(c.get("farm")) and fl == 200
+                and bool(settings.get("feat_star_tower_farm200", True)))
 
     def _relocate_target(self, dev, log, c, tower):
         """选定目标后回切到目标塔，并把目标层滚到可点区域，返回带最新坐标的候选。
@@ -2952,6 +2970,15 @@ class StarTowerTask(Task):
 
     def run(self, dev):
         log = dev.log
+        allow_push = FEAT.on("star_tower", "push")
+        allow_farm200 = FEAT.on("star_tower", "farm200")
+        allow_yz200 = FEAT.on("star_tower", "yz200")
+        if not (allow_push or allow_farm200 or allow_yz200):
+            log("共鸣星星塔：所有子功能均未勾选 → 跳过")
+            return True
+        self._feat_push = allow_push
+        self._feat_farm200 = allow_farm200
+        self._feat_yz200 = allow_yz200
         self.completed_today = None
         self._pending_special = None
         self._yz200_state = None

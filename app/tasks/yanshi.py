@@ -21,7 +21,7 @@ import re
 import time
 
 from .base import Task
-from ..core import nav, ocr, settings, vision as V
+from ..core import features as FEAT, nav, ocr, settings, vision as V
 
 LEVELS = [
     {"owner": "风箭手饼干", "name": "富含生命力的甜点天堂"},
@@ -383,6 +383,10 @@ class YanshiTask(Task):
     # ---------------- 主流程 ----------------
     def run(self, dev):
         log = dev.log
+        if not FEAT.on("yanshi", "fight"):
+            log("实证战场：快转战斗未勾选 → 跳过")
+            self.completed_today = True
+            return True
         self.completed_today = None
         pick = int(settings.get("yanshi_level", 0) or 0)
         pick = max(0, min(len(LEVELS) - 1, pick))

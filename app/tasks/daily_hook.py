@@ -9,7 +9,7 @@
 ★ 2026-12-05 用户要求：所有点击必须有模板 / OCR 依据，认不出就不点。
 """
 from .base import Task
-from ..core import nav, ocr, vision as V
+from ..core import features as FEAT, nav, ocr, vision as V
 
 HOOK_BOX = [0.060, 0.730, 0.175, 0.875]
 HOOK_THR = 0.80
@@ -75,6 +75,9 @@ class DailyHookTask(Task):
 
     def run(self, dev):
         log = dev.log
+        if not FEAT.on("daily_hook", "claim"):
+            log("绿钩日常：领取绿钩奖励未勾选 → 跳过")
+            return True
         # 玩家可能正停在喷泉「领取奖励」界面（上一轮点绿钩后没领到）
         pre = dev.cap()
         pre_claim = self._find_claim(pre) if pre is not None else None
