@@ -139,11 +139,204 @@ def test_detail_yellow_ticket_button_tapped_not_cancel():
         train_mod.ocr.read_text = orig
 
 
+def test_notice_dialog_merged_cancel_go_and_real_182158():
+    """★ 2026-12-27 v1.5.68：实机把「取消」「进行」合并读成「取消进行」时，
+    仍必须点中绿色「进行」，且真实 18:21:58 截图同样通过。"""
+    from app.tasks import train as train_mod
+    t = TrainTask()
+    d = Dev()
+    img = _img("fixtures_train_notice_182158.png")
+    assert t._notice_dialog(d, img) is True
+    assert len(d.taps) == 2, d.taps
+    assert "今日不再显示" in d.taps[0][2] and abs(d.taps[0][0] - 0.551) < 0.03, d.taps
+    assert "进行" in d.taps[1][2] and abs(d.taps[1][0] - 0.598) < 0.03, d.taps
+
+    # 模拟实机 OCR 合并按钮：原文「取消进行」，不能因为 t != "进行" 而漏掉
+    orig = train_mod.ocr.read_text
+    try:
+        train_mod.ocr.read_text = lambda *a, **k: [
+            {"text": "注意！", "cx": 0.493, "cy": 0.39},
+            {"text": "持有多种种类交货券时，", "cx": 0.495, "cy": 0.512},
+            {"text": "将优先使用一般交货券。", "cx": 0.495, "cy": 0.564},
+            {"text": "取消进行", "cx": 0.50, "cy": 0.704},
+            {"text": "今日不再显示", "cx": 0.486, "cy": 0.815},
+        ]
+        d2 = Dev()
+        assert t._notice_dialog(d2, img) is True
+        assert len(d2.taps) == 2, d2.taps
+        assert "进行" in d2.taps[1][2] and 0.55 < d2.taps[1][0] < 0.65, d2.taps
+    finally:
+        train_mod.ocr.read_text = orig
+
+
+class _RunDev:
+    """按帧序列驱动 TrainTask.run()，不碰真实 ADB/落盘。"""
+
+    def __init__(self, frames):
+        self.frames = frames
+        self.idx = 0
+        self.taps = []
+        self.logs = []
+        self.serial = "127.0.0.1:41998"
+
+    def cap(self, max_age=0.0):
+        img = self.frames[min(self.idx, len(self.frames) - 1)]
+        self.idx += 1
+        return img
+
+    def tap(self, x, y, why=""):
+        self.taps.append((round(float(x), 3), round(float(y), 3), why))
+
+    def back(self, manual=False):
+        return True
+
+    def sleep(self, s):
+        pass
+
+    def log(self, m):
+        self.logs.append(str(m))
+
+    def save_fail_shot(self, tag, img=None):
+        return ""
+
+
+def _patch_run_env(monkeypatch_keys):
+    """临时替换 run() 依赖的外部函数，返回还原函数。"""
+    from app.core import nav
+    from app.tasks import train as train_mod
+    saved = {}
+    for mod, name in monkeypatch_keys:
+        saved[(mod, name)] = getattr(mod, name)
+
+    def restore():
+        for (mod, name), val in saved.items():
+            setattr(mod, name, val)
+    return restore
+
+
+def test_run_handles_notice_and_uses_short_cooldown():
+    """★ 时序回归：注意弹窗必须在判定「本轮全部发车完成」之前拦截，
+    且弹窗污染末帧时间时不得写 1800 秒兜底冷却。"""
+    from app.core import nav
+    from app.tasks import train as train_mod
+    restore = _patch_run_env([
+        (nav, "back_to_main"),
+        (train_mod.CD, "Cooldown"),
+        (train_mod.V, "find_tpl_pos"),
+        (train_mod.V, "find_tpl"),
+        (train_mod.V, "find_tpl_all"),
+    ])
+    try:
+        nav.back_to_main = lambda *a, **k: True
+        nav.tap_kingdom_event = lambda *a, **k: {"cx": 0.182, "cy": 0.937}
+        nav.tap_activity_entry = lambda *a, **k: True
+
+        class _CD:
+            def __init__(self, serial):
+                self.data = {}
+            def ready(self, key):
+                return True
+            def set_sec(self, key, sec, pad_sec=15):
+                self.data[key] = sec + pad_sec
+            def left_ms(self, key):
+                return self.data.get(key, 0) * 1000
+        train_mod.CD.Cooldown = _CD
+        train_mod.V.find_tpl_pos = lambda *a, **k: {"score": 0, "cx": 0, "cy": 0}
+        train_mod.V.find_tpl = lambda *a, **k: 0
+        train_mod.V.find_tpl_all = lambda *a, **k: []
+        # 该夹具的「全部交货」绿度会被 OCR 兜底命中；本用例只测注意弹窗，屏蔽宽 ROI 绿度
+        _real_green = train_mod.V.greenness
+        train_mod.V.greenness = lambda im, x, y, rw=0.018, rh=0.011: (
+            -1 if rw >= 0.05 else _real_green(im, x, y, rw, rh))
+
+        clean = _img("fixtures_train_shortage.png")
+        notice = _img("fixtures_train_notice_182158.png")
+        d = _RunDev([clean, clean, clean, notice, clean, clean, clean, clean,
+                     clean, clean, notice])
+        t = TrainTask()
+        t._in_train = lambda img: True
+        t._find_green_deliver = lambda dev, img: None
+        t._find_return_head = lambda img: {"score": 0, "cx": 0, "cy": 0}
+        t._find_shortage_token = lambda dev, img, loose: None
+        assert t.run(d) is True
+        assert any("今日不再显示" in x[2] for x in d.taps), d.taps
+        assert any("进行" in x[2] for x in d.taps), d.taps
+        notice_i = next(i for i, s in enumerate(d.logs) if "注意弹窗" in s)
+        done_i = next((i for i, s in enumerate(d.logs) if "本轮全部发车完成" in s), -1)
+        assert done_i >= 0, d.logs
+        assert notice_i < done_i, (notice_i, done_i, d.logs)
+        assert any("1 分钟后再看" in s for s in d.logs), d.logs
+        assert not any("30 分钟后再看" in s for s in d.logs), d.logs
+    finally:
+        restore()
+
+
+def test_arrival_read_after_delivery_sets_real_countdown():
+    """★ 发货后识别抵达时间并写真实倒计时（00:44:36 = 2676 秒），
+    不能退化成 30 分钟兜底。"""
+    from app.core import nav
+    from app.tasks import train as train_mod
+    restore = _patch_run_env([
+        (nav, "back_to_main"),
+        (train_mod.CD, "Cooldown"),
+        (train_mod.V, "find_tpl_pos"),
+        (train_mod.V, "find_tpl"),
+    ])
+    try:
+        nav.back_to_main = lambda *a, **k: True
+        nav.tap_kingdom_event = lambda *a, **k: {"cx": 0.182, "cy": 0.937}
+        nav.tap_activity_entry = lambda *a, **k: True
+        store = {}
+
+        class _CD:
+            def __init__(self, serial):
+                self.data = store
+            def ready(self, key):
+                return True
+            def set_sec(self, key, sec, pad_sec=15):
+                self.data[key] = sec + pad_sec
+            def left_ms(self, key):
+                return self.data.get(key, 0) * 1000
+        train_mod.CD.Cooldown = _CD
+
+        clean = _img("fixtures_train_shortage.png")
+        arrival = _img("fixtures_train_arrival_183023.png")
+        delivers = [False]
+
+        def _ftp(img, name, box, thr):
+            return {"score": 0, "cx": 0, "cy": 0}
+
+        train_mod.V.find_tpl_pos = _ftp
+        train_mod.V.find_tpl = lambda *a, **k: 0
+        # 帧序：0~2 进界面 → 3 发车帧 → 4 发车后(带抵达时间) → 5/6 无动作 → 7 末帧
+        d = _RunDev([clean, clean, clean, clean, arrival, arrival, arrival, arrival])
+        t = TrainTask()
+        t._in_train = lambda img: True
+        t._find_green_deliver = lambda dev, img: (
+            {"cx": 0.681, "cy": 0.235, "score": 0.90} if not delivers[0] else None)
+        t._find_return_head = lambda img: {"score": 0, "cx": 0, "cy": 0}
+        orig_tap = d.tap
+        def _tap(x, y, why=""):
+            if "全部交货" in why:
+                delivers[0] = True
+            orig_tap(x, y, why)
+        d.tap = _tap
+        assert t.run(d) is True
+        assert any("发车后 → 记抵达时间" in s for s in d.logs), d.logs
+        assert 2600 <= store.get("train", 0) <= 2800, store
+        assert not any("30 分钟后再看" in s for s in d.logs), d.logs
+    finally:
+        restore()
+
+
 if __name__ == "__main__":
     ok = 0
     fns = [test_notice_dialog_checks_hide_and_goes, test_shortage_detected_on_720p_train,
            test_pay_dialog_not_confused_with_detail_dialog,
-           test_detail_yellow_ticket_button_tapped_not_cancel]
+           test_detail_yellow_ticket_button_tapped_not_cancel,
+           test_notice_dialog_merged_cancel_go_and_real_182158,
+           test_run_handles_notice_and_uses_short_cooldown,
+           test_arrival_read_after_delivery_sets_real_countdown]
     for fn in fns:
         try:
             fn()

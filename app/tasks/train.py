@@ -3,6 +3,7 @@
 绿色「全部交货」优先发车 → 月卡交货券补货（多模板+绿勾/数字证据+详情页）
 → 归来车头领奖（多皮肤模板）→ 读抵达时间记冷却。"""
 import re
+import time
 
 import numpy as np
 
@@ -27,7 +28,7 @@ CAR_GRID = [0.2424, 0.3508, 0.4591, 0.5674, 0.6758]
 ARR_TAG = re.compile(r"抵达|达时间|到达时间")
 # 购买/详情弹窗：读到这些说明时间被盖住，整帧不可信
 # （不用单独的「立即购买」——商店类界面常有这个按钮，容易误判）
-ARR_DLG = re.compile(r"确定要|持有数量|必须花费|是否花费")
+ARR_DLG = re.compile(r"确定要|持有数量|必须花费|是否花费|注意|优先使用一般交货券|今日不再显示")
 
 
 def _area(img, nx, ny, rw, rh):
@@ -208,13 +209,29 @@ class TrainTask(Task):
         txt = "".join(re.sub(r"\s+", "", str(it.get("text") or "")) for it in items)
         if "注意" not in txt or "优先使用一般交货券" not in txt:
             return False
+        # ★ 2026-12-27 v1.5.68：实机 OCR 常把相邻两个按钮合并读成「取消进行」，
+        #   旧判据 t == "进行" 恒不成立 → 弹窗永不处理。
+        #   在按钮行按绿度找绿色「进行」（实测绿度 41.5，蓝「取消」为负），
+        #   合并框从 cx 扫到 cx+0.20，绝不会点到蓝色「取消」。
         go = None
         for it in items:
             t = re.sub(r"\s+", "", str(it.get("text") or ""))
-            if t == "进行" and float(it.get("cx") or 0) > 0.5:
-                if V.greenness(img, it["cx"], it["cy"], 0.03, 0.02) >= 18:
-                    go = it
+            if "进行" not in t:
+                continue
+            cx, cy = float(it.get("cx") or 0), float(it.get("cy") or 0)
+            if cy < 0.60 or cy > 0.82:
+                continue
+            if t == "进行" and cx > 0.50:
+                if V.greenness(img, cx, cy, 0.03, 0.02) >= 18:
+                    go = {"cx": cx, "cy": cy}
                     break
+                continue
+            xs = [float(v) / 100.0 for v in range(
+                int(max(0.51, cx) * 100), int(min(0.90, cx + 0.20) * 100) + 1)]
+            gxs = [gx for gx in xs if V.greenness(img, gx, cy, 0.03, 0.02) >= 18]
+            if gxs:
+                go = {"cx": round((min(gxs) + max(gxs)) / 2.0, 4), "cy": cy}
+                break
         if go is None:
             return False
         hide = next((it for it in items if "今日不再显示" in str(it.get("text") or "")), None)
@@ -674,6 +691,28 @@ class TrainTask(Task):
         use_miss_n = 0
         last_short_key = ""
         same_short_n = 0
+        notice_hit = False
+        # ★ 2026-12-27 v1.5.68：发车/领奖/用券后各记一次真实「抵达时间」倒计时，
+        #   循环结束再读一次作准；末帧被弹窗挡住时沿用最近一次干净读数（扣已过秒数），
+        #   绝不退化成 30 分钟兜底，保证按真实到点时间来收/发。
+        arrival_sec = 0
+        arrival_at = 0.0
+
+        def _capture_arrival(tag):
+            nonlocal arrival_sec, arrival_at
+            im = dev.cap()
+            if im is None:
+                return
+            try:
+                rows = self._read_arrival_rows(dev, ocr.read_text(im), quiet=True, img=im)
+                sec = self._earliest_arrival(rows)
+                if sec > 0:
+                    arrival_sec = sec
+                    arrival_at = time.time()
+                    log("%s → 记抵达时间 %s" % (tag, CD.fmt(sec * 1000)))
+            except Exception:
+                pass
+
         try:
             if not self._wait_train(dev, 4):
                 log("没进到熊熊果冻列车 → 重新走一遍入口")
@@ -693,6 +732,8 @@ class TrainTask(Task):
                     dev.save_fail_shot("train_enter")
                     return False
 
+            _capture_arrival("进界面")
+
             for step in range(MAX_STEP):
                 img = dev.cap()
                 if img is None:
@@ -707,6 +748,14 @@ class TrainTask(Task):
                         dev.sleep(0.8)
                     continue
                 miss_n = 0
+
+                # ★ 2026-12-27 v1.5.68：注意弹窗可能在点「使用」后、点缺货物品后
+                #   才弹出；主循环统一先拦截，避免遮挡发车/领奖/时间识别。
+                if self._notice_dialog(dev, img):
+                    log("月卡券：主循环拦截注意弹窗 → 勾选「今日不再显示」并点「进行」")
+                    notice_hit = True
+                    dev.sleep(0.8)
+                    continue
 
                 # ① 绿色「全部交货」
                 btn = V.find_tpl_pos(img, "train_deliver.png", BTN_BOX, BTN_THR)
@@ -755,6 +804,7 @@ class TrainTask(Task):
                     dev.sleep(2.0)
                     sent += 1
                     no_green_n = 0
+                    _capture_arrival("发车后")
                     continue
 
                 # ② 月卡交货券
@@ -802,6 +852,7 @@ class TrainTask(Task):
                             break
                         if self._notice_dialog(dev, im2):
                             log("月卡券：注意弹窗 → 勾选「今日不再显示」并点「进行」")
+                            notice_hit = True
                             dev.sleep(0.8)
                             im2 = dev.cap()
                             if im2 is None:
@@ -828,10 +879,26 @@ class TrainTask(Task):
                         dev.sleep(1.4)
                         im_d = dev.cap()
                         if im_d is not None:
-                            self._detail_use_ticket(dev, im_d)
+                            # ★ 实机：点缺货物品后可能直接弹「注意！」，必须先处理，
+                            #   否则 _detail_use_ticket 把它当未知页静默吞掉（无日志）。
+                            if self._notice_dialog(dev, im_d):
+                                log("月卡券：点缺货物品后注意弹窗 → 勾选「今日不再显示」并点「进行」")
+                                notice_hit = True
+                                dev.sleep(0.8)
+                                im_d2 = dev.cap()
+                                if im_d2 is not None:
+                                    self._detail_use_ticket(dev, im_d2)
+                            else:
+                                self._detail_use_ticket(dev, im_d)
+                                im_after = dev.cap()
+                                if im_after is not None and self._notice_dialog(dev, im_after):
+                                    log("月卡券：详情用券后注意弹窗 → 勾选「今日不再显示」并点「进行」")
+                                    notice_hit = True
+                                    dev.sleep(0.8)
                         used += 1
                         use_miss_n = 0
                         no_green_n = 0
+                        _capture_arrival("用券后")
                     else:
                         use_miss_n += 1
                         log("点了「使用」但没找到红色缺货数字（%d/3），本轮不再用券" % use_miss_n)
@@ -866,6 +933,7 @@ class TrainTask(Task):
                     nav.settle_done(dev, 2)
                     claimed += 1
                     no_green_n = 0
+                    _capture_arrival("领归来奖励后")
                     continue
 
                 no_green_n += 1
@@ -895,9 +963,15 @@ class TrainTask(Task):
                 except Exception:
                     pass
                 sec_next = self._earliest_arrival(rows_all)
+                if sec_next <= 0 and arrival_sec > 0:
+                    sec_next = max(0, arrival_sec - int(time.time() - arrival_at))
+                    log("末帧时间不可采信 → 沿用进界面时的真实抵达时间：" + CD.fmt(sec_next * 1000))
                 if left_green:
                     cd.set_sec("train", 300)
                     log("还有列车没发出去，5 分钟后再试")
+                elif notice_hit and sec_next <= 0:
+                    cd.set_sec("train", 60)
+                    log("本轮处理了注意弹窗但无可靠抵达时间 → 1 分钟后再看（不锁 30 分钟）")
                 elif sec_next > 0:
                     cd.set_sec("train", sec_next)
                     log("记录列车下一班抵达：" + CD.fmt(sec_next * 1000) +

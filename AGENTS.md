@@ -27,4 +27,4 @@
 4. 涉及发版：更新 GitHub Release + 桌面安装器 + 本地覆盖安装，并 `git commit`。
 5. 跑 `tools/tidy_dev.py`，保证只留最新版本。
 
-当前基线：**v1.5.67**（第 42 节：认不出/剧情界面一律返回键回主界面 + 周年庆入口清场重试），29 个测试脚本（`test_auto_resolution` 6/6 含瞬时失败重试；`test_anniversary` 9/9 含特别热气球按小时延迟与纪念展绿色奖励气泡；`test_train_notice_dialog` 4/4 含月卡券注意弹窗/详情页黄按钮与支付弹窗区分；`test_multi_tpl_720` 8/8 含 is_plaza 不误判主街；`test_star_tower_stars` 18/18 含点前重新定位、详细星级记录、多偏移满星判定、满星200层刷取、100%直刷、200层三暗星与57/60直选；`test_nav_modal_and_shots` 5/5 含星塔剧情弹窗返回键优先；其余见 WORKLOG 29–41）（后续提交见 `git log`）。
+当前基线：**v1.5.68**（第 43 节：熊熊果冻列车注意弹窗真实时序与抵达时间冷却修复，PC/APK 同步），29 个测试脚本（`test_auto_resolution` 6/6 含瞬时失败重试；`test_anniversary` 9/9 含特别热气球按小时延迟与纪念展绿色奖励气泡；`test_train_notice_dialog` 7/7 含注意弹窗合并按钮、run() 时序与发车后抵达时间冷却断言；`test_multi_tpl_720` 8/8 含 is_plaza 不误判主街；`test_star_tower_stars` 18/18 含点前重新定位、详细星级记录、多偏移满星判定、满星200层刷取、100%直刷、200层三暗星与57/60直选；`test_nav_modal_and_shots` 5/5 含星塔剧情弹窗返回键优先；其余见 WORKLOG 29–41）（后续提交见 `git log`）。

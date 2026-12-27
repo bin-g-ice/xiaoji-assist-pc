@@ -40,6 +40,22 @@ CONFIRM_MODAL_BOX = [0.28, 0.52, 0.72, 0.84]
 CONFIRM_OK_WORDS = {"确认", "确定", "知道了", "好", "确认!"}
 
 
+# ★ 2026-12-27：已知无害弹窗/子界面，用返回键清场即可，不记「认不出/剧情界面」
+BENIGN_NOTICE_WORDS = ("注意", "优先使用一般交货券", "今日不再显示", "各种活动进行中")
+BENIGN_SCREEN_WORDS = ("开采矿脉", "矿脉卡清单", "停止开采")
+
+
+def benign_back_label(img):
+    """返回键清场时若是已知弹窗/子界面，给中性标签，避免污染问题收集。"""
+    if img is None:
+        return ""
+    if ocr_find(img, BENIGN_NOTICE_WORDS):
+        return "已知提示弹窗"
+    if ocr_find(img, BENIGN_SCREEN_WORDS):
+        return "已知子界面"
+    return ""
+
+
 def ocr_find(img, words, box=None):
     """OCR 找一组关键词；返回 {x, y, text} 或 None（过滤长句/「未领取」）。
 
@@ -1548,9 +1564,10 @@ def back_to_main(dev, max_tries=8, log=None):
         #   旧逻辑每 10 秒点 @(0.977,0.057) 一次却关不掉，连累后续全部任务回不到主界面。
         #   现在先按返回键最多 3 次；确实无效才最多试一次 X，之后仍只走返回键。
         back_limit = min(3, max(1, max_tries - 1))
+        benign = benign_back_label(img)
         if back_n < back_limit:
             back_n += 1
-            log("认不出/剧情界面 → 优先按返回键 (%d/%d)" % (back_n, back_limit))
+            log("%s → 优先按返回键 (%d/%d)" % (benign or "认不出/剧情界面", back_n, back_limit))
             dev.back()
             dev.sleep(1.0)
             continue
@@ -1585,7 +1602,8 @@ def back_to_main(dev, max_tries=8, log=None):
                 except Exception:
                     pass
                 continue
-        log("认不出当前界面 → 按返回键 (%d/%d)" % (i + 1, max_tries))
+        log("%s (%d/%d)" % ("已知界面 → 优先按返回键" if benign else "认不出当前界面 → 按返回键",
+                           i + 1, max_tries))
         dev.back()
         dev.sleep(1.2)
         fails += 1
