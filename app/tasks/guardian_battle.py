@@ -304,54 +304,147 @@ class GuardianBattleTask(YanshiTask):
                 return int(m.group(1))
         return -1
 
-    def _pick_and_enter(self, dev, img, its, log):
-        """右侧滑到底，找最下面一个绿色「进入」并点；记录是否无限难度。"""
-        log("守护之战：战斗清单 → 右侧下滑到底找最高已解锁关卡")
-        # 先滑到底
-        for _ in range(4):
-            dev.swipe(0.88, 0.78, 0.88, 0.22, 420)
+    def _wait_state_change(self, dev, prev, timeout=12.0):
+        """点击后等待画面切到新状态（过渡帧/加载帧不算，继续等）。
+
+        返回 (state, img, its)；超时返回最后一次分类结果。
+        """
+        t0 = time.time()
+        last = (prev, None, [])
+        while time.time() - t0 < timeout:
+            dev.sleep(1.0)
+            img = dev.cap()
+            if img is None:
+                continue
+            its = self._ocr(img)
+            st = self._classify(img, its)
+            last = (st, img, its)
+            if st in ("unknown", prev):
+                continue
+            return last
+        return last
+
+    @staticmethod
+    def _same_frame(a, b):
+        if a is None or b is None:
+            return False
+        if a.shape[:2] != b.shape[:2]:
+            return False
+        try:
+            import cv2
+            ga = cv2.resize(cv2.cvtColor(a, cv2.COLOR_BGR2GRAY), (32, 18))
+            gb = cv2.resize(cv2.cvtColor(b, cv2.COLOR_BGR2GRAY), (32, 18))
+            return float(abs(ga.astype("int16") - gb.astype("int16")).mean()) < 2.5
+        except Exception:
+            return False
+
+    def _scroll_list_bottom(self, dev, log):
+        """在卡片文字列（x≈0.50，避开右侧「进入」按钮）上滑，滑到画面不再变化为止。"""
+        prev = dev.cap()
+        for i in range(6):
+            dev.swipe(0.50, 0.80, 0.50, 0.24, 420)
             dev.sleep(0.6)
-        best = None
-        bottom_y = 0.0
-        seen_text = []
-        for _ in range(6):
             cur = dev.cap()
             if cur is None:
-                return False
-            seen_text.append(" ".join(it["text"] for it in self._ocr(cur)))
-            p = self._tpl(cur, "enter", 0.85)
-            hits = []
-            if p["score"] >= 0.85:
-                hits.append(p)
-            try:
-                for it in ocr.read_text(cur, BOX["enter"]):
-                    if "进入" in it["text"]:
-                        hits.append({"cx": it["cx"], "cy": it["cy"], "score": 1.0})
-            except Exception:
-                pass
-            # 只取确实绿色（已解锁）的进入按钮
-            greens = [h for h in hits if _green_at(cur, h["cx"], h["cy"], 0.020)]
-            if greens:
-                greens.sort(key=lambda h: h["cy"], reverse=True)
-                cand = greens[0]
-                if cand["cy"] > bottom_y:
-                    bottom_y = cand["cy"]
-                    best = cand
-            if bottom_y >= 0.82 or len(hits) >= 5:
                 break
-            dev.swipe(0.88, 0.80, 0.88, 0.30, 420)
-            dev.sleep(0.6)
-        if best is None:
-            log("守护之战：没找到已解锁的绿色「进入」→ 本轮停手")
+            if prev is not None and self._same_frame(prev, cur):
+                log("守护之战：列表已滑到底（第 %d 次后画面不再变化）" % (i + 1))
+                return
+            prev = cur
+        log("守护之战：列表已滑 6 次到最下面")
+
+    def _find_green_enter(self, img, its):
+        """返回 (最下面的绿色进入按钮, 去重后的全部进入按钮)。"""
+        hits = []
+        p = self._tpl(img, "enter", 0.85)
+        if p["score"] >= 0.85:
+            hits.append({"cx": p["cx"], "cy": p["cy"]})
+        try:
+            for it in ocr.read_text(img, BOX["enter"]):
+                if "进入" in it["text"]:
+                    hits.append({"cx": it["cx"], "cy": it["cy"]})
+        except Exception:
+            pass
+        uniq = []
+        for h in hits:
+            if not any(abs(h["cy"] - u["cy"]) < 0.05 and abs(h["cx"] - u["cx"]) < 0.06
+                       for u in uniq):
+                uniq.append(h)
+        greens = [h for h in uniq if _green_at(img, h["cx"], h["cy"], 0.020)]
+        greens.sort(key=lambda h: h["cy"], reverse=True)
+        return (greens[0] if greens else None), uniq
+
+    @staticmethod
+    def _difficulty_of(img, btn):
+        """读按钮上方卡片的难度标签（简单/普通/困难/专家/大师/无限）。"""
+        box = [0.34, max(0.0, btn["cy"] - 0.26), 0.68, min(1.0, btn["cy"] - 0.01)]
+        try:
+            txt = " ".join(it["text"] for it in ocr.read_text(img, box))
+        except Exception:
+            txt = ""
+        for w in ("无限", "大师", "专家", "困难", "普通", "简单"):
+            if w in txt:
+                return w
+        return ""
+
+    def _pick_and_enter(self, dev, img, its, log):
+        """滑到底找已解锁最高的绿色「进入」，点击后等到关卡切换完成。"""
+        if self._classify(img, its) != "list":
+            log("守护之战：已不在战斗清单（已进关）→ 跳过选关")
+            return True
+
+        log("守护之战：战斗清单 → 右侧下滑到底找最高已解锁关卡")
+        self._scroll_list_bottom(dev, log)
+
+        cur = dev.cap()
+        if cur is None:
             return False
-        # 只有列表里读到「无限」且点的是滑到底最下面的进入，才按无限难度（可开两箱）
-        s = " ".join(seen_text)
-        self._infinite = "无限" in s and best["cy"] >= 0.60
-        self._chest_opened = 0
-        log("守护之战：点击最下方「进入」@(%.3f,%.3f)（无限难度=%s）"
-            % (best["cx"], best["cy"], self._infinite))
-        dev.tap(best["cx"], best["cy"], "模板:守护之战进入")
-        return True
+        cur_its = self._ocr(cur)
+        st0 = self._classify(cur, cur_its)
+        if st0 != "list":
+            if st0 in ("unknown",):
+                st0, cur, cur_its = self._wait_state_change(dev, "list", timeout=15.0)
+            if st0 == "prep":
+                log("守护之战：列表已切入准备页 → 无需继续选关")
+                return True
+            if st0 != "list":
+                return True
+            cur = dev.cap() or cur
+            cur_its = self._ocr(cur)
+
+        for attempt in range(2):
+            best, all_hits = self._find_green_enter(cur, cur_its)
+            if best is None:
+                log("守护之战：没找到已解锁的绿色「进入」→ 本轮停手")
+                return False
+            level = self._difficulty_of(cur, best)
+            self._infinite = (level == "无限")
+            self._chest_opened = 0
+            log("守护之战：点击「%s」难度的进入 @(%.3f,%.3f)（无限难度=%s，共 %d 个进入）"
+                % (level or "未知", best["cx"], best["cy"], self._infinite, len(all_hits)))
+            dev.tap(best["cx"], best["cy"], "模板:守护之战进入")
+            st, nimg, nits = self._wait_state_change(dev, "list", timeout=15.0)
+            if st not in ("list", "unknown"):
+                if st == "prep":
+                    log("守护之战：已进入关卡准备页（难度=%s）" % (level or "认不出"))
+                elif st == "ticket":
+                    log("守护之战：进入时弹出入场券补充弹窗")
+                return True
+            if st == "list" and attempt == 0:
+                # 点击可能被加载/动画吃掉：重新滑到底再点一次
+                log("守护之战：点击进入后仍在战斗清单 → 重新定位再点一次")
+                self._scroll_list_bottom(dev, log)
+                cur = dev.cap()
+                if cur is None:
+                    return False
+                cur_its = self._ocr(cur)
+                continue
+            if st == "unknown":
+                log("守护之战：点击进入后仍在加载（无画面变化）→ 交回主循环等待")
+                return True
+            log("守护之战：点击进入后仍在战斗清单（已重试一次）→ 本轮停手")
+            return False
+        return False
 
     # ---------------- 法宝升级（每天第一票，勾选属性，最高 30） ----------------
     def _upgrade_treasures(self, dev, log):
@@ -578,11 +671,17 @@ class GuardianBattleTask(YanshiTask):
             its = self._ocr(img)
             st = self._classify(img, its)
             if st == "unknown":
+                # 过渡/加载帧：先等，不立刻按返回键（避免把刚进的页面退回去）
                 self._unknown_streak += 1
-                log("守护之战：未知画面（第 %d 次）→ 返回键" % self._unknown_streak)
-                dev.back()
-                dev.sleep(1.0)
-                if self._unknown_streak >= 4:
+                if self._unknown_streak <= 2:
+                    log("守护之战：过渡/加载画面（第 %d 次）→ 等待" % self._unknown_streak)
+                    dev.sleep(1.2)
+                elif self._unknown_streak == 3:
+                    log("守护之战：连续 3 次认不出画面 → 返回键")
+                    dev.back()
+                    dev.sleep(1.0)
+                else:
+                    log("守护之战：连续 %d 次认不出画面 → 本轮停手" % self._unknown_streak)
                     dev.save_fail_shot("guardian_unknown")
                     return False
                 continue
@@ -592,12 +691,15 @@ class GuardianBattleTask(YanshiTask):
                 if not self._tap_adv(dev, img, its, log):
                     dev.save_fail_shot("guardian_adv")
                     return False
+                self._wait_state_change(dev, "main", timeout=10.0)
             elif st == "adv":
                 if not self._tap_season_tab(dev, its, log):
                     return False
+                self._wait_state_change(dev, "adv", timeout=10.0)
             elif st == "season":
                 if not self._tap_season_card(dev, img, its, log):
                     return False
+                self._wait_state_change(dev, "season", timeout=12.0)
             elif st == "list":
                 se = self._read_season(its)
                 if se and se != self._season:
@@ -632,6 +734,7 @@ class GuardianBattleTask(YanshiTask):
                         "模板:开始战斗")
                 self._battle_rounds += 1
                 log("守护之战：第 %d 场开始战斗（挂机等待结算）" % self._battle_rounds)
+                self._wait_state_change(dev, "prep", timeout=15.0)
             elif st == "ing_dlg":
                 p = self._tpl(img, "ing_dlg", 0.85)
                 btns = [it for it in ocr.read_text(img, [0.28, 0.65, 0.72, 0.85])

@@ -277,6 +277,81 @@ def test_no_treasure_selection_skips_red_dot_logic():
         _restore(ctx)
 
 
+class _TimedDev:
+    """sleep 推进画面的仿真设备：用于验证点击后等待加载/过渡帧的行为。"""
+
+    def __init__(self, frames, serial="127.0.0.1:16416"):
+        self.frames = list(frames)
+        self.i = 0
+        self.serial = serial
+        self.taps = []
+        self.swipes = []
+        self.logs = []
+
+    def _frame(self):
+        f = self.frames[min(self.i, len(self.frames) - 1)]
+        if isinstance(f, str):
+            return _fixture(f)
+        return f
+
+    def cap(self):
+        return self._frame()
+
+    def sleep(self, s):
+        # 每次 sleep 推进一帧，模拟游戏加载/切页耗时
+        if self.i < len(self.frames) - 1:
+            self.i += 1
+
+    def tap(self, x, y, src="", **kw):
+        self.taps.append((src, x, y))
+
+    def swipe(self, x1, y1, x2, y2, ms=400, *a, **kw):
+        self.swipes.append((x1, y1, x2, y2))
+
+    def back(self):
+        self.taps.append(("back", 0.0, 0.0))
+
+    def log(self, m):
+        self.logs.append(m)
+
+    def save_fail_shot(self, *a, **kw):
+        pass
+
+
+def test_pick_and_enter_waits_for_prep_and_scrolls_card_column():
+    """回归 2026-12-28 实机失败：点进入后加载 3~10 秒仍在清单页，不能二次滑准备页。"""
+    t = GB.GuardianBattleTask()
+    blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    frames = ["02_list.png"] * 6 + [blank] + ["03_prepare.png"] * 10
+    d = _TimedDev(frames)
+    img = d.cap()
+    its = t._ocr(img)
+    assert t._pick_and_enter(d, img, its, d.log) is True
+    assert sum(1 for src, _, _ in d.taps if "守护之战进入" in src) == 1, d.taps
+    assert d.swipes and all(0.42 <= x1 <= 0.60 for x1, _, _, _ in d.swipes), d.swipes
+    assert t._infinite is False, "困难难度不应判成无限"
+    assert "已进入关卡准备页" in " ".join(d.logs)
+    assert "没找到" not in " ".join(d.logs)
+
+
+def test_pick_and_enter_skips_when_already_in_prep():
+    t = GB.GuardianBattleTask()
+    img = _fixture("03_prepare.png")
+    its = t._ocr(img)
+    d = _TimedDev(["03_prepare.png"])
+    assert t._pick_and_enter(d, img, its, d.log) is True
+    assert d.taps == [] and d.swipes == []
+
+
+def test_wait_state_change_crosses_loading_frames():
+    t = GB.GuardianBattleTask()
+    blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    d = _TimedDev([blank, blank, "03_prepare.png", "03_prepare.png"])
+    st, img, its = t._wait_state_change(d, "list", timeout=10.0)
+    assert st == "prep", st
+    assert img is not None
+
+
 if __name__ == "__main__":
     import traceback
     tests = [
@@ -288,6 +363,9 @@ if __name__ == "__main__":
         test_infinite_opens_two_chests_and_optional_diamond_buy,
         test_team_fail_cancels_battle,
         test_no_treasure_selection_skips_red_dot_logic,
+        test_pick_and_enter_waits_for_prep_and_scrolls_card_column,
+        test_pick_and_enter_skips_when_already_in_prep,
+        test_wait_state_change_crosses_loading_frames,
     ]
     ok = 0
     for fn in tests:
