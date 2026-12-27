@@ -4,6 +4,7 @@
 → 加号调次数 → 绿色「快转」（唯一消耗点）→ 点击完成 → 退出。"""
 import re
 
+import cv2
 import numpy as np
 
 from .base import Task
@@ -184,10 +185,82 @@ class ChaosTask(Task):
         self._tap_tpl(dev, "close", "close", 0.85, "关闭大骚动弹窗", 3, 0.5)
         dev.sleep(0.7)
 
+    @staticmethod
+    def _position_arrow(img):
+        """蓝钮跳转后角色头顶的白青色当前位置箭头 → 节点落点（归一化坐标）。
+
+        角色立绘会把紫怪头/底座星徽全挡住（实机模板仅 0.37/0.35），
+        箭头是此时唯一稳定的定位标志。按颜色 + 行宽形状过滤：
+        顶部宽、底部收尖，排除角色身上的青色装饰。
+        """
+        try:
+            h, w = img.shape[:2]
+            b = img[:, :, 0].astype(np.int32)
+            g = img[:, :, 1].astype(np.int32)
+            r = img[:, :, 2].astype(np.int32)
+            m = ((b > 195) & (g > 185) & (b - r > 25) & (g - r > 15)).astype(np.uint8)
+            x0, x1 = int(0.28 * w), int(0.72 * w)
+            y0, y1 = int(0.28 * h), int(0.66 * h)
+            mm = np.zeros_like(m)
+            mm[y0:y1, x0:x1] = m[y0:y1, x0:x1]
+            n, lab, stats, _cent = cv2.connectedComponentsWithStats(mm, 8)
+            best = None
+            for i in range(1, n):
+                area = int(stats[i, 4])
+                bw, bh = int(stats[i, 2]), int(stats[i, 3])
+                if area < 350 or bw < 25 or bh < 20 or bw > 0.10 * w or bh > 0.12 * h:
+                    continue
+                sx, sy = int(stats[i, 0]), int(stats[i, 1])
+                sub = (lab[sy:sy + bh, sx:sx + bw] == i)
+                rows = sub.sum(axis=1)
+                mx = int(rows.max()) if rows.size else 0
+                if mx <= 0:
+                    continue
+                if rows[0] < 0.35 * mx or rows[-1] > 0.35 * mx or rows[-1] > 10:
+                    continue
+                cx = (sx + bw / 2.0) / w
+                cy = (sy + bh) / h + 0.035
+                if best is None or area > best[0]:
+                    best = (area, cx, cy)
+            if best is None:
+                return None
+            return {"cx": round(best[1], 4), "cy": round(best[2], 4), "src": "当前位置箭头"}
+        except Exception:
+            return None
+
+    @staticmethod
+    def _center_stage_label(img):
+        """跳转后角色站上的节点下方关卡编号（如 4-13）→ 节点落点。
+
+        取离画面中心最近的一个 `N-N` 编号，落点向上偏移 0.055 到节点/角色身上。
+        箭头会闪烁，此路作为无箭头帧的稳定兜底。
+        """
+        try:
+            items = ocr.read_text(img, [0.32, 0.30, 0.68, 0.72])
+        except Exception:
+            items = []
+        best = None
+        for it in items:
+            t = re.sub(r"\s+", "", str(it.get("text") or ""))
+            m = re.search(r"(\d{1,2})\s*[-—~]\s*(\d{1,2})", t)
+            if not m:
+                continue
+            cx, cy = float(it.get("cx") or 0), float(it.get("cy") or 0)
+            if not (0.30 <= cx <= 0.70 and 0.30 <= cy <= 0.75):
+                continue
+            d = abs(cx - 0.5) + abs(cy - 0.55)
+            if best is None or d < best[0]:
+                best = (d, cx, cy, m.group(0))
+        if best is None:
+            return None
+        return {"cx": round(best[1], 4), "cy": round(best[2] - 0.055, 4),
+                "src": "中心关卡编号 %s" % best[3]}
+
     def _open_stage_panel(self, dev):
         log = dev.log
         cands = []
         p = b = None
+        img = None
         for _ in range(5):
             img = dev.cap()
             if img is not None:
@@ -202,9 +275,13 @@ class ChaosTask(Task):
             cands.append({"x": p["cx"], "y": p["cy"], "src": "紫色怪物 %.2f" % p["score"]})
         if b and b["score"] >= 0.90:
             cands.append({"x": b["cx"], "y": b["cy"], "src": "底座星徽 %.2f" % b["score"]})
-        # ★ 2026-12-27：去掉「地图中央 / 中央偏下 / 中央偏上」三个盲点坐标。
-        #   实测蓝钮跳转失败时画面仍停在旧区域地图，盲点只会白耗 4 秒并误触普通节点；
-        #   跳转失败由 run() 重开弹窗再点一次蓝钮处理。
+        # ★ 2026-12-27 v1.5.69：角色站上关卡时紫怪/星徽被立绘挡住（实测仅 0.37/0.35），
+        #   模板全灭 → 用可识别锚点「当前位置箭头」+「中心关卡编号 OCR」定位，
+        #   不再使用固定盲点坐标（蓝钮未跳转时不会凭空点地图中央）。
+        if not cands and img is not None:
+            for c in (self._position_arrow(img), self._center_stage_label(img)):
+                if c:
+                    cands.append({"x": c["cx"], "y": c["cy"], "src": c["src"]})
 
         for c in cands:
             dev.tap(c["x"], c["y"], "图色:" + c["src"])
