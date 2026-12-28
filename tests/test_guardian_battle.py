@@ -63,6 +63,8 @@ EXPECTED_STATES = {
     "15_fast_fill_dialog.png": "team_setup",
     "16_team_filled.png": "team_setup",
     "17_next_team.png": "next_team",
+    "18_cookie_search.png": "cookie_search",
+    "19_treasure_pick.png": "treasure_pick",
 }
 
 
@@ -136,7 +138,7 @@ def _restore(ctx):
 
 def test_tpl_crop_matrix():
     imgs = {f: _fixture(f) for f in sorted(os.listdir(FIX))}
-    assert len(imgs) == 17
+    assert len(imgs) == 19
     for name, own in OWN.items():
         p = os.path.join(RES, name)
         assert os.path.isfile(p), "缺模板：" + name
@@ -516,22 +518,49 @@ def test_team_partial_count_not_marked_reconfigure_next_time():
         _restore(ctx)
 
 
+class _FakeAdb:
+    """仿真 adb：回报已装 ADBKeyboard、记录 ADB_INPUT_B64 输入的中文。"""
+
+    def __init__(self, dev):
+        self.dev = dev
+
+    def shell(self, cmd):
+        cmd = str(cmd or "")
+        self.dev.shells.append(cmd)
+        if cmd.strip() == "ime list -s":
+            return ("", "com.android.adbkeyboard/.AdbIME")
+        if cmd.startswith("settings get secure default_input_method"):
+            return ("", "com.sohu.inputmethod.sogou/.SogouIME")
+        if cmd.startswith("am broadcast -a ADB_INPUT_B64"):
+            import base64
+            b64 = cmd.split("--es msg ")[-1].strip()
+            try:
+                self.dev.inputs.append(base64.b64decode(b64).decode("utf-8"))
+            except Exception:
+                pass
+            return ("", "")
+        return ("", "")
+
+
 class _TeamDev:
-    """队伍设置页仿真设备：按 (当前画面, 点击来源) 切帧，验证「全部解除→空队提示→快速上阵→5/5」链路。"""
+    """队伍设置页仿真设备：按 (当前画面, 点击来源) 切帧，验证「全部解除 → 关空队提示
+    → 宝物槽1 开弹窗手装 3 宝物 → 搜寻指定 5 只饼干 → 退回准备页」链路。"""
 
     TRANS = {
         ("prep", "模板:队伍设置"): "warn",
         ("warn", "OCR:全部解除"): "warn",
         ("warn", "OCR:空队提示确认"): "empty",
-        ("empty", "OCR:快速上阵"): "fastdlg",
-        ("fastdlg", "OCR:快速上阵确认"): "filled",
+        ("empty", "图色:宝物槽1"): "tro_pick",
+        ("empty", "OCR/图色:搜寻"): "search",
     }
+    BACK = {"prep": "prep", "warn": "prep", "empty": "prep",
+            "tro_pick": "empty", "search": "empty"}
     FRAMES = {
         "prep": "03_prepare.png",
         "warn": "13_team_setup_warn.png",
         "empty": "14_team_empty.png",
-        "fastdlg": "15_fast_fill_dialog.png",
-        "filled": "16_team_filled.png",
+        "tro_pick": "19_treasure_pick.png",
+        "search": "18_cookie_search.png",
     }
 
     def __init__(self, serial="127.0.0.1:16416"):
@@ -539,6 +568,9 @@ class _TeamDev:
         self.serial = serial
         self.taps = []
         self.logs = []
+        self.shells = []
+        self.inputs = []
+        self.adb = _FakeAdb(self)
 
     def cap(self):
         return _fixture(self.FRAMES[self.cur])
@@ -551,8 +583,7 @@ class _TeamDev:
 
     def back(self):
         self.taps.append((self.cur, "back", 0, 0))
-        if self.cur != "prep":
-            self.cur = "prep"
+        self.cur = self.BACK.get(self.cur, "prep")
 
     def swipe(self, *a, **kw):
         pass
@@ -567,25 +598,52 @@ class _TeamDev:
         pass
 
 
-def test_setup_team_all_clear_then_fast_fill_5_of_5():
-    """用户：怎么没配置队伍啊，就上一个怎么可能打得过。
-
-    实机 16417：全部解除清空队伍 → 会弹「至少必须派出1个饼干」挡点击 → 关掉 →
-    快速上阵 → 确认 → 游戏自动上满 5 只饼干 + 3 件宝物（战力 7,063,096）→ 返回准备页。
-    """
+def test_setup_team_all_clear_then_manual_treasures_and_5_cookies():
+    """用户 2026-12-28：不要「快速上阵」，按给的固定阵容手动配：
+    全部解除 → 关「至少必须派出1个饼干」→ 宝物槽1 开「装备宝物」一次装 3 件指定宝物
+    → 点「搜寻」逐只输入指定 5 只饼干名字并点结果卡上阵 → 退回准备页。"""
+    from app.tasks import star_tower as ST_MOD
     t = GB.GuardianBattleTask()
     d = _TeamDev()
-    assert t._setup_team(d, d.log) is True
+    orig = ST_MOD.StarTowerTask._find_visible_treasure
+    found = []
+
+    def fake_find(self, dev, name, log):
+        found.append(name)
+        return (0.60, 0.30)
+
+    ST_MOD.StarTowerTask._find_visible_treasure = fake_find
+    try:
+        assert t._setup_team(d, d.log) is True
+    finally:
+        ST_MOD.StarTowerTask._find_visible_treasure = orig
     srcs = [s for _, s, _, _ in d.taps]
     assert "OCR:全部解除" in srcs, srcs
-    assert "OCR:空队提示确认" in srcs, "必须先点掉「至少必须派出1个饼干」否则后面所有点击都被挡"
-    assert "OCR:快速上阵" in srcs and "OCR:快速上阵确认" in srcs, srcs
-    assert srcs.index("OCR:全部解除") < srcs.index("OCR:空队提示确认") < srcs.index("OCR:快速上阵")
+    assert "OCR:空队提示确认" in srcs, "必须先关掉「至少必须派出1个饼干」否则后面所有点击都被挡"
+    assert not any("快速上阵" in s for s in srcs), "用户已否决快速上阵: %s" % srcs
+    # 宝物：只开一次弹窗，3 件指定宝物依次装到弹窗 3 个槽位
+    assert found == GB.TREASURES, found
+    assert srcs.count("图色:宝物槽1") == 1, srcs
+    for i in (1, 2, 3):
+        assert srcs.count("图色:弹窗宝物槽%d" % i) == 1, srcs
+    # 搜寻 5 只指定饼干（「火精灵饼干」游戏内搜「火精灵」才出结果）
+    assert d.inputs == ["千年古树", "魔女饼干", "永恒砂糖", "火精灵", "纯香草饼干"], d.inputs
+    assert srcs.count("图色:搜寻结果卡") == 5, srcs
+    # 顺序：全部解除 → 关空队提示 → 开宝物弹窗 → 装到槽3 → 点搜寻 → 点结果卡
+    i_clr = srcs.index("OCR:全部解除")
+    i_warn = srcs.index("OCR:空队提示确认")
+    i_tro = srcs.index("图色:宝物槽1")
+    i_slot3 = srcs.index("图色:弹窗宝物槽3")
+    i_search = srcs.index("OCR/图色:搜寻")
+    i_card = srcs.index("图色:搜寻结果卡")
+    assert i_clr < i_warn < i_tro < i_slot3 < i_search < i_card, srcs
     assert d.cur == "prep", "配完要退回准备页，否则开始战斗点不到"
     assert t._team_count == 5
     s = " ".join(d.logs)
-    assert "上阵 5/5 只饼干，战力 7,063,096" in s, s
+    assert "手动配队后上阵 5/5 只饼干" in s, s
     assert "本次队伍配置完成（5/5 只饼干" in s, s
+    for cname in GB.COOKIES:
+        assert ("饼干 %s → 配置进队伍" % cname) in s, s
     # 读法校验：实机配满页 5 个「N级」标签 + 战力
     filled = t._ocr(_fixture("16_team_filled.png"))
     assert t._count_team_cookies(filled) == 5
@@ -687,7 +745,7 @@ if __name__ == "__main__":
         test_battle_unknown_waits_instead_of_back,
         test_in_fight_ignores_misclassified_season_page,
         test_team_partial_count_not_marked_reconfigure_next_time,
-        test_setup_team_all_clear_then_fast_fill_5_of_5,
+        test_setup_team_all_clear_then_manual_treasures_and_5_cookies,
         test_flash_prep_not_retapped_and_battle_team_layer_noise_ignored,
         test_next_team_dialog_picks_green_battle_and_continues,
     ]

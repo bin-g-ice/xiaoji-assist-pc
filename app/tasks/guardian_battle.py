@@ -4,7 +4,9 @@
 用户 2026-12-28 全流程需求：
   主界面 → 冒险 → 赛季 → 守护之战 → 右侧滑到底看专家/无限是否解锁 → 点最下面「进入」
   → 法宝右上角红点则进法宝页，按玩家勾选升级属性（最高 30 级，仅每天第一票检测）
-  → 左下「队伍设置」→ 队伍1 → 全部解除 → 关掉「至少必须派出1个饼干」→ 快速上阵确认（自动配强饼干+宝物）
+  → 左下「队伍设置」→ 队伍1 → 全部解除 → 关掉「至少必须派出1个饼干」
+  → 点宝物槽1开「装备宝物」弹窗，一次装 3 件指定宝物后返回
+  → 点「搜寻」→ 逐只输入指定 5 只饼干名字、点结果卡上阵 → 退出回准备页
   → 开始战斗（未装配配料弹窗点确认、勇气烽火弹窗勾选不再显示后开始）
   → 挂机等结算 → 开文物箱（仅无限难度开第二个）→ 升阶点「点击完成」
   → 非无限难度点「下一阶段」，无限难度点「离开」再进入 → 补票弹窗点取消（默认不买票）。
@@ -20,10 +22,13 @@ import time
 from ..core import features as FEAT, nav, ocr, vision as V
 from ..core.paths import DATA_DIR
 from .base import Task
+from .star_tower import StarTowerTask
 from .yanshi import YanshiTask
 
-# 五饼干目标阵容（校验「快速上阵」是否配满用）
+# 指定阵容：5 只饼干 + 3 件宝物（2026-12-28 用户：不要「快速上阵」，按这套固定阵容手动配）
 COOKIES = ["千年古树", "魔女饼干", "永恒砂糖", "火精灵饼干", "纯香草饼干"]
+# 游戏内搜索词（「火精灵饼干」搜「火精灵」才出结果）
+COOKIE_SEARCH = {"火精灵饼干": "火精灵"}
 TREASURES = ["蕴含红色魔力的哨子", "老旅人的致胜秘籍", "做梦熊熊果冻的闪烁果冻钟表"]
 
 # 法宝属性（与 features.py::GROUPS["guardian_treasure"] 一一对应，最高 +30）
@@ -91,11 +96,18 @@ BOX = {
     "attr_lv": [0.45, 0.25, 0.70, 0.35],
 }
 
-# 队伍设置页（2026-12-28 实机 16417 逐屏核对）：
+# 队伍设置页（2026-12-28 实机 16417 逐屏核对，截图 gb_s5 / gb_s12）：
 # 「全部解除」清空后必弹「至少必须派出1个饼干 / 确认」（不关掉会挡住后面所有点击）；
-# 点掉后「快速上阵」→ 弹「将会自动上阵较强的饼干和宝物。是否确认？」→ 确认，
-# 游戏自动上满 5 只饼干 + 3 件宝物（实测战力 7,063,096），比逐只搜名字可靠得多。
+# 点掉后按指定阵容手动配：宝物槽1 开「装备宝物」弹窗（3 槽坐标取自弹窗实机图 fixtures_treasure_page1）
+# → 一次装 3 件宝物 → 底部「搜寻」→ 输入饼干名（ADBKeyboard 中文输入）→ 点左侧第一张结果卡上阵。
 TEAM_TAB1 = (0.047, 0.150)
+TEAM_TREASURE_SLOTS = ((0.058, 0.235), (0.122, 0.235), (0.186, 0.235))
+DIALOG_TREASURE_SLOTS = ((0.159, 0.288), (0.264, 0.288), (0.370, 0.288))
+SEARCH_BTN = (0.043, 0.895)        # 左下「搜寻」圆钮（实机 gb_s12：中心约 (0.046,0.872)）
+SEARCH_INPUT = (0.26, 0.71)        # 搜寻态顶部输入框
+SEARCH_CLEAR_X = (0.531, 0.719)    # 输入框右端 X（清空）
+SEARCH_RESULT = (0.14, 0.88)       # 第一张结果卡（实机 gb_s5 命中，卡片 0.10~0.18 × 0.80~0.97）
+SEARCH_CARD_BOX = [0.07, 0.78, 0.25, 1.0]   # 结果卡「等级 N」文字区（OCR scale=1.5）
 TEAM_POWER_BOX = [0.84, 0.11, 0.99, 0.20]     # 右上队伍战力（如 7,063,096）
 TEAM_COOKIE_BOX = [0.20, 0.40, 0.80, 0.72]    # 队伍展示区里每只饼干旁的「90级/100级」标签
 # 大师/无限难度一关要多队接力：队伍1 全灭后弹「选择下一组战斗队伍」（实机 14:57 失败截图 OCR）：
@@ -691,16 +703,33 @@ class GuardianBattleTask(YanshiTask):
                     pass
         return 0
 
+    def _dismiss_empty_warn(self, dev, log):
+        """关掉「至少必须派出1个饼干」提示弹窗（清空队伍后必弹，模态挡住所有点击）。"""
+        for _ in range(3):
+            cur = dev.cap()
+            if cur is None:
+                break
+            its = self._ocr(cur)
+            if self._find_text(its, "至少必须派出") is None:
+                break
+            okb = self._find_text(its, "确认", [0.42, 0.63, 0.58, 0.79])
+            dev.tap(okb["cx"] if okb is not None else 0.50,
+                    okb["cy"] if okb is not None else 0.704, "OCR:空队提示确认")
+            log("守护之战：关掉「至少必须派出1个饼干」提示")
+            dev.sleep(1.0)
+
     def _setup_team(self, dev, log):
-        """守护之战队伍设置（2026-12-28 实机 16417 逐屏核对）。
+        """守护之战队伍设置：按指定阵容手动配（2026-12-28 用户：不要「快速上阵」）。
 
         准备页左下「队伍设置」→ 队伍1 → 全部解除（清空旧阵容）
         → 关掉「至少必须派出1个饼干」确认弹窗（不点掉会挡住后面所有点击）
-        → 快速上阵 → 确认（游戏自动上满 5 只较强饼干 + 3 件宝物）
-        → 用队伍区「N级」标签 + 右上战力核对配满 → 返回键退回准备页。
-        配不满时最多再点一次快速上阵；self._team_count 记实际饼干数，5/5 才写本赛季已配置。
+        → 点宝物槽1 开「装备宝物」弹窗，一次装 3 件指定宝物（用星星塔 _find_visible_treasure 找图标）
+        → 点「搜寻」→ 逐只：清空输入框 → 输入名字（ADBKeyboard 中文）→ 回车 → 校验结果卡 → 点第一张卡上阵
+        → 返回键退出搜寻/队伍设置回准备页。
+        self._team_count 记实际配进队伍的饼干数（5 只全到才写本赛季已配置）。
         """
         self._team_count = 0
+        hit_n = 0
         img = dev.cap()
         if img is None:
             return False
@@ -736,63 +765,119 @@ class GuardianBattleTask(YanshiTask):
             dev.tap(0.882, 0.240, "图色:全部解除")
         log("守护之战：队伍设置 → 点「全部解除」清空旧阵容")
         dev.sleep(1.5)
-        # 4) 关掉「至少必须派出1个饼干」提示（清空后必弹；上部是提示正文、中间偏下是确认）
-        for _ in range(2):
+        # 4) 关掉「至少必须派出1个饼干」提示（清空后必弹；不关会挡住后面所有点击）
+        self._dismiss_empty_warn(dev, log)
+        # 5) 三个指定宝物：点槽1 开一次「装备宝物」弹窗，三件装完才关
+        st = StarTowerTask()
+        cur = dev.cap()
+        if cur is not None:
+            dev.tap(TEAM_TREASURE_SLOTS[0][0], TEAM_TREASURE_SLOTS[0][1], "图色:宝物槽1")
+            dev.sleep(1.8)
+            chk = dev.cap()
+            opened = bool(chk is not None and self._on_treasure_pick(self._ocr(chk)))
+            if not opened:
+                log("守护之战：宝物槽1 没打开「装备宝物」弹窗 → 跳过三个宝物")
+                self._dismiss_empty_warn(dev, log)
+            for i, tname in enumerate(TREASURES[:3]):
+                if not opened:
+                    break
+                cp = dev.cap()
+                if cp is None or not self._on_treasure_pick(self._ocr(cp)):
+                    log("守护之战：装第%d件宝物时弹窗已关闭 → 停止装宝物" % (i + 1))
+                    break
+                pos = st._find_visible_treasure(dev, tname, log)
+                if pos is None:
+                    log("守护之战：宝物「%s」没在列表找到 → 跳过" % tname)
+                    continue
+                cp = dev.cap()
+                if cp is not None and self._on_treasure_pick(self._ocr(cp)):
+                    ds = DIALOG_TREASURE_SLOTS[i]
+                    dev.tap(ds[0], ds[1], "图色:弹窗宝物槽%d" % (i + 1))
+                log("守护之战：宝物 %s → 装备到槽%d" % (tname, i + 1))
+                dev.sleep(0.8)
+            if opened:
+                dev.back()        # 三件都装完 → 只关一次弹窗，回队伍设置页
+                dev.sleep(1.0)
+        # 6) 切 ADBKeyboard 输中文（记下原输入法，结束恢复）
+        orig_ime = ""
+        try:
+            orig_ime = (dev.adb.shell("settings get secure default_input_method")[1] or "").strip()
+        except Exception:
+            pass
+        if not st._ensure_adb_keyboard(dev, log):
+            log("守护之战：中文输入法不可用 → 放弃配置队伍并取消开战")
+            if orig_ime and "adbkeyboard" not in orig_ime:
+                try:
+                    dev.adb.shell("ime set %s" % orig_ime)
+                except Exception:
+                    pass
+            return False
+        try:
+            # 7) 点「搜寻」开搜索态
             cur = dev.cap()
             its = self._ocr(cur) if cur is not None else []
-            if self._find_text(its, "至少必须派出") is None:
-                break
-            okb = self._find_text(its, "确认", [0.42, 0.63, 0.58, 0.79])
-            dev.tap(okb["cx"] if okb is not None else 0.50,
-                    okb["cy"] if okb is not None else 0.704, "OCR:空队提示确认")
-            log("守护之战：关掉「至少必须派出1个饼干」提示")
+            in_search = self._on_cookie_search(its)
+            if not in_search:
+                sb = self._find_text(its, "搜寻", [0.0, 0.80, 0.12, 0.99])
+                dev.tap(sb["cx"] if sb is not None else SEARCH_BTN[0],
+                        sb["cy"] if sb is not None else SEARCH_BTN[1], "OCR/图色:搜寻")
+                dev.sleep(1.5)
+                cur = dev.cap()
+                its = self._ocr(cur) if cur is not None else []
+                in_search = self._on_cookie_search(its)
+                if not in_search:
+                    log("守护之战：点「搜寻」后没进搜寻态 → 停止配饼干")
+            # 8) 逐只搜 5 个指定饼干：清空 → 输入 → 回车 → 有结果卡才点
+            for cname in (COOKIES if in_search else []):
+                q = COOKIE_SEARCH.get(cname, cname)   # 火精灵饼干 → 游戏内搜「火精灵」
+                dev.tap(SEARCH_CLEAR_X[0], SEARCH_CLEAR_X[1], "图色:清空搜索框")
+                dev.sleep(0.45)
+                dev.tap(SEARCH_INPUT[0], SEARCH_INPUT[1], "图色:搜索输入框")
+                dev.sleep(0.6)
+                st._adb_input_text(dev, q)
+                dev.sleep(0.6)
+                try:
+                    dev.adb.shell("input keyevent 66")
+                except Exception:
+                    pass
+                dev.sleep(1.6)
+                res = dev.cap()
+                if res is None:
+                    continue
+                r_its = self._ocr(res)
+                if not self._on_cookie_search(r_its):
+                    log("守护之战：搜索「%s」后不在搜寻态 → 停止配饼干" % q)
+                    break
+                card_its = st._ocr(res, SEARCH_CARD_BOX, scale=1.5)
+                if not any(("等级" in it["text"] or "级" in it["text"]) for it in card_its):
+                    log("守护之战：饼干「%s」没有搜索结果 → 跳过" % cname)
+                    continue
+                dev.tap(SEARCH_RESULT[0], SEARCH_RESULT[1], "图色:搜寻结果卡")
+                dev.sleep(1.3)
+                hit_n += 1
+                log("守护之战：饼干 %s → 配置进队伍（%d/%d）"
+                    % (cname, hit_n, len(COOKIES)))
+        finally:
+            # 9) 恢复原输入法
+            if orig_ime and "adbkeyboard" not in orig_ime:
+                try:
+                    dev.adb.shell("ime set %s" % orig_ime)
+                except Exception:
+                    pass
+        # 10) 还在搜寻态（队伍区和右上战力仍显示）时先读队伍饼干数 + 战力，再退出
+        cur = dev.cap()
+        its = self._ocr(cur) if cur is not None else []
+        cookies = self._count_team_cookies(its)
+        power = self._read_team_power(its)
+        if self._on_cookie_search(its):
+            dev.back()            # 一次返回：退出搜寻态 → 回准备页
             dev.sleep(1.0)
-        # 5) 快速上阵 → 确认：自动上满 5 只饼干 + 3 件宝物
-        cookies, power = 0, 0
-        for attempt in (1, 2):
-            cur = dev.cap()
-            if cur is None:
-                break
-            its = self._ocr(cur)
-            if self._on_team_setup(its):
-                # 空队提示还挂着（OCR 漏字/晚弹）：中间那个确认先点掉再继续
-                if (self._find_text(its, "是否确认") is None
-                        and self._find_text(its, "确认", [0.42, 0.63, 0.58, 0.79]) is not None):
-                    w = self._find_text(its, "确认", [0.42, 0.63, 0.58, 0.79])
-                    dev.tap(w["cx"], w["cy"], "OCR:空队提示确认")
-                    log("守护之战：关掉「至少必须派出1个饼干」提示")
-                    dev.sleep(1.0)
-                    cur = dev.cap()
-                    its = self._ocr(cur) if cur is not None else its
-                btn = self._find_text(its, "快速上阵", [0.80, 0.26, 1.0, 0.40])
-                dev.tap(btn["cx"] if btn is not None else 0.888,
-                        btn["cy"] if btn is not None else 0.321, "OCR:快速上阵")
-                dev.sleep(1.2)
-                dlg = dev.cap()
-                dits = self._ocr(dlg) if dlg is not None else []
-                if (self._find_text(dits, "将会自动上阵") is not None
-                        or self._find_text(dits, "是否确认") is not None):
-                    cf = self._find_text(dits, "确认", [0.52, 0.63, 0.70, 0.79])
-                    dev.tap(cf["cx"] if cf is not None else 0.598,
-                            cf["cy"] if cf is not None else 0.703, "OCR:快速上阵确认")
-                    log("守护之战：快速上阵确认（第 %d 次）→ 自动配强饼干和宝物" % attempt)
-                    dev.sleep(2.6)
-                else:
-                    log("守护之战：快速上阵确认弹窗没出现（第 %d 次）" % attempt)
-                    dev.sleep(1.5)
-            cur = dev.cap()
-            if cur is None:
-                break
-            its = self._ocr(cur)
-            cookies = self._count_team_cookies(its)
-            power = self._read_team_power(its)
-            log("守护之战：快速上阵后上阵 %d/%d 只饼干，战力 %s"
-                % (cookies, len(COOKIES), format(power, ",") if power else "读不出"))
-            if cookies >= len(COOKIES) and power > 0:
-                break
-            dev.sleep(1.0)
+        # 11) 核对（OCR 漏字时以点卡成功数兜底）
+        cookies = max(cookies, hit_n)
         self._team_count = cookies
-        # 6) 关队伍设置页回准备页（多按一两次直到认出 prep）
+        log("守护之战：手动配队后上阵 %d/%d 只饼干，战力 %s"
+            % (cookies, len(COOKIES), format(power, ",") if power else "读不出"))
+        # 12) 关队伍设置页回准备页（多按一两次直到认出 prep）
         for _ in range(4):
             cur = dev.cap()
             if cur is None:
