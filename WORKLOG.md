@@ -608,3 +608,17 @@ v1.5.62 实机运行后 30 分钟内发现并修复两处回归/漏移植：
 - **实机**（16417，19:49 与 19:52 两次）：`BEFORE state = prep` → 全部解除 → 宝物槽1 → 三件模板命中 0.98/0.95/0.80 分别装槽 1/2/3 → 搜寻依次上阵 5 只 → 「手动配队后上阵 5/5 只饼干，战力 6,604,425」→「本次队伍配置完成（5/5 只饼干，战力 6,604,425）」→ `AFTER state = prep`；进队伍设置页核实：5 只饼干（90 级火精灵 + 4 只 100 级）+ 顶部 8/12/12 级三宝物，可重复配（两次战力一致，幂等）。本次两次「全部解除」后未弹空队提示（防御逻辑保留）。
 - **夹具/回归**：新增 `18_cookie_search.png`（实际搜寻态 gb_s5）、`19_treasure_pick.png`（装备宝物弹窗）；`EXPECTED_STATES` 增 `18→cookie_search / 19→treasure_pick`（矩阵 17→19 张）；`_TeamDev` 改为手动配队状态机 + `_FakeAdb`（校验 ADB_INPUT_B64 解码出的输入词序列）；原 `test_setup_team_all_clear_then_fast_fill_5_of_5` 改为 `test_setup_team_all_clear_then_manual_treasures_and_5_cookies`（断言无快捷上阵、3 宝物名与弹窗槽、输入 5 词、点卡 5 次、顺序 全部解除→空队提示→宝物槽1→槽3→搜寻→结果卡、回 prep、`_team_count==5`）；`tests/test_guardian_battle.py` 20/20。
 - **回归/发版**：全套 32 个测试脚本 rc=0（`test_guardian_battle.py` 20/20）；打包 `build1577` → GitHub Release v1.5.77（id 500807557，全量 169.4MB / delta 0.61MB / bsdiff 1.79MB，增量约 2.41MB）；CDN git fetch 失败（exit 128）→ `cdn_api_push.py --tag v1.5.77` 4 文件 + tag 均 201；桌面安装器更新；本地 `D:/小鸡辅助` 覆盖（旧 exe 备份 `_开发归档/backup_v1.5.76_exe`，保留 `_internal/adb`）；`data/guardian_battle_state.json` 记 16417 `team_season=2-22 / team_count=5`；`tidy_dev.py`；`git commit`。
+
+
+### 54. 周年庆典幸运骰子：「以下道具不足」弹窗不识别一直点卡死（2026-12-28 20:36，v1.5.78）
+- **用户**：「看我mumu最新截图文件夹的截图，道具不足弹窗不会识别一直在点卡死」。
+- **现象**（16448 生产实跑 20:29–20:33，v1.5.77）：进入「苹果糖饼干的幸运骰子」，骰子 0/1 → 点「掷骰子」后弹「以下道具不足 / 0/1 骰子 / 前往商城 / 右上 X」模态弹窗；之后日志每 6 秒一轮「幸运骰子 「一次使用所有骰子」未勾上（继续尝试）→ 幸运骰子 点「掷骰子」→ 勾选×2」死循环 30 次（约 3.5 分钟）才退出，下轮周年庆再进又循环。
+- **根因**：弹窗只盖中间，背景「苹果糖饼干的幸运骰子」标题与右下「掷骰子」按钮仍可 OCR → `_classify` 判 `dice_main`（`museum_shortage` 只认「以下道具不足」且在处理链里不在骰子分支）；`_green_checked` 在遮罩下读不到绿勾 → 反复点复选框+掷骰子；骰子 0/1 永远弹窗，永不推进。
+- **修复**（`app/tasks/anniversary.py`）：
+  - `_classify`：先于 dice 区块判「以下道具不足」（框 [0.20,0.25,0.80,0.52]）：若同时有「前往商城」([0.28,0.58,0.74,0.84]) 或背景是骰子页（「掷骰子」/「苹果糖饼/幸运骰子」标题）→ 新状态 `dice_shortage`；否则 `museum_shortage`（纪念展绿色「确认」不误判，原独立判断并入此处）。
+  - 新增 `_close_shortage(dev, log)`：点弹窗右上 X（OCR X/× 框 [0.60,0.16,0.78,0.36] 命中 (0.68,0.27)，兜底固定 (0.688,0.266)），最多 3 次，仍不关再按返回键；关掉返回 True。
+  - `_sub_dice`：`_wait_state` 目标加 `dice_shortage`；循环 `st == "dice_shortage"` → 日志「弹「以下道具不足」（骰子 0/1）→ 骰子已用完，关弹窗收工」→ `_close_shortage` → break 回大界面（投掷 0 次照常收工返回 True）。另加 OCR 漏字兜底：连续两次 `dice_main` 且画面签名差 < 0.8（点掷骰子没任何变化）→ 判被弹窗挡住 → `_close_shortage` 收工，绝不死循环。
+  - `_handle_generic` 加 `dice_shortage` 分支调用 `_close_shortage`。
+- **实机**（16448，20:38，停掉旧主程序后用调试脚本）：`BEFORE unknown` → `_ensure_hub` 进周年庆 → `_sub_dice`：「点击 幸运骰子图标」→「点「掷骰子」」1 次 →「幸运骰子 弹「以下道具不足」（骰子 0/1）→ 骰子已用完，关弹窗收工」→「点击 道具不足弹窗 X @(0.683,0.272)」→「本轮共投掷 0 次 → 回大界面」→ `sub_dice RESULT True`，`AFTER state = hub`（截图确认回到 3周年纪念庆典大界面）。
+- **夹具/回归**：新增 `tests/fixtures_anniv/dice_shortage.png`（用户 MuMu 20261228-203006 截图）；`test_classify_all_16_real_screens` 加 `dice_shortage→dice_shortage`（`museum_shortage→museum_shortage` 不误判）；新增 `test_dice_shortage_popup_recognized_and_closed`（1080p/720p 识别、点 X 关弹窗、不点掷骰子/不点复选框/不按返回键、日志含「以下道具不足」「骰子已用完」）；`test_anniversary.py` 9→10 用例全过。
+- **回归/发版**：全套 32 个测试脚本 rc=0（`test_anniversary.py` 10/10）；打包 `build1578` → GitHub Release v1.5.78（id 500866905，全量 169.4MB / delta 0.61MB / bsdiff 1.35MB，增量约 1.96MB）；CDN git fetch 失败（exit 128）→ `cdn_api_push.py --tag v1.5.78` 4 文件 + tag 均 201；桌面安装器更新；本地 `D:/小鸡辅助` 覆盖（旧 exe 备份 `_开发归档/backup_v1.5.77_exe`，保留 `_internal/adb`）；`tidy_dev.py`；`git commit`。

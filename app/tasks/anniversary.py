@@ -144,6 +144,16 @@ class AnniversaryTask(Task):
         if self._has(its, ["3周年庆典探险基地", "探险开始"]) or \
                 self._has(its, ["3周年特别热气球"]):
             return "balloon_base"
+        # ★ 2026-12-28 16448 实机：骰子 0/1 时弹「以下道具不足 / 0/1 骰子 / 前往商城 / 右上 X」
+        #   模态弹窗，背景「苹果糖饼干的幸运骰子」「掷骰子」仍可读 → 旧逻辑判 dice_main →
+        #   死循环反复点「掷骰子」（弹窗挡住复选框又判未勾上）。必须先于 dice_main 判出来：
+        #   带「前往商城」或背景是骰子页 = 骰子道具不足；否则是纪念展道具不足（绿色「确认」）。
+        if self._has(its, ["以下道具不足"], [0.20, 0.25, 0.80, 0.52]):
+            if self._has(its, ["前往商城"], [0.28, 0.58, 0.74, 0.84]) \
+                    or self._has(its, ["掷骰子"], [0.75, 0.68, 0.99, 0.92]) \
+                    or self._has(its, ["苹果糖饼", "幸运骰子", "幸运般子"], [0.10, 0.08, 0.90, 0.25]):
+                return "dice_shortage"
+            return "museum_shortage"
         # 幸运骰子：投掷结算 / 使用弹窗 / 主界面
         if self._has(its, ["投掷完毕"], [0.25, 0.08, 0.75, 0.25]):
             return "dice_result"
@@ -153,7 +163,7 @@ class AnniversaryTask(Task):
         if self._has(its, ["苹果糖饼", "幸运骰子", "幸运般子"], [0.10, 0.08, 0.90, 0.25]) \
                 and self._has(its, ["掷骰子"], [0.75, 0.68, 0.99, 0.92]):
             return "dice_main"
-        # 纪念展：自选宝箱 / 已获得 / 回忆弹窗 / 道具不足 / 主界面
+        # 纪念展：自选宝箱 / 已获得 / 回忆弹窗 / 主界面
         if self._has(its, ["所获得的自选宝箱", "已移动至仓库"], [0.20, 0.30, 0.80, 0.62]):
             return "museum_chest"
         if self._has(its, ["已获得"], [0.05, 0.04, 0.35, 0.20]) \
@@ -161,8 +171,6 @@ class AnniversaryTask(Task):
             return "museum_get"
         if self._has(its, ["确定要一次回忆所选的记忆吗"], [0.20, 0.28, 0.80, 0.50]):
             return "museum_recall"
-        if self._has(its, ["以下道具不足"], [0.25, 0.28, 0.75, 0.48]):
-            return "museum_shortage"
         if self._has(its, ["3周年纪念展活动", "3周年纪念屏活动"], [0.00, 0.02, 0.30, 0.12]):
             return "museum_main"
         # ★ 2026-12-25：特别热气球「探险完成！」奖励结算层盖在大界面上，
@@ -371,6 +379,29 @@ class AnniversaryTask(Task):
             return False
         return any(w in txt for w in ("使用", "投掷", "最多", "确定", "确认", "购买"))
 
+    def _close_shortage(self, dev, log):
+        """关掉骰子「以下道具不足 / 前往商城」弹窗（点右上 X，兜底返回键）；已关掉返回 True。"""
+        for _ in range(3):
+            img = dev.cap()
+            if img is None:
+                return False
+            its = self._its(img)
+            if self._classify(img, its) != "dice_shortage":
+                return True
+            x = self._has(its, ["X", "x", "×", "✕"], [0.60, 0.16, 0.78, 0.36])
+            if x is not None:
+                self._tap(dev, float(x["cx"]), float(x["cy"]), "道具不足弹窗 X", log)
+            else:
+                self._tap(dev, 0.688, 0.266, "道具不足弹窗 X", log)
+            dev.sleep(1.2)
+        try:
+            dev.back()
+            dev.sleep(1.0)
+        except Exception:
+            pass
+        img = dev.cap()
+        return img is None or self._classify(img, self._its(img)) != "dice_shortage"
+
     def _dice_check_all(self, dev, img, its, log):
         """勾选「一次使用所有骰子」并复核（最多点 2 次）；返回是否已勾上。"""
         for _ in range(2):
@@ -400,14 +431,17 @@ class AnniversaryTask(Task):
             return False
         log("周年庆典：进入苹果糖饼干的幸运骰子（点上方骰子图标 %.2f）" % r["score"])
         self._tap(dev, r["cx"], r["cy"], "幸运骰子图标", log)
-        st, _, _ = self._wait_state(dev, log, ("dice_main", "dice_use", "dice_result", "hub"),
-                                    sec=12)
+        st, _, _ = self._wait_state(dev, log, ("dice_main", "dice_use", "dice_result",
+                                               "dice_shortage", "hub"), sec=12)
         if st == "hub":
             log("幸运骰子 主界面未出现（hub）")
             return False
 
         rolls = 0
         no_progress = 0
+        stall = 0
+        prev_st = ""
+        last_sig = None
         shot_once = False
         for _ in range(30):
             img = dev.cap()
@@ -416,7 +450,25 @@ class AnniversaryTask(Task):
                 continue
             its = self._its(img)
             st = self._classify(img, its)
+            if st == "dice_shortage":
+                # ★ 2026-12-28：骰子 0/1 弹「以下道具不足 / 前往商城」→ 骰子已用完，关弹窗收工
+                log("幸运骰子 弹「以下道具不足」（骰子 0/1）→ 骰子已用完，关弹窗收工")
+                self._close_shortage(dev, log)
+                break
             if st == "dice_main":
+                sig = self._sig(img)
+                if prev_st == "dice_main" and last_sig is not None \
+                        and float(abs(sig - last_sig).mean()) < 0.8:
+                    stall += 1
+                    if stall >= 2:
+                        # 点掷骰子画面完全没变（正常会弹使用层/投掷动画）→ 多半是被 OCR 漏读的
+                        # 「以下道具不足」弹窗挡住 → 按弹窗 X 关掉收工，绝不死循环
+                        log("幸运骰子 点掷骰子画面没变化（第 %d 次）→ 按道具不足弹窗关掉收工" % stall)
+                        self._close_shortage(dev, log)
+                        break
+                else:
+                    stall = 0
+                last_sig = sig
                 # ★ 2026-12-24：先勾选「一次使用所有骰子」并复核；720p OCR 漏「一」字 +
                 #   绿勾绝对阈值过高曾导致复选框没勾上/被来回开关，只掷了免费次数就停。
                 checked = self._dice_check_all(dev, img, its, log)
@@ -481,6 +533,7 @@ class AnniversaryTask(Task):
                 if no_progress >= 4:
                     break
                 dev.sleep(1.2)
+            prev_st = st
             if rolls >= 12:
                 log("幸运骰子 已达单轮 %d 次上限 → 收工" % rolls)
                 break
@@ -651,6 +704,9 @@ class AnniversaryTask(Task):
                 self._tap_item(dev, self._has(its, ["点击以继续"]), "点击以继续", log)
             elif st in ("museum_chest", "museum_shortage"):
                 self._tap_item(dev, self._has(its, ["确认"]), "确认", log)
+            elif st == "dice_shortage":
+                self._close_shortage(dev, log)
+                return True
             elif st == "story":
                 self._tap(dev, 0.935, 0.066, "动画右上「跳过」", log)
             elif st == "main":

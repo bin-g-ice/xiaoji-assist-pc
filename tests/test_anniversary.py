@@ -37,6 +37,7 @@ def test_classify_all_16_real_screens():
     want = {
         "main": "main", "hub": "hub", "hub_cd": "hub", "balloon_base": "balloon_base",
         "dice_main": "dice_main", "dice_checked": "dice_main",
+        "dice_shortage": "dice_shortage",
         "dice_use_free": "dice_use", "dice_use_paid": "dice_use",
         "dice_result": "dice_result",
         "museum_main": "museum_main", "museum_done": "museum_main",
@@ -207,6 +208,62 @@ def test_balloon_expedition_result_overlay_720():
     assert d.taps and "点击画面继续" in d.taps[0][2], d.taps
     assert abs(d.taps[0][0] - 0.5) < 0.03 and 0.82 <= d.taps[0][1] <= 0.92, d.taps
     assert "探险完成" in " ".join(d.logs), d.logs
+
+
+def test_dice_shortage_popup_recognized_and_closed():
+    """★ 2026-12-28 用户 MuMu 截图（16448）：骰子 0/1 弹「以下道具不足 / 0/1 骰子 /
+    前往商城 / 右上 X」模态弹窗，背景「苹果糖饼干的幸运骰子」「掷骰子」仍可读 →
+    旧逻辑判 dice_main → 死循环反复点「掷骰子」（弹窗挡住复选框又判未勾上）。
+    现在判 dice_shortage → 点弹窗 X 关掉 → 骰子用完收工，不再点掷骰子/不按返回键。"""
+    t = AnniversaryTask()
+    short = _img("dice_shortage")
+    assert t._classify(short, t._its(short)) == "dice_shortage"
+    sm = cv2.resize(short, (1280, 720), interpolation=cv2.INTER_AREA)
+    assert t._classify(sm, t._its(sm)) == "dice_shortage", "720p 骰子道具不足应可识别"
+    # 纪念展的道具不足（绿色「确认」、无前往商城/无骰子背景）仍判 museum_shortage
+    ms = _img("museum_shortage")
+    assert t._classify(ms, t._its(ms)) == "museum_shortage", "纪念展道具不足不能误判成骰子弹窗"
+
+    taps, logs = [], []
+    frames = {"hub": _img("hub"), "short": short, "main": _img("dice_checked")}
+    state = {"cur": "hub"}
+
+    class D:
+        def cap(self):
+            return frames[state["cur"]]
+
+        def tap(self, x, y, why="", *a, **k):
+            taps.append((round(float(x), 3), round(float(y), 3), why))
+            if why == "幸运骰子图标":
+                state["cur"] = "short"
+            elif "道具不足弹窗 X" in why:
+                state["cur"] = "main"
+
+        def sleep(self, s):
+            pass
+
+        def back(self):
+            raise AssertionError("骰子道具不足弹窗应点 X 关掉，不应按返回键")
+
+        def log(self, m):
+            logs.append(m)
+
+        def save_fail_shot(self, *a, **k):
+            pass
+
+    d = D()
+    t._back_hub = lambda dev, log, sec=12: True
+    assert t._sub_dice(d, d.log) is True, logs
+    whys = [w for _, _, w in taps]
+    assert "幸运骰子图标" in whys, taps
+    assert any("道具不足弹窗 X" in w for w in whys), taps
+    assert not any(w == "掷骰子" for w in whys), "骰子 0/1 时不能再去点掷骰子: %s" % taps
+    assert not any("勾选" in w for w in whys), "弹窗挡住画面时不能反复点复选框: %s" % taps
+    x_tap = [tp for tp in taps if "道具不足弹窗 X" in tp[2]][0]
+    assert 0.64 <= x_tap[0] <= 0.72 and 0.23 <= x_tap[1] <= 0.31, x_tap
+    s = " ".join(logs)
+    assert "以下道具不足" in s and "骰子已用完" in s, logs
+    assert state["cur"] == "main", "弹窗应被 X 关掉回到骰子页"
 
 
 def test_museum_green_reward_bubble_claim():
