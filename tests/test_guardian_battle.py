@@ -44,7 +44,7 @@ OWN = {
 }
 # 游戏本身在多个页面复用同一按钮文字，允许在含该按钮的其他夹具共现
 COMMON_BUTTONS = {"gb_enter_btn.png", "gb_team_setup.png", "gb_treasure_btn.png",
-                  "gb_start_btn.png", "gb_ticket_cancel.png"}
+                  "gb_start_btn.png", "gb_ticket_cancel.png", "gb_list_title.png"}
 EXPECTED_STATES = {
     "01_season.png": "season",
     "02_list.png": "list",
@@ -56,6 +56,8 @@ EXPECTED_STATES = {
     "08_result.png": "result",
     "09_rankup.png": "rankup",
     "10_ticket.png": "ticket",
+    "11_team_confirm.png": "team_confirm",
+    "12_list_locked.png": "list",
 }
 
 
@@ -129,7 +131,7 @@ def _restore(ctx):
 
 def test_tpl_crop_matrix():
     imgs = {f: _fixture(f) for f in sorted(os.listdir(FIX))}
-    assert len(imgs) == 10
+    assert len(imgs) == 12
     for name, own in OWN.items():
         p = os.path.join(RES, name)
         assert os.path.isfile(p), "缺模板：" + name
@@ -352,6 +354,87 @@ def test_wait_state_change_crosses_loading_frames():
     assert img is not None
 
 
+def test_team_confirm_dialog_tapped_once_and_battle_flow():
+    """2026-12-28 实机：队伍未满弹「队伍设置确认」，以前判 prep 反复点开始战斗 176 次。"""
+    ctx = _isolate()
+    try:
+        t = GB.GuardianBattleTask()
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = lambda dev, log: True
+        t._season = "2-22"
+        t._infinite = False
+        frames = ["03_prepare.png", "11_team_confirm.png", "05_ingredient.png",
+                  "06_beacon.png", "06_beacon.png", "07_chest.png", "07_chest.png",
+                  "07_chest.png", "10_ticket.png"]
+        d = _ScriptDev(frames)
+        assert t.run(d) is True
+        srcs = [s for _, s, _, _ in d.taps]
+        assert sum(s == "OCR:队伍设置确认开始" for s in srcs) == 1, srcs
+        assert sum("模板:开始战斗" in s for s in srcs) == 1, "弹窗处理后就该开战，不应重复点开始战斗"
+        i_cf = srcs.index("OCR:队伍设置确认开始")
+        i_ing = srcs.index("OCR:未装配配料确认")
+        assert i_cf < i_ing, srcs
+        assert t._account(d)["done_day"] == t._day()
+        assert "队伍未满提示弹窗" in " ".join(d.logs)
+        assert "第 2 场" not in " ".join(d.logs)
+    finally:
+        _restore(ctx)
+
+
+def test_list_all_locked_marks_day_done_no_polling():
+    """2026-12-28 实机 16448：清单 4 关全上锁（无绿色进入）→ 记为今日完成，不再 10 分钟轮询。"""
+    ctx = _isolate()
+    try:
+        t = GB.GuardianBattleTask()
+        d = _TimedDev(["12_list_locked.png"])
+        assert t.run(d) is True
+        assert t.completed_today is True
+        acc = t._account(d)
+        assert acc.get("done_day") == t._day(), "无已解锁关卡应写 done_day，第二天 0 点后再来"
+        assert d.taps == [], d.taps
+        assert "今天不再进" in " ".join(d.logs), d.logs
+        # 同日再次调用直接跳过，不碰设备
+        d2 = _TimedDev(["12_list_locked.png"])
+        assert t.run(d2) is True
+        assert d2.taps == [] and "今日已完成" in " ".join(d2.logs)
+    finally:
+        _restore(ctx)
+
+
+class _FlowDev(_TimedDev):
+    """tap 与 sleep 都推进帧：用来验证点开始后遇加载/战斗画面不会按返回键。"""
+
+    def tap(self, x, y, src="", **kw):
+        self.taps.append((src, x, y))
+        if self.i < len(self.frames) - 1:
+            self.i += 1
+
+
+def test_battle_unknown_waits_instead_of_back():
+    ctx = _isolate()
+    try:
+        t = GB.GuardianBattleTask()
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = lambda dev, log: True
+        t._season = "2-22"
+        t._infinite = False
+        frames = ["03_prepare.png", "03_prepare.png", "11_team_confirm.png",
+                  "11_team_confirm.png",
+                  np.zeros((1080, 1920, 3), dtype=np.uint8),
+                  np.zeros((1080, 1920, 3), dtype=np.uint8),
+                  np.zeros((1080, 1920, 3), dtype=np.uint8),
+                  "07_chest.png", "07_chest.png", "07_chest.png", "10_ticket.png"]
+        d = _FlowDev(frames)
+        assert t.run(d) is True
+        assert any(s == "OCR:队伍设置确认开始" for s, _, _ in d.taps), d.taps
+        assert not any(s == "back" for s, _, _ in d.taps), "战斗/加载黑屏期间不能按返回键"
+        assert "继续等待" in " ".join(d.logs), d.logs
+    finally:
+        _restore(ctx)
+
+
 if __name__ == "__main__":
     import traceback
     tests = [
@@ -366,6 +449,9 @@ if __name__ == "__main__":
         test_pick_and_enter_waits_for_prep_and_scrolls_card_column,
         test_pick_and_enter_skips_when_already_in_prep,
         test_wait_state_change_crosses_loading_frames,
+        test_team_confirm_dialog_tapped_once_and_battle_flow,
+        test_list_all_locked_marks_day_done_no_polling,
+        test_battle_unknown_waits_instead_of_back,
     ]
     ok = 0
     for fn in tests:
