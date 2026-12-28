@@ -58,6 +58,10 @@ EXPECTED_STATES = {
     "10_ticket.png": "ticket",
     "11_team_confirm.png": "team_confirm",
     "12_list_locked.png": "list",
+    "13_team_setup_warn.png": "team_setup",
+    "14_team_empty.png": "team_setup",
+    "15_fast_fill_dialog.png": "team_setup",
+    "16_team_filled.png": "team_setup",
 }
 
 
@@ -131,7 +135,7 @@ def _restore(ctx):
 
 def test_tpl_crop_matrix():
     imgs = {f: _fixture(f) for f in sorted(os.listdir(FIX))}
-    assert len(imgs) == 12
+    assert len(imgs) == 16
     for name, own in OWN.items():
         p = os.path.join(RES, name)
         assert os.path.isfile(p), "缺模板：" + name
@@ -511,6 +515,84 @@ def test_team_partial_count_not_marked_reconfigure_next_time():
         _restore(ctx)
 
 
+class _TeamDev:
+    """队伍设置页仿真设备：按 (当前画面, 点击来源) 切帧，验证「全部解除→空队提示→快速上阵→5/5」链路。"""
+
+    TRANS = {
+        ("prep", "模板:队伍设置"): "warn",
+        ("warn", "OCR:全部解除"): "warn",
+        ("warn", "OCR:空队提示确认"): "empty",
+        ("empty", "OCR:快速上阵"): "fastdlg",
+        ("fastdlg", "OCR:快速上阵确认"): "filled",
+    }
+    FRAMES = {
+        "prep": "03_prepare.png",
+        "warn": "13_team_setup_warn.png",
+        "empty": "14_team_empty.png",
+        "fastdlg": "15_fast_fill_dialog.png",
+        "filled": "16_team_filled.png",
+    }
+
+    def __init__(self, serial="127.0.0.1:16416"):
+        self.cur = "prep"
+        self.serial = serial
+        self.taps = []
+        self.logs = []
+
+    def cap(self):
+        return _fixture(self.FRAMES[self.cur])
+
+    def tap(self, x, y, src="", **kw):
+        self.taps.append((self.cur, src, x, y))
+        nxt = self.TRANS.get((self.cur, src))
+        if nxt:
+            self.cur = nxt
+
+    def back(self):
+        self.taps.append((self.cur, "back", 0, 0))
+        if self.cur != "prep":
+            self.cur = "prep"
+
+    def swipe(self, *a, **kw):
+        pass
+
+    def sleep(self, s):
+        pass
+
+    def log(self, m):
+        self.logs.append(m)
+
+    def save_fail_shot(self, *a, **kw):
+        pass
+
+
+def test_setup_team_all_clear_then_fast_fill_5_of_5():
+    """用户：怎么没配置队伍啊，就上一个怎么可能打得过。
+
+    实机 16417：全部解除清空队伍 → 会弹「至少必须派出1个饼干」挡点击 → 关掉 →
+    快速上阵 → 确认 → 游戏自动上满 5 只饼干 + 3 件宝物（战力 7,063,096）→ 返回准备页。
+    """
+    t = GB.GuardianBattleTask()
+    d = _TeamDev()
+    assert t._setup_team(d, d.log) is True
+    srcs = [s for _, s, _, _ in d.taps]
+    assert "OCR:全部解除" in srcs, srcs
+    assert "OCR:空队提示确认" in srcs, "必须先点掉「至少必须派出1个饼干」否则后面所有点击都被挡"
+    assert "OCR:快速上阵" in srcs and "OCR:快速上阵确认" in srcs, srcs
+    assert srcs.index("OCR:全部解除") < srcs.index("OCR:空队提示确认") < srcs.index("OCR:快速上阵")
+    assert d.cur == "prep", "配完要退回准备页，否则开始战斗点不到"
+    assert t._team_count == 5
+    s = " ".join(d.logs)
+    assert "上阵 5/5 只饼干，战力 7,063,096" in s, s
+    assert "本次队伍配置完成（5/5 只饼干" in s, s
+    # 读法校验：实机配满页 5 个「N级」标签 + 战力
+    filled = t._ocr(_fixture("16_team_filled.png"))
+    assert t._count_team_cookies(filled) == 5
+    assert t._read_team_power(filled) == 7063096
+    empty = t._ocr(_fixture("14_team_empty.png"))
+    assert t._count_team_cookies(empty) == 0, "空队伍不能数出饼干"
+
+
 if __name__ == "__main__":
     import traceback
     tests = [
@@ -531,6 +613,7 @@ if __name__ == "__main__":
         test_battle_unknown_waits_instead_of_back,
         test_in_fight_ignores_misclassified_season_page,
         test_team_partial_count_not_marked_reconfigure_next_time,
+        test_setup_team_all_clear_then_fast_fill_5_of_5,
     ]
     ok = 0
     for fn in tests:
