@@ -321,19 +321,35 @@ class _TimedDev:
 
 
 def test_pick_and_enter_waits_for_prep_and_scrolls_card_column():
-    """回归 2026-12-28 实机失败：点进入后加载 3~10 秒仍在清单页，不能二次滑准备页。"""
+    """当前画面全是锁才下滑；下滑一屏后看到已解锁「进入」→ 点击并等加载进准备页。"""
     t = GB.GuardianBattleTask()
     blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
-    frames = ["02_list.png"] * 6 + [blank] + ["03_prepare.png"] * 10
+    frames = ["12_list_locked.png", "02_list.png", blank] + ["03_prepare.png"] * 10
     d = _TimedDev(frames)
     img = d.cap()
     its = t._ocr(img)
     assert t._pick_and_enter(d, img, its, d.log) is True
     assert sum(1 for src, _, _ in d.taps if "守护之战进入" in src) == 1, d.taps
-    assert d.swipes and all(0.42 <= x1 <= 0.60 for x1, _, _, _ in d.swipes), d.swipes
-    assert t._infinite is False, "困难难度不应判成无限"
+    assert len(d.swipes) == 1 and all(0.42 <= x1 <= 0.60 for x1, _, _, _ in d.swipes), d.swipes
+    assert t._infinite is False, "简单难度不应判成无限"
     assert "已进入关卡准备页" in " ".join(d.logs)
-    assert "没找到" not in " ".join(d.logs)
+    assert "没找到" not in " ".join(d.logs) and "今天不再进" not in " ".join(d.logs)
+
+
+def test_pick_and_enter_prefers_visible_unlocked_and_scans_difficulty():
+    """用户：不要直接下滑找进入，优先看上方难度解锁没有再下滑；根据难度一个个看。"""
+    t = GB.GuardianBattleTask()
+    blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    d = _TimedDev(["02_list.png", blank, blank, "03_prepare.png", "03_prepare.png"])
+    img = d.cap()
+    its = t._ocr(img)
+    assert t._pick_and_enter(d, img, its, d.log) is True
+    assert d.swipes == [], "当前画面已有可进入的难度，不应下滑"
+    assert len(d.taps) == 1 and "守护之战进入" in d.taps[0][0], d.taps
+    _, _, ty = d.taps[0]
+    assert 0.20 <= ty <= 0.34, "应点当前可见的简单难度「进入」(0.88,0.28)，不是滑到底后的位置: %s" % ty
+    s = " ".join(d.logs)
+    assert "难度逐个看" in s and "简单:可进入" in s and "普通:未解锁" in s, s
 
 
 def test_pick_and_enter_skips_when_already_in_prep():
@@ -435,6 +451,66 @@ def test_battle_unknown_waits_instead_of_back():
         _restore(ctx)
 
 
+def test_in_fight_ignores_misclassified_season_page():
+    """实机：战斗 3 分钟中途 OCR 把战斗画面误判成赛季页 → 点屏幕中央+返回键打断战斗。"""
+    ctx = _isolate()
+    try:
+        t = GB.GuardianBattleTask()
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = lambda dev, log: True
+        t._season = "2-22"
+        t._infinite = False
+        blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        frames = ["03_prepare.png", "11_team_confirm.png", "11_team_confirm.png",
+                  "11_team_confirm.png", blank, blank, "01_season.png",
+                  "07_chest.png", "07_chest.png", "07_chest.png", "07_chest.png",
+                  "10_ticket.png"]
+        d = _FlowDev(frames)
+        assert t.run(d) is True
+        assert not any("守护之战卡片" in s for s, _, _ in d.taps), "战斗中不能把画面当赛季页去点卡片"
+        assert not any(s == "back" for s, _, _ in d.taps), "战斗中不能按返回键"
+        assert any("开启箱子" in s for s, _, _ in d.taps), d.taps
+        assert "继续等待" in " ".join(d.logs), d.logs
+    finally:
+        _restore(ctx)
+
+
+def test_team_partial_count_not_marked_reconfigure_next_time():
+    """队伍只配到 3/5 只饼干（07:52 实机）→ 不写 team_season，下次进来重新全部解除重配。"""
+    ctx = _isolate()
+    try:
+        t = GB.GuardianBattleTask()
+
+        def _partial(dev, log):
+            t._team_count = 3
+            return True
+
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = _partial
+        t._season = "2-22"
+        d = _ScriptDev(["02_list.png", "03_prepare.png", "10_ticket.png"])
+        assert t.run(d) is True
+        acc = t._account(d)
+        assert "team_season" not in acc, "只配 3/5 不能算本赛季已配置"
+        assert "下次进来重新全部解除再配" in " ".join(d.logs), d.logs
+        # 同样桩但 5/5 → 记赛季已配置
+        t2 = GB.GuardianBattleTask()
+        t2._pick_and_enter = _stub_enter
+        t2._upgrade_treasures = lambda dev, log: True
+        t2._setup_team = lambda dev, log: True
+        t2._season = "2-22"
+        # 换一个账号 serial，避免沿用上一段已写 done_day 的状态
+        d2 = _ScriptDev(["02_list.png", "03_prepare.png", "10_ticket.png"],
+                        serial="127.0.0.1:16448")
+        assert t2.run(d2) is True
+        assert t2._account(d2).get("team_season") == "2-22"
+        assert t2._account(d2).get("team_count") == 5
+    finally:
+        _restore(ctx)
+
+
 if __name__ == "__main__":
     import traceback
     tests = [
@@ -447,11 +523,14 @@ if __name__ == "__main__":
         test_team_fail_cancels_battle,
         test_no_treasure_selection_skips_red_dot_logic,
         test_pick_and_enter_waits_for_prep_and_scrolls_card_column,
+        test_pick_and_enter_prefers_visible_unlocked_and_scans_difficulty,
         test_pick_and_enter_skips_when_already_in_prep,
         test_wait_state_change_crosses_loading_frames,
         test_team_confirm_dialog_tapped_once_and_battle_flow,
         test_list_all_locked_marks_day_done_no_polling,
         test_battle_unknown_waits_instead_of_back,
+        test_in_fight_ignores_misclassified_season_page,
+        test_team_partial_count_not_marked_reconfigure_next_time,
     ]
     ok = 0
     for fn in tests:

@@ -25,6 +25,8 @@ from .yanshi import YanshiTask
 
 # 五饼干固定阵容（每个账号每个赛季只配置一次）
 COOKIES = ["千年古树", "魔女饼干", "永恒砂糖", "火精灵饼干", "纯香草饼干"]
+# 游戏内搜寻关键词（星星塔同源：搜「火精灵」才出火精灵饼干，搜全名没结果）
+COOKIE_SEARCH = {"火精灵饼干": "火精灵"}
 TREASURES = ["蕴含红色魔力的哨子", "老旅人的致胜秘籍", "做梦熊熊果冻的闪烁果冻钟表"]
 
 # 法宝属性（与 features.py::GROUPS["guardian_treasure"] 一一对应，最高 +30）
@@ -170,11 +172,15 @@ class GuardianBattleTask(YanshiTask):
         # 2026-12-28 实机：点开始后弹出「队伍设置确认」（队伍未满提示），
         # 之前判成 prep 导致反复点开始战斗 176 次。
         self._in_battle = False
+        self._in_fight = False
+        self._battle_unknown = 0
         self._battle_start = 0.0
         self._battle_last_log = -10.0
         self._prep_stall = 0
         self._no_level = False
         self._grace_until = 0.0
+        self._team_count = len(COOKIES)   # 本次配好几只饼干；_setup_team 开头清零
+        self._team_tried = False
 
     # ---------------- 状态持久化（按账号，0 点换日） ----------------
     def _load_state(self):
@@ -218,9 +224,15 @@ class GuardianBattleTask(YanshiTask):
         return bool(self._has(its, ["战斗清单"], [0.55, 0.08, 0.82, 0.22])
                     and self._has(its, ["守护之战第"]))
 
-    def _on_season_page(self, its):
-        return bool(self._has(its, ["公会讨伐战", "守护之战", "实证战场"],
-                              [0.0, 0.12, 1.0, 0.86]))
+    def _on_season_page(self, img, its):
+        # 必须赛季页卡片模板命中，或同时读出两个赛季卡片标题；
+        # 只凭单个「守护之战」字样会在战斗画面 OCR 噪声时误判成赛季页。
+        if self._tpl(img, "season_card", 0.85)["score"] >= 0.85:
+            return True
+        box = [0.0, 0.12, 1.0, 0.86]
+        hits = sum(1 for w in ("公会讨伐战", "守护之战", "实证战场")
+                   if self._has(its, [w], box))
+        return hits >= 2
 
     def _on_team_confirm(self, its):
         """队伍未满提示弹窗：标题「队伍设置确认」+ 正文「确定要开始吗？」。"""
@@ -278,7 +290,7 @@ class GuardianBattleTask(YanshiTask):
             return "list"
         if self._on_prep(img, its):
             return "prep"
-        if self._on_season_page(its):
+        if self._on_season_page(img, its):
             return "season"
         if self._on_adv(its):
             return "adv"
@@ -353,20 +365,10 @@ class GuardianBattleTask(YanshiTask):
         except Exception:
             return False
 
-    def _scroll_list_bottom(self, dev, log):
-        """在卡片文字列（x≈0.50，避开右侧「进入」按钮）上滑，滑到画面不再变化为止。"""
-        prev = dev.cap()
-        for i in range(6):
-            dev.swipe(0.50, 0.80, 0.50, 0.24, 420)
-            dev.sleep(0.6)
-            cur = dev.cap()
-            if cur is None:
-                break
-            if prev is not None and self._same_frame(prev, cur):
-                log("守护之战：列表已滑到底（第 %d 次后画面不再变化）" % (i + 1))
-                return
-            prev = cur
-        log("守护之战：列表已滑 6 次到最下面")
+    def _swipe_list(self, dev):
+        """在卡片文字列（x≈0.50，避开右侧「进入」按钮）上滑一屏。"""
+        dev.swipe(0.50, 0.80, 0.50, 0.30, 420)
+        dev.sleep(0.7)
 
     def _find_green_enter(self, img, its):
         """返回 (最下面的绿色进入按钮, 去重后的全部进入按钮)。"""
@@ -387,7 +389,22 @@ class GuardianBattleTask(YanshiTask):
                 uniq.append(h)
         greens = [h for h in uniq if _green_at(img, h["cx"], h["cy"], 0.020)]
         greens.sort(key=lambda h: h["cy"], reverse=True)
-        return (greens[0] if greens else None), uniq
+        return (greens[0] if greens else None), uniq, greens
+
+    @staticmethod
+    def _difficulty_status(its, greens):
+        """按难度从低到高逐个看：返回 [(难度, 是否已解锁)]。
+
+        「已解锁」= 该难度行右侧有绿色「进入」按钮（行的难度标签 y 与按钮 y 大致同高）。
+        """
+        out = []
+        for w in ("简单", "普通", "困难", "专家", "大师", "无限"):
+            for it in its or []:
+                if w in YanshiTask._norm(it["text"]) and 0.30 < it["cx"] < 0.66:
+                    unlocked = any(abs(g["cy"] - it["cy"]) < 0.10 for g in greens)
+                    out.append((w, unlocked))
+                    break
+        return out
 
     @staticmethod
     def _difficulty_of(img, btn):
@@ -403,52 +420,79 @@ class GuardianBattleTask(YanshiTask):
         return ""
 
     def _pick_and_enter(self, dev, img, its, log):
-        """滑到底找已解锁最高的绿色「进入」，点击后等到关卡切换完成。"""
+        """先看当前画面（上方难度）有没有已解锁的绿色「进入」，没有再一屏屏下滑。"""
         self._no_level = False
         if self._classify(img, its) != "list":
             log("守护之战：已不在战斗清单（已进关）→ 跳过选关")
             return True
 
-        log("守护之战：战斗清单 → 右侧下滑到底找最高已解锁关卡")
-        self._scroll_list_bottom(dev, log)
+        log("守护之战：战斗清单 → 先看当前画面有没有已解锁的绿色「进入」，没有再下滑")
+        cur, cur_its = img, its
+        best, all_hits = None, []
+        prev = cur
+        swiped = 0
+        for i in range(7):
+            best, all_hits, greens = self._find_green_enter(cur, cur_its)
+            stat = self._difficulty_status(cur_its, greens)
+            if stat:
+                log("守护之战：难度逐个看（第 %d 屏）→ %s"
+                    % (i + 1, "，".join("%s:%s" % (d, "可进入" if ok else "未解锁")
+                                        for d, ok in stat)))
+            if best is not None:
+                if swiped:
+                    log("守护之战：下滑 %d 次后找到已解锁的绿色「进入」" % swiped)
+                break
+            if i == 6:
+                break
+            self._swipe_list(dev)
+            nxt = dev.cap()
+            if nxt is None:
+                return False
+            if self._same_frame(prev, nxt):
+                log("守护之战：列表已滑到底（第 %d 次后画面不再变化），仍没有绿色「进入」" % (i + 1))
+                cur = nxt
+                cur_its = self._ocr(cur)
+                break
+            # 画面变了：确认还是清单页（切到准备/补票页就直接算成功）
+            nxt_its = self._ocr(nxt)
+            st = self._classify(nxt, nxt_its)
+            if st != "list":
+                if st == "unknown":
+                    st, nxt, nxt_its = self._wait_state_change(dev, "list", timeout=15.0)
+                if st in ("prep", "ticket"):
+                    log("守护之战：列表已切到%s页 → 无需继续选关"
+                        % ("准备" if st == "prep" else "补票"))
+                    return True
+                if st != "list":
+                    return True
+                nxt = dev.cap() or nxt
+                nxt_its = self._ocr(nxt)
+                if self._classify(nxt, nxt_its) != "list":
+                    return True
+            prev = nxt
+            cur, cur_its = nxt, nxt_its
+            swiped += 1
 
-        cur = dev.cap()
-        if cur is None:
-            return False
-        cur_its = self._ocr(cur)
-        st0 = self._classify(cur, cur_its)
-        if st0 != "list":
-            if st0 in ("unknown",):
-                st0, cur, cur_its = self._wait_state_change(dev, "list", timeout=15.0)
-            if st0 == "prep":
-                log("守护之战：列表已切入准备页 → 无需继续选关")
-                return True
-            if st0 != "list":
-                return True
-            cur = dev.cap() or cur
-            cur_its = self._ocr(cur)
-
-        for attempt in range(2):
-            best, all_hits = self._find_green_enter(cur, cur_its)
-            if best is None:
-                # 2026-12-28：账号所有关卡都带锁（无绿色进入）→ 今天不再来；
-                # 先等 1.2 秒复核一次，排除滑屏/动画未稳造成的假阴性。
-                dev.sleep(1.2)
-                again = dev.cap()
-                if again is not None:
-                    again_its = self._ocr(again)
-                    st_again = self._classify(again, again_its)
-                    if st_again in ("prep", "ticket"):
-                        log("守护之战：复核时已切到%s页" % ("准备" if st_again == "prep" else "补票"))
-                        return True
-                    if st_again == "list":
-                        best, all_hits = self._find_green_enter(again, again_its)
-                        if best is not None:
-                            cur = again
+        if best is None:
+            # 复核一次，排除滑屏/动画未稳造成的假阴性
+            dev.sleep(1.2)
+            again = dev.cap()
+            if again is not None:
+                again_its = self._ocr(again)
+                st_again = self._classify(again, again_its)
+                if st_again in ("prep", "ticket"):
+                    log("守护之战：复核时已切到%s页" % ("准备" if st_again == "prep" else "补票"))
+                    return True
+                if st_again == "list":
+                    best, all_hits, _g = self._find_green_enter(again, again_its)
+                    if best is not None:
+                        cur, cur_its = again, again_its
             if best is None:
                 self._no_level = True
                 log("守护之战：今日没有已解锁的「进入」按钮（全部上锁或票=0）→ 今天不再进")
                 return False
+
+        for attempt in range(2):
             level = self._difficulty_of(cur, best)
             self._infinite = (level == "无限")
             self._chest_opened = 0
@@ -463,13 +507,21 @@ class GuardianBattleTask(YanshiTask):
                     log("守护之战：进入时弹出入场券补充弹窗")
                 return True
             if st == "list" and attempt == 0:
-                # 点击可能被加载/动画吃掉：重新滑到底再点一次
+                # 点击可能被加载/动画吃掉：在当前画面重新定位再点一次
                 log("守护之战：点击进入后仍在战斗清单 → 重新定位再点一次")
-                self._scroll_list_bottom(dev, log)
                 cur = dev.cap()
                 if cur is None:
                     return False
                 cur_its = self._ocr(cur)
+                best, all_hits, _g = self._find_green_enter(cur, cur_its)
+                if best is None:
+                    rev = dev.cap()
+                    if rev is not None:
+                        rits = self._ocr(rev)
+                        if self._classify(rev, rits) != "list":
+                            return True
+                    self._no_level = True
+                    return False
                 continue
             if st == "unknown":
                 log("守护之战：点击进入后仍在加载（无画面变化）→ 交回主循环等待")
@@ -567,7 +619,12 @@ class GuardianBattleTask(YanshiTask):
 
     # ---------------- 队伍配置（每账号每赛季一次） ----------------
     def _setup_team(self, dev, log):
-        """复用星星塔的装备宝物查找与中文输入法，按守护之战自己的安全闸点击。"""
+        """复用星星塔的装备宝物查找与中文输入法，按守护之战自己的安全闸点击。
+
+        流程：队伍设置 → 等「全部解除」→ 全部解除 → 三宝物 → 逐个搜索五只饼干。
+        self._team_count 记录实际配进队伍的饼干数（5 只全到才记赛季已配置）。
+        """
+        self._team_count = 0
         img = dev.cap()
         if img is None:
             return False
@@ -642,27 +699,34 @@ class GuardianBattleTask(YanshiTask):
             dev.tap(SEARCH_BTN[0], SEARCH_BTN[1], "图色:搜寻")
             dev.sleep(1.0)
         for cname in COOKIES:
+            q = COOKIE_SEARCH.get(cname, cname)   # 火精灵饼干 → 游戏内搜「火精灵」才出结果
             dev.tap(SEARCH_CLEAR_X[0], SEARCH_CLEAR_X[1], "图色:清空搜索框")
             dev.sleep(0.4)
             dev.tap(SEARCH_INPUT[0], SEARCH_INPUT[1], "图色:搜索输入框")
             dev.sleep(0.5)
-            st._adb_input_text(dev, cname)
+            st._adb_input_text(dev, q)
             dev.sleep(0.5)
             try:
                 dev.adb.shell("input keyevent 66")
             except Exception:
                 pass
-            dev.sleep(1.2)
+            dev.sleep(1.4)
             res = dev.cap()
             if res is None:
                 continue
-            card_its = self._ocr(res, [0.20, 0.78, 0.34, 1.0])
-            if not any("级" in it["text"] for it in card_its):
+            its = self._ocr(res)
+            if not st._on_cookie_search(its):
+                log("守护之战：搜索「%s」后不在搜寻态 → 停止配饼干" % q)
+                break
+            card_its = ocr.read_text(res, [0.20, 0.78, 0.34, 1.0], scale=1.5)
+            if not any(("等级" in it["text"] or "级" in it["text"]) for it in card_its):
                 log("守护之战：饼干「%s」没有搜索结果 → 跳过" % cname)
                 continue
             dev.tap(SEARCH_RESULT[0], SEARCH_RESULT[1], "图色:搜寻结果卡")
             dev.sleep(0.9)
-            log("守护之战：饼干 %s → 配置进队伍" % cname)
+            self._team_count += 1
+            log("守护之战：饼干 %s → 配置进队伍（%d/%d）"
+                % (cname, self._team_count, len(COOKIES)))
         dev.back()
         dev.sleep(0.8)
         if orig_ime and "adbkeyboard" not in orig_ime:
@@ -670,7 +734,7 @@ class GuardianBattleTask(YanshiTask):
                 dev.adb.shell("ime set %s" % orig_ime)
             except Exception:
                 pass
-        log("守护之战：本赛季队伍配置完成")
+        log("守护之战：本赛季队伍配置完成（%d/%d 只饼干）" % (self._team_count, len(COOKIES)))
         return True
 
     # ---------------- 主流程 ----------------
@@ -689,11 +753,14 @@ class GuardianBattleTask(YanshiTask):
         self._season = str(acc.get("season") or "")
         self._unknown_streak = 0
         self._in_battle = False
+        self._in_fight = False
+        self._battle_unknown = 0
         self._battle_start = 0.0
         self._battle_last_log = -10.0
         self._prep_stall = 0
         self._no_level = False
         self._grace_until = 0.0
+        self._team_tried = False
         self._battle_rounds = 0
 
         def _finish(ok=True):
@@ -709,13 +776,37 @@ class GuardianBattleTask(YanshiTask):
                 return False
             its = self._ocr(img)
             st = self._classify(img, its)
+            # 2026-12-28 实机：战斗打了 3 分钟以上，中途 OCR 把战斗画面误判成赛季页，
+            # 结果点屏幕中央 + 按返回键把战斗打断。已确认进入战斗后只认结算类状态。
+            if self._in_fight:
+                elapsed = time.time() - self._battle_start
+                if st in ("chest", "result", "item", "rankup", "ticket"):
+                    self._in_fight = False
+                    self._in_battle = False
+                elif elapsed > 300.0:
+                    log("守护之战：战斗等待 %.0f 秒仍无结算 → 返回键" % elapsed)
+                    self._in_fight = False
+                    self._in_battle = False
+                    dev.back()
+                    dev.sleep(1.0)
+                    continue
+                else:
+                    if elapsed - self._battle_last_log >= 10.0:
+                        log("守护之战：战斗中/结算加载中（%.0f 秒）→ 继续等待" % elapsed)
+                        self._battle_last_log = elapsed
+                    dev.sleep(2.0)
+                    continue
             if st == "unknown":
                 # 战斗/结算动画期间认不出画面很正常：耐心等，不能按返回键
                 if self._in_battle:
+                    self._battle_unknown += 1
+                    if self._battle_unknown >= 2:
+                        self._in_fight = True
                     elapsed = time.time() - self._battle_start
-                    if elapsed > 150.0:
+                    if elapsed > 300.0:
                         log("守护之战：战斗等待 %.0f 秒仍无结算 → 返回键" % elapsed)
                         self._in_battle = False
+                        self._in_fight = False
                         dev.back()
                         dev.sleep(1.0)
                     else:
@@ -745,6 +836,7 @@ class GuardianBattleTask(YanshiTask):
             if st in ("main", "adv", "season", "list", "prep", "chest", "result",
                       "item", "rankup", "ticket"):
                 self._in_battle = False
+                self._battle_unknown = 0
 
             if st == "main":
                 if not self._tap_adv(dev, img, its, log):
@@ -778,14 +870,28 @@ class GuardianBattleTask(YanshiTask):
                     acc["treasure_day"] = today
                     self._save_state()
                     continue
-                # 每账号每赛季配置一次队伍
-                if (self._season and acc.get("team_season") != self._season
+                # 每账号每赛季配置一次队伍：必须 全部解除 → 3 宝物 → 5 只饼干全部到位才记完成；
+                # 只配到部分（例如搜索漏了）不写 team_season，下次进来重新全部解除再配。
+                team_ready = (acc.get("team_season") == self._season
+                              and int(acc.get("team_count") or 0) >= len(COOKIES))
+                if (self._season and not team_ready and not self._team_tried
                         and FEAT.on("guardian_battle", "team")):
+                    self._team_tried = True
                     if not self._setup_team(dev, log):
                         log("守护之战：配置失败 → 取消开战")
                         return False
-                    acc["team_season"] = self._season
-                    self._save_state()
+                    if self._team_count >= len(COOKIES):
+                        acc["team_season"] = self._season
+                        acc["team_count"] = self._team_count
+                        self._save_state()
+                        log("守护之战：阵容已全部解除并重配完成（%d/%d）→ 本次记为本赛季已配置"
+                            % (self._team_count, len(COOKIES)))
+                    else:
+                        acc.pop("team_season", None)
+                        acc.pop("team_count", None)
+                        self._save_state()
+                        log("守护之战：阵容只配好 %d/%d 只饼干 → 本次先这样开打，下次进来重新全部解除再配"
+                            % (self._team_count, len(COOKIES)))
                     continue
                 if not FEAT.on("guardian_battle", "fight"):
                     log("守护之战：战斗清票未勾选 → 结束")
@@ -799,6 +905,8 @@ class GuardianBattleTask(YanshiTask):
                         "模板:开始战斗")
                 self._battle_rounds += 1
                 self._in_battle = True
+                self._in_fight = False
+                self._battle_unknown = 0
                 self._battle_start = time.time()
                 self._battle_last_log = -10.0
                 log("守护之战：第 %d 场开始战斗（挂机等待结算）" % self._battle_rounds)
@@ -823,11 +931,14 @@ class GuardianBattleTask(YanshiTask):
                 else:
                     dev.tap(0.597, 0.703, "图色:队伍设置确认开始")
                 self._in_battle = True
+                self._in_fight = False
+                self._battle_unknown = 0
                 self._battle_start = time.time()
                 self._battle_last_log = -10.0
                 log("守护之战：队伍未满提示弹窗 → 点开始继续")
                 dev.sleep(0.8)
             elif st == "ing_dlg":
+                self._battle_unknown = 0
                 p = self._tpl(img, "ing_dlg", 0.85)
                 btns = [it for it in ocr.read_text(img, [0.28, 0.65, 0.72, 0.85])
                         if "确认" in it["text"]] if p["score"] >= 0.85 else []
@@ -836,10 +947,13 @@ class GuardianBattleTask(YanshiTask):
                 else:
                     dev.tap(0.585, 0.755, "图色:未装配配料确认")
                 self._in_battle = True
+                self._in_fight = False
                 self._battle_start = time.time()
                 self._battle_last_log = -10.0
                 log("守护之战：未装配配料弹窗 → 点确认")
+                dev.sleep(1.0)
             elif st == "beacon_dlg":
+                self._battle_unknown = 0
                 # 勾选「不再显示该讯息」，再点「开始战斗」
                 cb = self._tpl(img, "beacon_noshow", 0.80)
                 if cb["score"] >= 0.80:
@@ -852,9 +966,11 @@ class GuardianBattleTask(YanshiTask):
                 else:
                     dev.tap(0.595, 0.700, "图色:勇气烽火开始战斗")
                 self._in_battle = True
+                self._in_fight = False
                 self._battle_start = time.time()
                 self._battle_last_log = -10.0
                 log("守护之战：勇气烽火弹窗 → 不再显示并开始战斗")
+                dev.sleep(2.0)
             elif st == "chest":
                 if not FEAT.on("guardian_battle", "chest"):
                     log("守护之战：开启文物箱未勾选 → 返回")
