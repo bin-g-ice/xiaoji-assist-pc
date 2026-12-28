@@ -622,3 +622,14 @@ v1.5.62 实机运行后 30 分钟内发现并修复两处回归/漏移植：
 - **实机**（16448，20:38，停掉旧主程序后用调试脚本）：`BEFORE unknown` → `_ensure_hub` 进周年庆 → `_sub_dice`：「点击 幸运骰子图标」→「点「掷骰子」」1 次 →「幸运骰子 弹「以下道具不足」（骰子 0/1）→ 骰子已用完，关弹窗收工」→「点击 道具不足弹窗 X @(0.683,0.272)」→「本轮共投掷 0 次 → 回大界面」→ `sub_dice RESULT True`，`AFTER state = hub`（截图确认回到 3周年纪念庆典大界面）。
 - **夹具/回归**：新增 `tests/fixtures_anniv/dice_shortage.png`（用户 MuMu 20261228-203006 截图）；`test_classify_all_16_real_screens` 加 `dice_shortage→dice_shortage`（`museum_shortage→museum_shortage` 不误判）；新增 `test_dice_shortage_popup_recognized_and_closed`（1080p/720p 识别、点 X 关弹窗、不点掷骰子/不点复选框/不按返回键、日志含「以下道具不足」「骰子已用完」）；`test_anniversary.py` 9→10 用例全过。
 - **回归/发版**：全套 32 个测试脚本 rc=0（`test_anniversary.py` 10/10）；打包 `build1578` → GitHub Release v1.5.78（id 500866905，全量 169.4MB / delta 0.61MB / bsdiff 1.35MB，增量约 1.96MB）；CDN git fetch 失败（exit 128）→ `cdn_api_push.py --tag v1.5.78` 4 文件 + tag 均 201；桌面安装器更新；本地 `D:/小鸡辅助` 覆盖（旧 exe 备份 `_开发归档/backup_v1.5.77_exe`，保留 `_internal/adb`）；`tidy_dev.py`；`git commit`。
+
+### 55. 隐身窗口只隐藏本程序添加的实例：修掉误隐藏用户实例「饼干人 3」（2026-12-28 21:10，v1.5.79）
+- **用户**：「怎么隐藏把我饼干人3也给隐藏了，不是说只隐藏小鸡辅助添加的实例吗」→「把我饼干3弄回来啊，我怎么操作」。
+- **现场**：用户自己的 MuMu 实例 idx5「饼干人 3」（adb `127.0.0.1:16544`，pid 26484）主窗口 hwnd 6359184 被 `ShowWindow(SW_HIDE)` 隐藏（`IsWindowVisible=0`，但进程与游戏都在跑）。
+- **根因**：① `mumusdk._window_by_name` 精确匹配不到后有 `if name in title: return hwnd` 子串兜底——实例「饼干人」窗口被隐藏后主窗标题变空/`MuMuNxDevice`，`window_for_serial("127.0.0.1:16448")` 走 `_window_for_index` → `_window_by_name("饼干人")` 子串命中「饼干人 3」的 hwnd 6359184；② `main_window._ghost_scope_hwnds` 反查 `window_for_serial` 后未校验标题，把 6359184 收进隐身范围 → `_hide` 连用户实例一起隐藏。
+- **修复**：
+  - `app/core/mumusdk.py::_window_by_name`：只认「完全相等」或「前缀 + 分隔符（空格/括号）+ 后续不是数字」；「饼干人2」「饼干人-3」「饼干人 3」都不再算「饼干人」。
+  - `app/ui/main_window.py::_ghost_scope_hwnds`：反查得到的 hwnd 必须窗口标题（去空白）与实例名（去空白）完全相等才收；按标题直接命中的本身是严格相等。
+  - `tests/test_ghost_scope.py`：`test_scope_hwnds` 改断言（改名卡片反查不收、「饼干人」vs「饼干人 3」不收、「饼干人 3」名字一致才收、999 不收），新增 `test_window_by_name_no_prefix_cross_match`；8 用例 ALL PASS。
+- **恢复现场**：停掉旧主程序（PID 20972）后对 hwnd 6359184 做 `ShowWindow(SW_RESTORE)` + `SW_SHOW`，窗口恢复可见（1055×633，画面「裂缝守护者 挑战结果」）；`mumusdk.show_window("127.0.0.1:16544")` 对已隐藏的旧窗口单独调用不生效，需直接对 hwnd ShowWindow（或 MuMu 管理器里重新显示/重启该实例）。
+- **回归/发版**：全套 32 个测试脚本 rc=0（`test_ghost_scope.py` ALL PASS）；打包 `build1579` → GitHub Release v1.5.79（id 500889355，全量 169.4MB / delta 0.61MB（3 文件）/ bsdiff 1.47MB，增量约 2.08MB）；CDN git fetch 失败（exit 128）→ `cdn_api_push.py --tag v1.5.79` 4 文件 + tag 均 201；桌面安装器更新；本地 `D:/小鸡辅助` 覆盖（旧 exe 备份 `_开发归档/backup_v1.5.78_exe`，保留 `_internal/adb`）；`tidy_dev.py`；`git commit`。

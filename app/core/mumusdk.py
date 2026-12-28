@@ -390,7 +390,13 @@ def _detached_kwargs():
 
 
 def _window_by_name(name, refresh=False):
-    """按实例名找窗口（MuMu 的实例窗口标题就是实例名，如「小鸡-3」）。"""
+    """按实例名找窗口（MuMu 的实例窗口标题就是实例名，如「小鸡-3」）。
+
+    ★ 2026-12-28：精确匹配不到时不能随便「子串包含」——实例名「饼干人」是用户
+      自己实例「饼干人 3」的前缀，旧子串兜底把「饼干人 3」窗口当成「饼干人」→
+      隐身时把用户自己的实例隐藏了。带后缀的标题只认「空格/(/（」开头的附加说明，
+      后面紧跟数字或 -/_ 的一律视为别的实例。
+    """
     name = str(name or "").strip()
     if not name:
         return 0
@@ -402,8 +408,17 @@ def _window_by_name(name, refresh=False):
         if title.strip() == name:
             return hwnd
     for hwnd, title, _pid in rows:
-        if name in title:
+        t = title.strip()
+        if not t.startswith(name):
+            continue
+        tail = t[len(name):]
+        if not tail:
             return hwnd
+        if tail[0] not in " (（[【":
+            continue          # 「饼干人2」「饼干人-3」「饼干人_3」都是别的实例
+        if tail.lstrip()[:1].isdigit():
+            continue          # 「饼干人 3」= 别的实例（空格+数字）
+        return hwnd
     return 0
 
 

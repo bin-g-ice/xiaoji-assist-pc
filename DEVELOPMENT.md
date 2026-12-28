@@ -171,6 +171,7 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 显示前先 `SW_RESTORE` 再 `SW_SHOWNOACTIVATE`，并 `SetWindowPos(HWND_TOP)` + `BringWindowToTop` 置顶（不抢键盘焦点），否则窗口仍压在管理器/面板下面看起来「切不出来」。
 - 预览截图失败先查 `adb.online()`：在线显示「ADB 已连接，画面截取失败，正在重试」；离线时限频补 `adb connect`（10 秒一次）。
 - 没选中账号点「显示」自动挑在线实例，不把开关弹回「隐身窗口 · 开」。
+- `_ghost_scope_hwnds` 只收「本程序配置的实例、且窗口标题去空白后与实例名严格相等」的窗口；`mumusdk._window_by_name` 不做 `name in title` 子串兜底（「饼干人 3」「饼干人2」≠「饼干人」），否则会误隐藏用户自建实例（v1.5.79）。
 
 ### 4.3 定时重启（`mumusdk.py` / `runner.py`）
 
@@ -343,3 +344,4 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 52 节：守护之战第七轮——大师/无限难度一队覆没后弹「选择下一组战斗队伍」→ 点下一队绿色「战斗」接力继续（next_team 状态，夹具 17_next_team）；战斗等待上限 300→700 秒（v1.5.76 同版）
 - 53 节：守护之战第八轮——用户否决「快速上阵」，队伍配置改回**指定阵容手动配**：全部解除 → 关空队提示 → 宝物槽1 开弹窗一次装 3 件指定宝物 → 搜寻逐只输入 5 只指定饼干并点结果卡 → 退出回准备页；实机 16417 两次 5/5、战力 6,604,425；新增夹具 18_cookie_search / 19_treasure_pick（v1.5.77）
 - 54 节：周年庆典幸运骰子——骰子 0/1 弹「以下道具不足 / 前往商城 / 右上 X」模态弹窗（背景骰子标题与「掷骰子」仍可读，旧逻辑误判 dice_main 死循环点掷骰子）；新增 `dice_shortage` 分类（先于 dice_main，带前往商城或骰子背景；纪念展仍 museum_shortage）、`_close_shortage` 点 X 关弹窗、点掷骰子画面两次不变兜底关弹窗；夹具 dice_shortage.png（用户 MuMu 截图），test_anniversary 10/10（v1.5.78）
+- 55 节：隐身窗口误隐藏用户实例「饼干人 3」——`mumusdk._window_by_name` 去掉子串兜底（只认完全相等或前缀+分隔符且后续非数字）、`_ghost_scope_hwnds` 反查 hwnd 必须标题与实例名去空白后严格相等；用户实例 hwnd 6359184 已 ShowWindow 恢复可见；test_ghost_scope 8/8（v1.5.79）

@@ -4031,10 +4031,13 @@ class MainWindow(QMainWindow):
         if not rows:
             return set()
         by_title = {}
+        titles = {}
         all_hwnds = set()
         for hwnd, title, _pid in rows:
             all_hwnds.add(hwnd)
-            by_title.setdefault(str(title or "").strip(), hwnd)
+            t = str(title or "").strip()
+            titles[hwnd] = t
+            by_title.setdefault(t, hwnd)
         now = time.time()
         out = set()
         mgr = self.cfg.get("mumu_manager") or None
@@ -4069,13 +4072,23 @@ class MainWindow(QMainWindow):
                     self._ghost_online[serial] = (now, connected)
             if not connected:
                 continue
-            # 窗口标题就是 MuMu 实例名（如「小鸡-3」）；找不到再按 serial 反查
-            hwnd = by_title.get(str(inst.get("name") or "").strip(), 0)
+            # 窗口标题就是 MuMu 实例名（如「小鸡-3」）；找不到再按 serial 反查。
+            # ★ 2026-12-28 用户：把用户自己的「饼干人 3」也隐藏了。
+            #   根因：实例「饼干人」被隐藏后主窗无标题，反查走到子串兜底，
+            #   把「饼干人 3」的窗口当成「饼干人」收进隐身范围。
+            #   反查结果必须再校验「窗口标题 == 实例名（去空格）」才收。
+            name = str(inst.get("name") or "").strip()
+            hwnd = by_title.get(name, 0)
             if not hwnd:
                 try:
                     hwnd = mumusdk.window_for_serial(inst_serial, mgr)
                 except Exception:
                     hwnd = 0
+                if hwnd:
+                    t = re.sub(r"\s+", "", titles.get(hwnd, ""))
+                    want = re.sub(r"\s+", "", name)
+                    if not (t and want and t == want):
+                        hwnd = 0
             if hwnd and hwnd in all_hwnds:
                 out.add(hwnd)
         return out

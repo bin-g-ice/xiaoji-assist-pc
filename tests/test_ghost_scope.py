@@ -102,11 +102,27 @@ def test_scope_hwnds():
         got = MainWindow._ghost_scope_hwnds(fake)
         assert got == {101, 102}, got
 
-        # 名字对不上窗口标题 → 用 serial 反查；反查结果必须是真实扫描到的窗口
+        # ★ 2026-12-28 用户：把用户自己的「饼干人 3」也隐藏了。
+        #   名字对不上窗口标题 → serial 反查结果标题若与实例名不符 → 绝不收。
         fake.cfg["instances"][0]["name"] = "改过名的卡片"
         mumusdk.window_for_serial = lambda serial, mgr=None: 101
         got = MainWindow._ghost_scope_hwnds(fake)
-        assert 101 in got, got
+        assert 101 not in got, got
+        # 反查落到别人的窗口（实例名是别人标题的前缀，如「饼干人」vs「饼干人 3」）→ 绝不收
+        fake.cfg["instances"][0]["name"] = "饼干人"
+        MW.instance_window_info = lambda: [
+            (101, "饼干人 3", 1001), (102, "私用实例", 1002)]
+        mumusdk.window_for_serial = lambda serial, mgr=None: 101
+        got = MainWindow._ghost_scope_hwnds(fake)
+        assert got == set(), got
+        # 反查结果标题与实例名一致（去空格）→ 收
+        fake.cfg["instances"][0]["name"] = "饼干人 3"
+        got = MainWindow._ghost_scope_hwnds(fake)
+        assert got == {101}, got
+        # 还原扫描表，继续测「反查句柄不在扫描结果里也不收」
+        MW.instance_window_info = lambda: [
+            (101, "小鸡-1", 1001), (102, "小鸡-2", 1002), (103, "私用实例", 1003)]
+        fake.cfg["instances"][0]["name"] = "改过名的卡片"
         mumusdk.window_for_serial = lambda serial, mgr=None: 999
         r2.status = ""
         fake._ghost_online = {}
@@ -251,6 +267,26 @@ def test_toggle_ghost_off_autoselects_account():
     print("PASS ghost off autoselect")
 
 
+def test_window_by_name_no_prefix_cross_match():
+    """★ 2026-12-28：实例名「饼干人」不能子串匹配到用户自己的「饼干人 3」窗口。"""
+    from app.core import mumusdk
+    old_info = MW.instance_window_info
+    MW.instance_window_info = lambda: [
+        (101, "饼干人 3", 1), (102, "明日方舟", 2), (103, "小鸡-3 (1)", 3)]
+    try:
+        assert mumusdk._window_by_name("饼干人") == 0
+        assert mumusdk._window_by_name("饼干人 3") == 101
+        assert mumusdk._window_by_name("明日方舟") == 102
+        assert mumusdk._window_by_name("小鸡-3") == 103
+        MW.instance_window_info = lambda: [(104, "饼干人2", 4), (105, "饼干人-3", 5)]
+        assert mumusdk._window_by_name("饼干人") == 0
+        assert mumusdk._window_by_name("饼干人2") == 104
+        assert mumusdk._window_by_name("饼干人-3") == 105
+    finally:
+        MW.instance_window_info = old_info
+    print("PASS window_by_name no prefix cross match")
+
+
 if __name__ == "__main__":
     test_mumuwindow_scope()
     test_scope_hwnds()
@@ -259,4 +295,5 @@ if __name__ == "__main__":
     test_instance_hwnd_rejects_other_instance_and_uses_cli_show_window()
     test_show_only_selected_missing_logs_diag()
     test_toggle_ghost_off_autoselects_account()
+    test_window_by_name_no_prefix_cross_match()
     print("ALL PASS")
