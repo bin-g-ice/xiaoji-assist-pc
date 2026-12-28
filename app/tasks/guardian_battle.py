@@ -98,6 +98,11 @@ BOX = {
 TEAM_TAB1 = (0.047, 0.150)
 TEAM_POWER_BOX = [0.84, 0.11, 0.99, 0.20]     # 右上队伍战力（如 7,063,096）
 TEAM_COOKIE_BOX = [0.20, 0.40, 0.80, 0.72]    # 队伍展示区里每只饼干旁的「90级/100级」标签
+# 大师/无限难度一关要多队接力：队伍1 全灭后弹「选择下一组战斗队伍」（实机 14:57 失败截图 OCR）：
+# 三行队伍按钮列 x≈0.742，行 y=0.341(全军覆没) / 0.483 / 0.625，能出战的队伍右侧是绿色「战斗」
+NEXT_TEAM_BTN_X = 0.742
+NEXT_TEAM_ROWS = (0.341, 0.483, 0.625)
+BATTLE_TIMEOUT = 700.0    # 多队接力一场可能 5~10 分钟，300 秒不够
 ATTR_LIST_X = 0.150
 
 MAX_STEPS = 800      # 含战斗中等待步数；真正收口靠票尽/无解锁/30 场上限
@@ -254,6 +259,14 @@ class GuardianBattleTask(YanshiTask):
         return bool(self._has(its, ["队伍设置确认"], [0.25, 0.28, 0.75, 0.48])
                     or self._has(its, ["确定要开始吗"], [0.25, 0.45, 0.75, 0.65]))
 
+    @staticmethod
+    def _on_next_team(its):
+        """大师/无限难度一关多队接力：队伍1 覆没后弹「选择下一组战斗队伍」。"""
+        s = " ".join(it.get("text") or "" for it in its or [])
+        if "选择下一组" in s or "下一组战斗队伍" in s:
+            return True
+        return "全军覆没" in s and "最终分数" not in s
+
     def _on_prep(self, img, its=None):
         its = its if its is not None else self._ocr(img)
         if self._tpl(img, "start", 0.85)["score"] >= 0.85:
@@ -295,6 +308,8 @@ class GuardianBattleTask(YanshiTask):
             return "team_setup"
         if self._on_team_confirm(its):
             return "team_confirm"
+        if self._on_next_team(its):
+            return "next_team"
         if self._tpl(img, "ing_dlg", 0.85)["score"] >= 0.85 or "未装载配料" in s:
             return "ing_dlg"
         if self._tpl(img, "beacon_dlg", 0.85)["score"] >= 0.85 or "勇气烽火尚未启用" in s:
@@ -836,7 +851,10 @@ class GuardianBattleTask(YanshiTask):
                 if st in ("chest", "result", "item", "rankup", "ticket"):
                     self._in_fight = False
                     self._in_battle = False
-                elif elapsed > 300.0:
+                elif st == "next_team":
+                    # 一关多队接力：交回主循环处理（保留 _in_battle，继续等下一队打完）
+                    self._in_fight = False
+                elif elapsed > BATTLE_TIMEOUT:
                     log("守护之战：战斗等待 %.0f 秒仍无结算 → 返回键" % elapsed)
                     self._in_fight = False
                     self._in_battle = False
@@ -856,7 +874,7 @@ class GuardianBattleTask(YanshiTask):
                     if self._battle_unknown >= 2:
                         self._in_fight = True
                     elapsed = time.time() - self._battle_start
-                    if elapsed > 300.0:
+                    if elapsed > BATTLE_TIMEOUT:
                         log("守护之战：战斗等待 %.0f 秒仍无结算 → 返回键" % elapsed)
                         self._in_battle = False
                         self._in_fight = False
@@ -888,8 +906,11 @@ class GuardianBattleTask(YanshiTask):
             self._unknown_streak = 0
             if st in ("main", "adv", "season", "list", "prep", "chest", "result",
                       "item", "rankup", "ticket"):
-                self._in_battle = False
-                self._battle_unknown = 0
+                # 刚点开始/关完弹窗后 8 秒内又拍到准备页 = 闪帧，不清 _in_battle，交给 prep 分支等待
+                if not (st == "prep" and self._in_battle
+                        and time.time() - self._battle_start < 8.0):
+                    self._in_battle = False
+                    self._battle_unknown = 0
 
             if st == "main":
                 if not self._tap_adv(dev, img, its, log):
@@ -917,6 +938,16 @@ class GuardianBattleTask(YanshiTask):
                         return _finish(True)
                     return False
             elif st == "prep":
+                # 刚点开始/关完弹窗 8 秒内又拍到准备页 = 闪帧（实机 14:46 配料确认后约 2 秒）：
+                # 等待加载，不重复点「开始战斗」（之前会多记一场，还可能点进刚开的战斗）
+                if self._in_battle and time.time() - self._battle_start < 8.0:
+                    self._battle_unknown += 1
+                    if self._battle_unknown >= 2:
+                        self._in_fight = True
+                    if self._battle_unknown == 1:
+                        log("守护之战：刚开战仍拍到准备页（闪帧）→ 等待加载")
+                    dev.sleep(1.5)
+                    continue
                 # 每天第一票检测法宝升级
                 if acc.get("treasure_day") != today and FEAT.any_on("guardian_treasure"):
                     self._upgrade_treasures(dev, log)
@@ -1024,6 +1055,36 @@ class GuardianBattleTask(YanshiTask):
                 self._battle_last_log = -10.0
                 log("守护之战：勇气烽火弹窗 → 不再显示并开始战斗")
                 dev.sleep(2.0)
+            elif st == "next_team":
+                # 大师/无限难度一关多队接力：队伍1 全灭弹「选择下一组战斗队伍」→
+                # 点能出战队伍行右侧的绿色「战斗」继续；全部队伍都覆没才返回键退出
+                row_y = next((cy for cy in NEXT_TEAM_ROWS
+                              if _green_at(img, NEXT_TEAM_BTN_X, cy, 0.030)), None)
+                tap_x = NEXT_TEAM_BTN_X
+                if row_y is None:
+                    cand = [it for it in its
+                            if "战斗" in (it.get("text") or "")
+                            and "战斗力" not in (it.get("text") or "")
+                            and 0.66 <= it["cx"] <= 0.86 and 0.28 <= it["cy"] <= 0.70]
+                    if cand:
+                        hit = min(cand, key=lambda it: it["cy"])
+                        row_y, tap_x = hit["cy"], hit["cx"]
+                if row_y is not None:
+                    dev.tap(tap_x, row_y, "图色:下一组战斗队伍")
+                    self._battle_start = time.time()
+                    self._battle_last_log = -10.0
+                    self._battle_unknown = 0
+                    self._in_battle = True
+                    self._in_fight = False
+                    log("守护之战：上一队覆没 → 点下一组战斗队伍 @(%.3f,%.3f) 继续接力"
+                        % (tap_x, row_y))
+                    dev.sleep(1.0)
+                else:
+                    log("守护之战：所有队伍均覆没、没有可接力队伍 → 返回键退出本场")
+                    dev.back()
+                    self._in_battle = False
+                    self._in_fight = False
+                    dev.sleep(1.0)
             elif st == "chest":
                 if not FEAT.on("guardian_battle", "chest"):
                     log("守护之战：开启文物箱未勾选 → 返回")
@@ -1098,6 +1159,18 @@ class GuardianBattleTask(YanshiTask):
                 log("守护之战：补票弹窗 → 取消，今日任务完成")
                 return _finish(True)
             elif st in ("team_setup", "cookie_search", "treasure_pick"):
+                if self._in_battle:
+                    # 战斗/加载中 OCR 噪声误判成队伍设置层（实机 14:46 连按 6 次返回键，幸好加载帧忽略）：
+                    # 已点开始就只等结算，绝不按返回键
+                    self._battle_unknown += 1
+                    if self._battle_unknown >= 2:
+                        self._in_fight = True
+                    elapsed = time.time() - self._battle_start
+                    if elapsed - self._battle_last_log >= 10.0:
+                        log("守护之战：战斗中误判为队伍设置层（%s）→ 继续等待" % st)
+                        self._battle_last_log = elapsed
+                    dev.sleep(2.0)
+                    continue
                 log("守护之战：停在队伍设置层（%s）→ 返回键退回准备页" % st)
                 dev.back()
                 dev.sleep(1.0)

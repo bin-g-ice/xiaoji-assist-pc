@@ -62,6 +62,7 @@ EXPECTED_STATES = {
     "14_team_empty.png": "team_setup",
     "15_fast_fill_dialog.png": "team_setup",
     "16_team_filled.png": "team_setup",
+    "17_next_team.png": "next_team",
 }
 
 
@@ -135,7 +136,7 @@ def _restore(ctx):
 
 def test_tpl_crop_matrix():
     imgs = {f: _fixture(f) for f in sorted(os.listdir(FIX))}
-    assert len(imgs) == 16
+    assert len(imgs) == 17
     for name, own in OWN.items():
         p = os.path.join(RES, name)
         assert os.path.isfile(p), "缺模板：" + name
@@ -593,6 +594,79 @@ def test_setup_team_all_clear_then_fast_fill_5_of_5():
     assert t._count_team_cookies(empty) == 0, "空队伍不能数出饼干"
 
 
+def test_flash_prep_not_retapped_and_battle_team_layer_noise_ignored():
+    """实机 14:46：配料/队伍确认后约 2 秒又拍到准备页被再点一次开始（多记一场）；
+    加载中 OCR 噪声误判成「装备宝物」→ 连按 6 次返回键。_in_battle 下两者都只能等待。"""
+    ctx = _isolate()
+    try:
+        t = GB.GuardianBattleTask()
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = lambda dev, log: True
+        t._season = "2-22"
+        t._infinite = False
+        noise = np.full((1080, 1920, 3), 13, dtype=np.uint8)
+        orig_ocr = t._ocr
+
+        def fake_ocr(img, *a, **kw):
+            if img is noise:
+                return [{"text": "装备宝物", "cx": 0.5, "cy": 0.5}]
+            return orig_ocr(img, *a, **kw)
+
+        t._ocr = fake_ocr
+        frames = ["03_prepare.png", "03_prepare.png", "11_team_confirm.png",
+                  "11_team_confirm.png",
+                  "03_prepare.png", "03_prepare.png", noise, noise,
+                  "07_chest.png", "07_chest.png", "07_chest.png", "07_chest.png",
+                  "10_ticket.png"]
+        d = _FlowDev(frames)
+        assert t.run(d) is True
+        srcs = [s for s, _, _ in d.taps]
+        assert sum("模板:开始战斗" in s for s in srcs) == 1, "闪帧不能重复点开始: %s" % srcs
+        assert not any(s == "back" for s in srcs), "战斗中误判队伍设置层不能按返回键: %s" % srcs
+        s_log = " ".join(d.logs)
+        assert "刚开战仍拍到准备页（闪帧）→ 等待加载" in s_log, d.logs
+        assert "第 2 场" not in s_log, d.logs
+    finally:
+        _restore(ctx)
+
+
+def test_next_team_dialog_picks_green_battle_and_continues():
+    """实机 14:57：大师难度一关要多队接力，队伍1 全灭后弹「选择下一组战斗队伍」，
+    之前被当 unknown 等到 301 秒超时按返回键退场。现在应点下一队绿色「战斗」继续接力。"""
+    ctx = _isolate()
+    try:
+        t = GB.GuardianBattleTask()
+        img = _fixture("17_next_team.png")
+        its = t._ocr(img)
+        assert t._classify(img, its) == "next_team"
+        assert not GB._green_at(img, GB.NEXT_TEAM_BTN_X, GB.NEXT_TEAM_ROWS[0], 0.030), \
+            "队伍1 全军覆没那行不是绿色按钮"
+        assert GB._green_at(img, GB.NEXT_TEAM_BTN_X, GB.NEXT_TEAM_ROWS[1], 0.030), \
+            "队伍2 那行是绿色「战斗」"
+        # 进战斗后弹下一队选择 → 点队伍2 战斗 → 结算开箱进补票，全程不按返回键
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = lambda dev, log: True
+        t._season = "2-22"
+        t._infinite = False
+        frames = ["03_prepare.png", "03_prepare.png", "11_team_confirm.png",
+                  "11_team_confirm.png", "17_next_team.png", "17_next_team.png",
+                  "07_chest.png", "07_chest.png", "07_chest.png", "07_chest.png",
+                  "10_ticket.png"]
+        d = _FlowDev(frames)
+        assert t.run(d) is True
+        hits = [(x, y) for s, x, y in d.taps if s == "图色:下一组战斗队伍"]
+        assert len(hits) == 1, d.taps
+        assert abs(hits[0][0] - GB.NEXT_TEAM_BTN_X) < 1e-3
+        assert abs(hits[0][1] - GB.NEXT_TEAM_ROWS[1]) < 1e-3, "应点队伍2 那行(0.483)而不是全灭的队伍1"
+        assert not any(s == "back" for s, _, _ in d.taps), d.taps
+        assert "上一队覆没 → 点下一组战斗队伍" in " ".join(d.logs), d.logs
+        assert GB.BATTLE_TIMEOUT >= 600.0, "多队接力单场可能超过 5 分钟，等待上限要够长"
+    finally:
+        _restore(ctx)
+
+
 if __name__ == "__main__":
     import traceback
     tests = [
@@ -614,6 +688,8 @@ if __name__ == "__main__":
         test_in_fight_ignores_misclassified_season_page,
         test_team_partial_count_not_marked_reconfigure_next_time,
         test_setup_team_all_clear_then_fast_fill_5_of_5,
+        test_flash_prep_not_retapped_and_battle_team_layer_noise_ignored,
+        test_next_team_dialog_picks_green_battle_and_continues,
     ]
     ok = 0
     for fn in tests:
