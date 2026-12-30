@@ -183,6 +183,7 @@ class GuardianBattleTask(YanshiTask):
         self._chest_opened = 0
         self._battle_rounds = 0
         self._unknown_streak = 0
+        self._unknown_cycles = 0
         # 2026-12-28 实机：点开始后弹出「队伍设置确认」（队伍未满提示），
         # 之前判成 prep 导致反复点开始战斗 176 次。
         self._in_battle = False
@@ -283,8 +284,15 @@ class GuardianBattleTask(YanshiTask):
         its = its if its is not None else self._ocr(img)
         if self._tpl(img, "start", 0.85)["score"] >= 0.85:
             return True
-        return bool(self._has(its, ["开始战斗"], [0.72, 0.82, 1.0, 1.0])
-                    and self._has(its, ["队伍设置"], [0.0, 0.85, 0.20, 1.0]))
+        # ★ 2026-12-30 实机 16416：无限难度准备页按钮文案由「开始战斗」变成
+        #   「战斗开始」，旧 gb_start_btn 模板 0.00、OCR 也只认「开始战斗」→
+        #   判 unknown → 连续按返回键回清单再点「无限进入」死循环 1 小时（9794 行日志）。
+        #   用「战斗开始/开始战斗」+ 左下队伍设置（模板或 OCR）双证据稳认准备页。
+        if self._has(its, ["开始战斗", "战斗开始"], [0.72, 0.82, 1.0, 1.0]):
+            if (self._tpl(img, "team_setup", 0.85)["score"] >= 0.85
+                    or self._has(its, ["队伍设置"], [0.0, 0.85, 0.20, 1.0])):
+                return True
+        return False
 
     def _on_treasure(self, img, its=None):
         its = its if its is not None else self._ocr(img)
@@ -905,6 +913,7 @@ class GuardianBattleTask(YanshiTask):
             return True
         self._season = str(acc.get("season") or "")
         self._unknown_streak = 0
+        self._unknown_cycles = 0
         self._in_battle = False
         self._in_fight = False
         self._battle_unknown = 0
@@ -983,12 +992,23 @@ class GuardianBattleTask(YanshiTask):
                     log("守护之战：连续 3 次认不出画面 → 返回键")
                     dev.back()
                     dev.sleep(1.0)
+                    self._unknown_streak = 0
+                    # 兜底：连续 3 轮「认不出→返回→又被清单拉回」= 卡在某个未识别界面
+                    # （如按钮文案变化），当天收手交回主循环，别占死调度一小时。
+                    self._unknown_cycles += 1
+                    if self._unknown_cycles >= 3:
+                        log("守护之战：连续 %d 轮认不出界面 → 今日收手，避免死循环" % self._unknown_cycles)
+                        dev.save_fail_shot("guardian_unknown_cycle")
+                        return _finish(True)
                 else:
                     log("守护之战：连续 %d 次认不出画面 → 本轮停手" % self._unknown_streak)
                     dev.save_fail_shot("guardian_unknown")
                     return False
                 continue
             self._unknown_streak = 0
+            # 只有真正推进到准备/结算/补票才清零循环计数；退回清单.reload 不算进展
+            if st in ("prep", "chest", "result", "item", "rankup", "ticket"):
+                self._unknown_cycles = 0
             if st in ("main", "adv", "season", "list", "prep", "chest", "result",
                       "item", "rankup", "ticket"):
                 # 刚点开始/关完弹窗后 8 秒内又拍到准备页 = 闪帧，不清 _in_battle，交给 prep 分支等待
@@ -1069,9 +1089,12 @@ class GuardianBattleTask(YanshiTask):
                     log("守护之战：本轮已打 30 场 → 收手，明天再来")
                     return _finish(True)
                 p = self._tpl(img, "start", 0.85)
-                dev.tap(p["cx"] if p["score"] >= 0.85 else 0.845,
-                        p["cy"] if p["score"] >= 0.85 else 0.910,
-                        "模板:开始战斗")
+                if p["score"] >= 0.85:
+                    sx, sy = p["cx"], p["cy"]
+                else:
+                    h = self._has(its, ["战斗开始", "开始战斗"], [0.72, 0.82, 1.0, 1.0])
+                    sx, sy = (h["cx"], h["cy"]) if h else (0.900, 0.905)
+                dev.tap(sx, sy, "模板:开始战斗")
                 self._battle_rounds += 1
                 self._in_battle = True
                 self._in_fight = False

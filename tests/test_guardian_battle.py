@@ -65,6 +65,7 @@ EXPECTED_STATES = {
     "17_next_team.png": "next_team",
     "18_cookie_search.png": "cookie_search",
     "19_treasure_pick.png": "treasure_pick",
+    "20_prep_fight_start.png": "prep",
 }
 
 
@@ -138,7 +139,7 @@ def _restore(ctx):
 
 def test_tpl_crop_matrix():
     imgs = {f: _fixture(f) for f in sorted(os.listdir(FIX))}
-    assert len(imgs) == 19
+    assert len(imgs) == 20
     for name, own in OWN.items():
         p = os.path.join(RES, name)
         assert os.path.isfile(p), "缺模板：" + name
@@ -725,6 +726,57 @@ def test_next_team_dialog_picks_green_battle_and_continues():
         _restore(ctx)
 
 
+def test_prep_fight_start_button_variant_recognized():
+    """2026-12-30 实机 16416：无限难度准备页按钮由「开始战斗」变「战斗开始」，
+    旧模板 0.00 + OCR 只认「开始战斗」→ 判 unknown→返回键→再点进入死循环 1 小时。"""
+    ctx = _isolate()
+    try:
+        im = _fixture("20_prep_fight_start.png")
+        t = GB.GuardianBattleTask()
+        its = t._ocr(im)
+        assert t._classify(im, its) == "prep"
+        assert t._on_prep(im, its)
+        assert t._tpl(im, "start", 0.85)["score"] < 0.85, "旧模板应确实不命中，靠 OCR 兜底"
+        assert t._read_tickets(its) == 2
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = lambda dev, log: True
+        t._season = "2-22"
+        t._infinite = False
+        frames = ["20_prep_fight_start.png", "20_prep_fight_start.png",
+                  "11_team_confirm.png", "11_team_confirm.png",
+                  "07_chest.png", "07_chest.png", "07_chest.png", "10_ticket.png"]
+        d = _FlowDev(frames)
+        assert t.run(d) is True
+        hits = [(x, y) for s, x, y in d.taps if s == "模板:开始战斗"]
+        assert len(hits) == 1, d.taps
+        assert 0.85 <= hits[0][0] <= 0.98 and 0.86 <= hits[0][1] <= 0.96, hits
+        assert not any(s == "back" for s, _, _ in d.taps), d.taps
+        assert "认不出" not in " ".join(d.logs), d.logs
+    finally:
+        _restore(ctx)
+
+
+def test_unknown_cycles_finish_day_instead_of_loop():
+    """连续 3 轮「认不出→返回键→又被清单拉回」应当天收手，不占死调度。"""
+    ctx = _isolate()
+    try:
+        t = GB.GuardianBattleTask()
+        t._pick_and_enter = _stub_enter
+        t._upgrade_treasures = lambda dev, log: True
+        t._setup_team = lambda dev, log: True
+        t._season = "2-22"
+        t._infinite = False
+        black = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        d = _FlowDev(["02_list.png"] + [black] * 40)
+        assert t.run(d) is True
+        assert "今日收手，避免死循环" in " ".join(d.logs), d.logs
+        assert sum(1 for s, _, _ in d.taps if s == "back") <= 4, d.taps
+        assert t._account(d)["done_day"] == t._day()
+    finally:
+        _restore(ctx)
+
+
 if __name__ == "__main__":
     import traceback
     tests = [
@@ -748,6 +800,8 @@ if __name__ == "__main__":
         test_setup_team_all_clear_then_manual_treasures_and_5_cookies,
         test_flash_prep_not_retapped_and_battle_team_layer_noise_ignored,
         test_next_team_dialog_picks_green_battle_and_continues,
+        test_prep_fight_start_button_variant_recognized,
+        test_unknown_cycles_finish_day_instead_of_loop,
     ]
     ok = 0
     for fn in tests:

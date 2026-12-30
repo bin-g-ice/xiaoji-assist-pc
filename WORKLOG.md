@@ -634,3 +634,15 @@ v1.5.62 实机运行后 30 分钟内发现并修复两处回归/漏移植：
 - **恢复现场**：停掉旧主程序（PID 20972）后对 hwnd 6359184 做 `ShowWindow(SW_RESTORE)` + `SW_SHOW`，窗口恢复可见（1055×633，画面「裂缝守护者 挑战结果」）；`mumusdk.show_window("127.0.0.1:16544")` 对已隐藏的旧窗口单独调用不生效，需直接对 hwnd ShowWindow（或 MuMu 管理器里重新显示/重启该实例）。
 - **回归/发版**：全套 32 个测试脚本 rc=0（`test_ghost_scope.py` ALL PASS）；打包 `build1579` → GitHub Release v1.5.79（id 500889355，全量 169.4MB / delta 0.61MB（3 文件）/ bsdiff 1.47MB，增量约 2.08MB）；CDN git fetch 失败（exit 128）→ `cdn_api_push.py --tag v1.5.79` 4 文件 + tag 均 201；桌面安装器更新；本地 `D:/小鸡辅助` 覆盖（旧 exe 备份 `_开发归档/backup_v1.5.78_exe`，保留 `_internal/adb`）；`tidy_dev.py`；`git commit`。
 - **现场恢复（补充）**：21:16 前后 MuMu 全部实例播放器进程退出（含用户实例「饼干人 3」旧 hwnd 6359184 消失）；用 `mumu-cli control -v 5 launch` 重新拉起实例5（新 pid 26708，hwnd 259590874，adb 端口漂移 16544→16545，窗口默认可见），再依次 `mumu-cli control -v 1/2 launch` 拉起实例1（pid 24852，16416）与实例2（pid 7160，16449）；16416 停在竖屏 MuMu 桌面、任务只旋正不推进 → `adb shell am start -n com.tencent.cookie/.MainActivity` 进游戏恢复横屏后正常推进；主程序 v1.5.79（PID 2620）重新连接两实例跑任务。隐身开关开着时只隐藏了配置里的「饼干人2」「饼干人」窗口，用户实例「饼干人 3」保持可见（修复生效）。
+
+
+### 56. 守护之战准备页「战斗开始」文案死循环 + 主循环正常子界面降噪（2026-12-30，v1.5.80）
+- **用户**：「排查一下守护之站，以及其他的有没有什么地方要优化的，然后手机版别忘了同步更新」。
+- **现象**（16416，12-30 17:58–19:03，约 1 小时）：清单点「无限进入」→ 准备页判 `unknown` → 连按 3 次返回键 → 回清单 → 再点「无限进入」，循环约 1 小时；12-30 日志 9794 行含「守护之战」。失败截图 `127_0_0_1_16416/认不出界面-守护之战：连续#次认不出画面→返_20261230_175914.png` 显示右下按钮文案已变为「战斗开始」，旧 `gb_start_btn.png` 模板命中 0.00，`_classify` 判 `unknown`。
+- **修复**（`app/tasks/guardian_battle.py`）：
+  - `_on_prep` 兼容「开始战斗 / 战斗开始」（框 [0.72,0.82,1.0,1.0]）并保留左下「队伍设置」双证据，不再只依赖旧模板。
+  - 点击开始战斗坐标优先模板，未命中时用 OCR 命中「战斗开始/开始战斗」中心，兜底 (0.900,0.905)。
+  - 新增 `_unknown_cycles` 熔断：连续 3 轮「认不出→返回键→又被清单拉回」则当天收手并写 `done_day`，避免占死调度；只有真正推进到 `prep/chest/result/item/rankup/ticket` 才清零；`_unknown_streak == 3` 返回键后清零以便累计轮次。
+- **其他优化**（`app/core/nav.py`）：扩展 `BENIGN_SCREEN_WORDS`，把实机抽样证实的正常子界面（王国生产总览、共鸣星星塔、许愿树、未知的地底矿山、第3/第4区域、裂缝守护者、守护之战等）计入「已知子界面」，清场按返回键时不再污染问题收集与失败截图。
+- **夹具/回归**：新增 `tests/fixtures_guardian/20_prep_fight_start.png`；`EXPECTED_STATES` 加 20→`prep`；`test_guardian_battle.py` 新增 `test_prep_fight_start_button_variant_recognized` 与 `test_unknown_cycles_finish_day_instead_of_loop`，22/22 通过；全套 32 个测试脚本 rc=0。
+- **手机版同步**：用户明确手机版识别精度/OCR 与 PC 不同，已完善流程不改动；仅同步新功能——`lib/配置.js` 新增与 PC `GROUPS` 对齐的 `SUB_GROUPS / TASK_GROUP / getSubOn / setSubOn / isSubAnyOn`（兼容旧 `anniv_* / bounty_buy_diamond / parrot_coin_buy` key），`主.js` 展开细分子功能勾选与调度层跳过，各功能入口与内部子动作加细粒度开关，`功能/周年庆典.js` 同步 v1.5.78 骰子「以下道具不足」弹窗识别与关闭；手机版全部新增代码严格 ES5，`check_syntax.py` 与所有非 XML JS `node --check` 通过。手机版不新增守护之战（只有裂隙守护者）。

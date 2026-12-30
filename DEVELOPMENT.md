@@ -345,3 +345,4 @@ XJ_PAYLOAD="<打包目录>/小鸡辅助" ./.venv/Scripts/python.exe installer/bu
 - 53 节：守护之战第八轮——用户否决「快速上阵」，队伍配置改回**指定阵容手动配**：全部解除 → 关空队提示 → 宝物槽1 开弹窗一次装 3 件指定宝物 → 搜寻逐只输入 5 只指定饼干并点结果卡 → 退出回准备页；实机 16417 两次 5/5、战力 6,604,425；新增夹具 18_cookie_search / 19_treasure_pick（v1.5.77）
 - 54 节：周年庆典幸运骰子——骰子 0/1 弹「以下道具不足 / 前往商城 / 右上 X」模态弹窗（背景骰子标题与「掷骰子」仍可读，旧逻辑误判 dice_main 死循环点掷骰子）；新增 `dice_shortage` 分类（先于 dice_main，带前往商城或骰子背景；纪念展仍 museum_shortage）、`_close_shortage` 点 X 关弹窗、点掷骰子画面两次不变兜底关弹窗；夹具 dice_shortage.png（用户 MuMu 截图），test_anniversary 10/10（v1.5.78）
 - 55 节：隐身窗口误隐藏用户实例「饼干人 3」——`mumusdk._window_by_name` 去掉子串兜底（只认完全相等或前缀+分隔符且后续非数字）、`_ghost_scope_hwnds` 反查 hwnd 必须标题与实例名去空白后严格相等；用户实例 hwnd 6359184 已 ShowWindow 恢复可见；test_ghost_scope 8/8（v1.5.79）
+- 56 节：守护之战准备页「战斗开始」文案兼容（OCR 优先/模板兜底）+ 连续 3 轮 unknown 熔断写 done_day；`nav.py` 扩展 `BENIGN_SCREEN_WORDS` 正常子界面降噪；夹具 20_prep_fight_start.png，test_guardian_battle 22/22（v1.5.80）
